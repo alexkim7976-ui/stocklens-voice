@@ -1,0 +1,210 @@
+"""One live phone conversation.
+
+Design (V2 plan, section 05/07):
+- The receive loop never waits on the LLM. Each reply runs as its own task.
+- Every reply belongs to a `generation`. Interrupts and new prompts bump the
+  generation first, so tokens from an old reply are dropped by the single writer.
+- History keeps what the caller actually HEARD (utteranceUntilInterrupt), not what
+  the model generated.
+- A separate timer enforces the call length limit even if nobody speaks.
+"""
+import asyncio
+import contextlib
+import json
+import logging
+import statistics
+import time
+
+from fastapi import WebSocket
+
+from app.agent.llm import LLM, Turn
+from app.agent.prompt import build_system_prompt
+from app.agent.speech import SpeechFilter
+from app.config import get_settings
+from app.logutil import log_event
+
+log = logging.getLogger("session")
+
+HISTORY_TURNS = 12
+TURN_TIMEOUT_S = 10.0
+CANCEL_WAIT_S = 0.5
+FALLBACK = "Sorry, I'm having trouble right now. Could you say that again?"
+GOODBYE = "I need to wrap up this call now. Thanks for trying StockLens Voice. Goodbye!"
+
+GREETINGS = {
+    "inbound": ("Hi, this is StockLens Voice, a demo market information assistant. "
+                "I share information, not investment advice. What would you like to know?"),
+    "outbound_test": ("Hi, this is StockLens Voice calling for a quick test. "
+                      "I share information, not investment advice. Can you hear me okay?"),
+}
+
+
+class CallSession:
+    def __init__(self, ws: WebSocket, call_sid: str, mode: str, llm: LLM) -> None:
+        self.ws = ws
+        self.call_sid = call_sid
+        self.mode = mode
+        self.llm = llm
+        self.system = build_system_prompt(GREETINGS.get(mode, GREETINGS["inbound"]))
+        s = get_settings()
+        self.max_turns = s.max_turns
+        self.max_seconds = s.max_call_seconds
+
+        self.generation = 0
+        self.history: list[Turn] = []
+        self.out: asyncio.Queue[tuple[int | None, dict | None]] = asyncio.Queue()
+        self.task: asyncio.Task | None = None
+        self.reply_turn: dict[int, int] = {}   # generation -> index of its assistant turn
+        self.streamed: dict[int, str] = {}     # generation -> text sent so far
+
+        self.turns = 0
+        self.interrupts = 0
+        self.first_token_ms: list[float] = []
+        self.started = time.monotonic()
+        self.ending = False
+        self.end_reason = "caller_hangup"
+
+    # ---------------- writer ----------------
+
+    async def writer(self) -> None:
+        """The only coroutine that sends on the socket. Drops tokens from stale generations."""
+        while True:
+            gen, payload = await self.out.get()
+            if payload is None:
+                return
+            if gen is not None and gen != self.generation:
+                continue
+            await self.ws.send_json(payload)
+
+    def _emit(self, gen: int | None, token: str, last: bool) -> None:
+        self.out.put_nowait((gen, {"type": "text", "token": token, "last": last}))
+
+    # ---------------- history ----------------
+
+    def _add(self, role: str, text: str) -> int:
+        # Keep roles alternating: merge consecutive turns of the same role.
+        if self.history and self.history[-1].role == role:
+            self.history[-1].text += " " + text
+        else:
+            self.history.append(Turn(role, text))
+        return len(self.history) - 1
+
+    def _window(self) -> list[Turn]:
+        window = self.history[-HISTORY_TURNS:]
+        while window and window[0].role != "user":
+            window = window[1:]
+        return window
+
+    # ---------------- turn handling ----------------
+
+    async def _stop_current(self) -> bool:
+        """Cancel the running reply (if any). Returns True if it was still running."""
+        task, self.task = self.task, None
+        if not task or task.done():
+            return False
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError, asyncio.TimeoutError, Exception):
+            await asyncio.wait_for(task, CANCEL_WAIT_S)
+        return True
+
+    async def on_prompt(self, text: str) -> None:
+        text = (text or "").strip()
+        if self.ending or not text:
+            return
+        prev_gen = self.generation
+        self.generation += 1                      # invalidate first
+        was_running = await self._stop_current()
+        if was_running and self.streamed.get(prev_gen):
+            # Caller started a new turn while we were still talking without an interrupt event.
+            self._add("assistant", self.streamed[prev_gen] + " (cut off)")
+        self.turns += 1
+        if self.turns > self.max_turns:
+            await self.end("turn_limit")
+            return
+        self._add("user", text)
+        gen = self.generation
+        self.task = asyncio.create_task(self._respond(gen))
+
+    async def on_interrupt(self, heard: str) -> None:
+        heard = (heard or "").strip()
+        prev_gen = self.generation
+        self.generation += 1                      # writer now drops prev_gen tokens
+        self.interrupts += 1
+        was_running = await self._stop_current()
+        note = " (interrupted by caller)"
+        if prev_gen in self.reply_turn and not was_running:
+            # Reply finished generating but was still being spoken: keep only what was heard.
+            idx = self.reply_turn[prev_gen]
+            if idx < len(self.history) and self.history[idx].role == "assistant":
+                self.history[idx].text = (heard + note) if heard else "(caller interrupted right away)"
+        elif heard:
+            self._add("assistant", heard + note)
+        # If nothing was heard, don't pretend the caller heard the generated text.
+
+    async def _respond(self, gen: int) -> None:
+        t0 = time.perf_counter()
+        filt = SpeechFilter()
+        sent: list[str] = []
+        self.streamed[gen] = ""
+
+        def emit(text: str, measured: bool = True) -> None:
+            if not text:
+                return
+            if measured and not sent and text.strip():
+                ms = (time.perf_counter() - t0) * 1000
+                self.first_token_ms.append(ms)
+                log_event(log, "first_token", call=self.call_sid, gen=gen, ms=round(ms))
+            sent.append(text)
+            self.streamed[gen] = "".join(sent)
+            self._emit(gen, text, False)
+
+        try:
+            async with asyncio.timeout(TURN_TIMEOUT_S):
+                async for chunk in self.llm.stream(self.system, self._window()):
+                    if gen != self.generation:
+                        return
+                    emit(filt.feed(chunk))
+                emit(filt.flush())
+            if not sent:
+                emit(FALLBACK, measured=False)
+            self._emit(gen, "", True)
+            self.reply_turn[gen] = self._add("assistant", "".join(sent).strip())
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # timeout or model error: say something, keep the call alive
+            log.warning("reply failed call=%s gen=%s err=%s", self.call_sid, gen, str(e)[:200])
+            if gen == self.generation:
+                if not sent:
+                    emit(FALLBACK, measured=False)
+                self._emit(gen, "", True)
+                self.reply_turn[gen] = self._add("assistant", "".join(sent).strip() or FALLBACK)
+
+    # ---------------- limits & shutdown ----------------
+
+    async def call_timer(self) -> None:
+        await asyncio.sleep(self.max_seconds)
+        await self.end("time_limit")
+
+    async def end(self, reason: str) -> None:
+        if self.ending:
+            return
+        self.ending = True
+        self.end_reason = reason
+        self.generation += 1
+        await self._stop_current()
+        self._emit(None, GOODBYE, True)
+        self.out.put_nowait((None, {"type": "end", "handoffData": json.dumps({"reason": reason})}))
+
+    def metrics(self) -> dict:
+        ft = sorted(self.first_token_ms)
+        p50 = statistics.median(ft) if ft else None
+        p95 = ft[min(len(ft) - 1, int(round(0.95 * (len(ft) - 1))))] if ft else None
+        return {"turns": self.turns, "interrupts": self.interrupts,
+                "p50": round(p50, 1) if p50 is not None else None,
+                "p95": round(p95, 1) if p95 is not None else None,
+                "end_reason": self.end_reason}
+
+    async def close(self) -> None:
+        self.generation += 1
+        await self._stop_current()
+        self.out.put_nowait((None, None))

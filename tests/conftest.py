@@ -1,0 +1,79 @@
+import asyncio
+import os
+import tempfile
+from types import SimpleNamespace
+
+import pytest
+
+_tmp = tempfile.mkdtemp()
+os.environ.update({
+    "ENV": "dev",
+    "PUBLIC_BASE_URL": "https://example.test",
+    "TWILIO_ACCOUNT_SID": "AC" + "0" * 32,
+    "TWILIO_AUTH_TOKEN": "test_auth_token_123",
+    "TWILIO_NUMBER": "+12025550100",
+    "GEMINI_API_KEY": "test",
+    "GEMINI_MODEL": "test-model",
+    "OWNER_PHONE": "+12025550123",
+    "ADMIN_TOKEN": "a" * 32,
+    "DB_PATH": os.path.join(_tmp, "test.db"),
+    "SKIP_TWILIO_SIGNATURE": "false",
+})
+
+from fastapi.testclient import TestClient  # noqa: E402
+from twilio.request_validator import RequestValidator  # noqa: E402
+
+from app.config import get_settings  # noqa: E402
+from app.main import create_app  # noqa: E402
+
+ACCOUNT = os.environ["TWILIO_ACCOUNT_SID"]
+
+
+class FakeLLM:
+    """Yields scripted chunks with an optional delay between them."""
+
+    def __init__(self, chunks=None, delay=0.0):
+        self.chunks = chunks or ["Hello ", "**there**! ", "See https://x.example ", "now."]
+        self.delay = delay
+        self.calls = []
+
+    async def stream(self, system, history):
+        self.calls.append([(t.role, t.text) for t in history])
+        for c in self.chunks:
+            if self.delay:
+                await asyncio.sleep(self.delay)
+            yield c
+
+
+class FakeCalls:
+    def __init__(self):
+        self.created = []
+
+    def create(self, **kwargs):
+        self.created.append(kwargs)
+        return SimpleNamespace(sid="CA" + "1" * 32)
+
+
+@pytest.fixture
+def app():
+    get_settings.cache_clear()
+    a = create_app()
+    a.state.llm = FakeLLM()
+    a.state.twilio = SimpleNamespace(calls=FakeCalls())
+    return a
+
+
+@pytest.fixture
+def client(app):
+    with TestClient(app) as c:
+        yield c
+
+
+def sign(url: str, params: dict) -> str:
+    return RequestValidator(os.environ["TWILIO_AUTH_TOKEN"]).compute_signature(url, params)
+
+
+def post_signed(client, path: str, params: dict, query: str = ""):
+    url = "https://example.test" + path + (("?" + query) if query else "")
+    return client.post(path + (("?" + query) if query else ""), data=params,
+                       headers={"X-Twilio-Signature": sign(url, params)})

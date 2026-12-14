@@ -1,0 +1,6 @@
+# Optional: `pip install pre-commit && pre-commit install` to scan for secrets before every commit.
+repos:
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.24.2
+    hooks:
+      - id: gitleaks

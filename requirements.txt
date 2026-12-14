@@ -1,0 +1,9 @@
+fastapi==0.168.1
+uvicorn[standard]==0.54.0
+twilio==9.14.0
+google-genai==3.9.0
+pydantic-settings==2.16.4
+phonenumbers==9.0.45
+python-multipart==0.0.32
+httpx==0.29.0
+websockets==17.4

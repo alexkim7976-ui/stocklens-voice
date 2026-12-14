@@ -1,0 +1,87 @@
+"""ConversationRelay WebSocket endpoint."""
+import asyncio
+import contextlib
+import json
+import logging
+
+from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+
+from app import db
+from app.config import get_settings
+from app.logutil import log_event
+from app.security import websocket_signature_ok
+from app.voice.session import CallSession
+
+router = APIRouter()
+log = logging.getLogger("ws")
+
+SETUP_TIMEOUT_S = 5
+MAX_MESSAGE_BYTES = 64_000
+ACTIVE: dict[str, WebSocket] = {}  # call_sid -> live socket (one lease per call)
+
+
+@router.websocket("/ws")
+async def ws_endpoint(ws: WebSocket):
+    # 1) Verify Twilio's signature on the upgrade request BEFORE accepting.
+    if not websocket_signature_ok(ws.headers.get("x-twilio-signature", "")):
+        log.warning("ws rejected: bad signature")
+        await ws.close(code=1008)
+        return
+    await ws.accept()
+
+    # 2) First message must be a valid setup for a call we know about.
+    try:
+        setup = json.loads(await asyncio.wait_for(ws.receive_text(), SETUP_TIMEOUT_S))
+    except Exception:
+        await ws.close(code=1008)
+        return
+    call_sid = setup.get("callSid") or ""
+    call = await db.get_call(call_sid) if setup.get("type") == "setup" else None
+    if (call is None or call["ended_at"] is not None
+            or setup.get("accountSid") != get_settings().twilio_account_sid):
+        log.warning("ws rejected: unknown call or account")
+        await ws.close(code=1008)
+        return
+
+    # 3) One live socket per call: a reconnect replaces the old one.
+    old = ACTIVE.get(call_sid)
+    if old is not None:
+        with contextlib.suppress(Exception):
+            await old.close(code=1000)
+    ACTIVE[call_sid] = ws
+
+    session = CallSession(ws, call_sid, call["mode"], ws.app.state.llm)
+    writer = asyncio.create_task(session.writer())
+    timer = asyncio.create_task(session.call_timer())
+    log_event(log, "call_connected", call=call_sid, mode=call["mode"])
+
+    try:
+        while True:
+            raw = await ws.receive_text()
+            if len(raw) > MAX_MESSAGE_BYTES:
+                continue
+            try:
+                msg = json.loads(raw)
+            except json.JSONDecodeError:
+                continue
+            kind = msg.get("type")
+            if kind == "prompt":
+                if msg.get("last", True):
+                    await session.on_prompt(msg.get("voicePrompt", ""))
+            elif kind == "interrupt":
+                await session.on_interrupt(msg.get("utteranceUntilInterrupt", ""))
+            elif kind == "error":
+                log.warning("relay error call=%s: %s", call_sid, str(msg.get("description"))[:300])
+            # setup repeats, dtmf and info messages are ignored in week 1
+    except WebSocketDisconnect:
+        pass
+    finally:
+        timer.cancel()
+        await session.close()
+        with contextlib.suppress(Exception):
+            await asyncio.wait_for(writer, 1)
+        m = session.metrics()
+        if ACTIVE.get(call_sid) is ws:  # a replaced (reconnected) socket doesn't close the call
+            ACTIVE.pop(call_sid, None)
+            await db.finish_call(call_sid, m["turns"], m["interrupts"], m["p50"], m["p95"], m["end_reason"])
+        log_event(log, "call_finished", call=call_sid, **m)
