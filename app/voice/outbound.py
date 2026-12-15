@@ -11,6 +11,7 @@ import logging
 import secrets
 
 import phonenumbers
+from twilio.base.exceptions import TwilioRestException
 
 from app import db
 from app.config import get_settings
@@ -21,9 +22,10 @@ DAY = 86_400
 
 
 class OutboundError(Exception):
-    def __init__(self, code: int, reason: str):
+    def __init__(self, code: int, reason: str, maybe_placed: bool = False):
         super().__init__(reason)
         self.code, self.reason = code, reason
+        self.maybe_placed = maybe_placed   # Twilio may have created the call; we just didn't hear back
 
 
 def callable_number(number: str) -> str:
@@ -62,9 +64,15 @@ async def place_call(client, to: str, mode: str, context: dict | None = None,
         kwargs["machine_detection"] = "Enable"
     try:
         call = await asyncio.to_thread(client.calls.create, **kwargs)
-    except Exception as e:
+    except TwilioRestException as e:
+        # Twilio answered with an error: no call was created.
         await db.set_job_state(token, "failed")
-        log.warning("outbound create failed: %s", str(e)[:300])
+        log.warning("outbound create rejected: %s", str(e)[:300])
         raise OutboundError(502, "twilio call failed")
+    except Exception as e:
+        # Timeout or lost connection: the call may exist. Keep the job 'queued' so that if the
+        # phone rings, answering works and the status callback closes it normally.
+        log.warning("outbound create outcome unknown: %s", str(e)[:300])
+        raise OutboundError(504, "twilio response lost; call may have been placed", maybe_placed=True)
     log_event(log, "outbound_created", call=call.sid, mode=mode, to=mask_phone(to_e164))
     return call.sid

@@ -187,6 +187,10 @@ def declarations() -> list[dict]:
     return [{"name": n, "description": d, "parameters_json_schema": s} for n, (_, _, d, s) in TOOLS.items()]
 
 
+# Tools that change data. A reply that was interrupted must not run these afterwards.
+WRITE_TOOLS = {"propose_alert", "propose_delete_alert", "confirm_pending", "cancel_pending"}
+
+
 async def run_tool(ctx: ToolContext, name: str, args: dict) -> dict:
     if name not in TOOLS:
         return {"error": "unknown_tool"}

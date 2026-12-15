@@ -24,7 +24,7 @@ from app.agent.speech import SpeechFilter, clean
 from app import db
 from app.agent import confirm
 from app.agent.router import plan, prefetch
-from app.agent.tools import MAX_ALERTS, ToolContext, run_tool
+from app.agent.tools import MAX_ALERTS, WRITE_TOOLS, ToolContext, run_tool
 from app.config import get_settings
 from app.logutil import log_event
 
@@ -73,10 +73,19 @@ class CallSession:
         self.ending = False
         self.end_reason = "caller_hangup"
         self.last_user_text = ""
+        self.interrupted_turns: set[int] = set()
         self.recent_symbols: list[str] = list(recent_symbols or [])   # alert calls start with the alerted stocks
         self.tool_ctx = (ToolContext(user_id=user_id, call_sid=call_sid, current_turn=lambda: self.turns,
                                      can_call=can_call, current_text=lambda: self.last_user_text)
                          if user_id is not None else None)
+
+    async def _guarded_tool(self, ctx: ToolContext, gen: int, name: str, args: dict) -> dict:
+        """A reply cancelled by an interrupt or a newer prompt may still reach a tool call if
+        its cancel is slow. It may read, but never change data."""
+        if name in WRITE_TOOLS and gen != self.generation:
+            log_event(log, "stale_write_blocked", call=self.call_sid, gen=gen, tool=name)
+            return {"error": "reply_cancelled"}
+        return await run_tool(ctx, name, args)
 
     def _turn_ctx(self, turn: int, text: str) -> ToolContext:
         """Tool context bound to ONE caller turn. A reply that is still running after the
@@ -151,6 +160,10 @@ class CallSession:
         prev_gen = self.generation
         self.generation += 1                      # writer now drops prev_gen tokens
         self.interrupts += 1
+        # The caller cut this turn's reply short, so any change it proposed was not heard in
+        # full. Its proposals are cancelled when the next turn starts (by then a DB write that
+        # was already running in a worker thread has landed, so it is cancelled too).
+        self.interrupted_turns.add(self.turns)
         was_running = await self._stop_current()
         note = " (interrupted by caller)"
         if prev_gen in self.reply_turn and not was_running:
@@ -169,6 +182,8 @@ class CallSession:
         # A proposal is answerable only on the very next turn; drop older ones first, so a
         # later "yes" (to "want the news?") can't be taken as consent to it.
         await db.cancel_stale_operations(self.tool_ctx.user_id, self.call_sid, turn)
+        await db.cancel_turn_operations(self.tool_ctx.user_id, self.call_sid,
+                                        sorted(t for t in self.interrupted_turns if t < turn))
         answer = confirm.classify(text)
         if answer is None:
             return None
@@ -241,7 +256,8 @@ class CallSession:
                         self.recent_symbols = list(dict.fromkeys(
                             a["symbol"] for _, a in calls if "symbol" in a)) or self.recent_symbols
                         log_event(log, "prefetch", call=self.call_sid, gen=gen, tools=[n for n, _ in calls])
-                tools = (lambda name, args, c=turn_ctx: run_tool(c, name, args)) if self.tool_ctx else None
+                tools = (lambda name, args, c=turn_ctx, g=gen: self._guarded_tool(c, g, name, args)) \
+                    if self.tool_ctx else None
                 async for chunk in self.llm.stream(system, self._window(), tools):
                     if gen != self.generation:
                         return

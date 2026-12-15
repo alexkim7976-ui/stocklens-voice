@@ -112,6 +112,12 @@ async def check_once(client, force: bool = False, now: float | None = None) -> l
         try:
             sid = await place_call(client, phone, "alert", token=token)
         except OutboundError as e:
+            if e.maybe_placed:
+                # The phone may be ringing. Leave the alert 'calling' and the job 'queued':
+                # the status callback closes it, or stuck-call recovery does after 15 minutes.
+                log_event(log, "alert_call_unknown", alerts=ids, reason=e.reason)
+                done.append({"alerts": ids, "error": e.reason})
+                continue
             # Couldn't dial (limit reached, Twilio error): count it as an unanswered attempt.
             await db.set_job_state(token, "failed")
             await db.finish_alert_call(ids, False, s.alert_max_attempts, s.alert_retry_minutes * 60)

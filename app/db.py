@@ -345,17 +345,32 @@ async def reset_demo_alerts(owner_phone: str, symbol: str | None = None,
 
 async def rearm_alerts(day_start: float, stuck_before: float) -> int:
     """Start of a new day: triggered alerts watch again. Also recover alerts stuck in
-    'calling' (for example the server restarted before Twilio reported the result)."""
+    'calling' (the server restarted, or Twilio's final callback never reached us).
+
+    A stuck alert is closed by what its latest call job shows: if the owner picked up
+    (job 'answered' or 'completed'), the alert counts as delivered for today, so a lost
+    callback can't cause a second call. Otherwise it is re-armed as an unanswered attempt."""
     def q(conn):
         now = time.time()
         with tx(conn):
             a = conn.execute("UPDATE alerts SET status='armed', attempts=0, next_attempt_at=NULL, updated_at=? "
                              "WHERE status='triggered' AND last_triggered_at < ?", (now, day_start)).rowcount
-            b = conn.execute("UPDATE alerts SET status='armed', attempts=attempts+1, updated_at=? "
-                             "WHERE status='calling' AND updated_at < ?", (now, stuck_before)).rowcount
-            return a + b
+            stuck = conn.execute("SELECT id FROM alerts WHERE status='calling' AND updated_at < ?",
+                                 (stuck_before,)).fetchall()
+            for r in stuck:
+                job = conn.execute(
+                    "SELECT j.state FROM outbound_jobs j, json_each(j.context, '$.alerts') e "
+                    "WHERE j.mode='alert' AND json_extract(e.value, '$.id') = ? ORDER BY j.rowid DESC LIMIT 1",
+                    (r["id"],)).fetchone()
+                if job is not None and job["state"] in ("answered", "completed"):
+                    conn.execute("UPDATE alerts SET status='triggered', trigger_count=trigger_count+1, "
+                                 "last_triggered_at=?, attempts=0, next_attempt_at=NULL, "
+                                 "last_result='answered', updated_at=? WHERE id=?", (now, now, r["id"]))
+                else:
+                    conn.execute("UPDATE alerts SET status='armed', attempts=attempts+1, updated_at=? "
+                                 "WHERE id=?", (now, r["id"]))
+            return a + len(stuck)
     return await run(q)
-
 
 async def alert_status(alert_id: int) -> dict | None:
     def q(conn):
@@ -474,6 +489,21 @@ async def cancel_operation(op_id: str, user_id: int, call_sid: str) -> bool:
             cur = conn.execute("UPDATE operations SET state='cancelled' WHERE id=? AND user_id=? "
                                "AND call_sid=? AND state='proposed'", (op_id, user_id, call_sid))
             return cur.rowcount == 1
+    return await run(q)
+
+
+async def cancel_turn_operations(user_id: int, call_sid: str, turns: list[int]) -> int:
+    """Cancel open proposals made in the given caller turns (turns whose reply was cut off,
+    so the caller never heard the change read back in full)."""
+    if not turns:
+        return 0
+
+    def q(conn):
+        marks = ",".join("?" * len(turns))
+        with tx(conn):
+            return conn.execute(f"UPDATE operations SET state='cancelled' WHERE user_id=? AND call_sid=? "
+                                f"AND state='proposed' AND proposed_turn IN ({marks})",
+                                (user_id, call_sid, *turns)).rowcount
     return await run(q)
 
 
