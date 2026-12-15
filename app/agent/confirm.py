@@ -1,0 +1,45 @@
+"""Server-side handling of the caller's answer to a pending proposal.
+
+Saving an alert is the one step that must be reliable, so a short, clear "yes" or
+"no" is handled here without asking the model. Anything longer or with new
+details ("yes but make it 8 percent") goes to the model as usual.
+"""
+import json
+import re
+
+YES = {"yes", "yeah", "yep", "yup", "sure", "ok", "okay", "correct", "right", "please",
+       "yes please", "sure thing", "go ahead", "do it", "save it", "please do", "sounds good",
+       "that's right", "thats right", "yes save it", "yes do it", "yes go ahead", "ok save it",
+       "okay save it", "yes delete it", "delete it", "yes thanks", "yes thank you", "absolutely",
+       "of course", "confirm", "confirmed", "yes that's right"}
+NO = {"no", "nope", "nah", "no thanks", "no thank you", "don't", "dont", "cancel", "cancel it",
+      "never mind", "nevermind", "not now", "don't save it", "dont save it", "no don't",
+      "no cancel", "forget it", "stop"}
+
+
+def classify(text: str) -> str | None:
+    t = re.sub(r"[^a-z' ]", " ", text.lower())
+    t = re.sub(r"\s+", " ", t).strip()
+    if not t or len(t.split()) > 5 or re.search(r"\d", text):
+        return None
+    if t in YES:
+        return "yes"
+    if t in NO:
+        return "no"
+    return None
+
+
+def describe(kind: str, payload_json: str) -> str:
+    p = json.loads(payload_json)
+    if kind == "create_alert":
+        word = {"up": "rises", "down": "falls", "either": "moves"}[p["direction"]]
+        return f"Done. I'll call you when {p['symbol']} {word} {p['threshold_pct']:g} percent or more in a day."
+    return "Done. I deleted that alert."
+
+
+REPLIES = {
+    "expired": "Sorry, that request timed out. Want me to set it up again?",
+    "alert_limit_reached": "You already have five alerts. Want to delete one first?",
+    "not_found": "That alert is already gone.",
+    "cancelled": "Okay, I won't make that change. Anything else?",
+}

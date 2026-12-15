@@ -20,7 +20,9 @@ from fastapi import WebSocket
 from app.agent.llm import LLM, Turn
 from app.agent.prompt import build_system_prompt
 from app.agent.speech import SpeechFilter
-from app.agent.tools import ToolContext, run_tool
+from app import db
+from app.agent import confirm
+from app.agent.tools import MAX_ALERTS, ToolContext, run_tool
 from app.config import get_settings
 from app.logutil import log_event
 
@@ -133,7 +135,7 @@ class CallSession:
             return
         self._add("user", text)
         gen = self.generation
-        self.task = asyncio.create_task(self._respond(gen))
+        self.task = asyncio.create_task(self._respond(gen, text))
 
     async def on_interrupt(self, heard: str) -> None:
         heard = (heard or "").strip()
@@ -151,7 +153,28 @@ class CallSession:
             self._add("assistant", heard + note)
         # If nothing was heard, don't pretend the caller heard the generated text.
 
-    async def _respond(self, gen: int) -> None:
+    async def _answer_pending(self, text: str) -> str | None:
+        """If a change is waiting and the caller gave a clear yes/no, apply it here."""
+        if self.tool_ctx is None:
+            return None
+        answer = confirm.classify(text)
+        if answer is None:
+            return None
+        op = await db.pending_operation(self.tool_ctx.user_id, self.call_sid)
+        if op is None:
+            return None
+        if answer == "no":
+            await db.cancel_operation(op["id"], self.tool_ctx.user_id, self.call_sid)
+            status = "cancelled"
+        else:
+            status, _ = await db.commit_operation(op["id"], self.tool_ctx.user_id, self.call_sid,
+                                                  self.turns, MAX_ALERTS)
+        log_event(log, "confirmation", call=self.call_sid, answer=answer, status=status)
+        if status == "committed":
+            return confirm.describe(op["kind"], op["payload"])
+        return confirm.REPLIES.get(status, "Sorry, I couldn't make that change.")
+
+    async def _respond(self, gen: int, text: str = "") -> None:
         t0 = time.perf_counter()
         filt = SpeechFilter()
         sent: list[str] = []
@@ -169,6 +192,14 @@ class CallSession:
             self._emit(gen, text, False)
 
         try:
+            direct = await self._answer_pending(text)
+            if direct is not None:
+                if gen != self.generation:
+                    return
+                emit(direct)
+                self._emit(gen, "", True)
+                self.reply_turn[gen] = self._add("assistant", direct)
+                return
             async with asyncio.timeout(TURN_TIMEOUT_S):
                 tools = self._run_tool if self.tool_ctx else None
                 async for chunk in self.llm.stream(self.system, self._window(), tools):

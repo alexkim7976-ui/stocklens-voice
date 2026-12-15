@@ -193,3 +193,45 @@ def test_fallback_not_counted_as_latency():
 
     s, _ = asyncio.run(_run_session(Broken(), script))
     assert s.first_token_ms == []
+
+
+def test_yes_confirms_pending_alert_without_model(client, app):
+    """A clear 'yes' after a proposal is applied by the server, not the model."""
+    import asyncio
+    from app import db
+    from app.voice.session import CallSession
+
+    class OneProposal:
+        def __init__(self):
+            self.n = 0
+
+        async def stream(self, system, history, run_tool=None):
+            self.n += 1
+            if self.n == 1:
+                await run_tool("propose_alert", {"symbol": "NVDA", "direction": "down", "threshold_pct": 5})
+                yield "Should I save that?"
+            else:
+                yield "model should not be asked"
+
+    class WS:
+        def __init__(self):
+            self.out = []
+
+        async def send_text(self, t):
+            self.out.append(t)
+
+    async def go():
+        uid = await db.guest_user("CAyes1")
+        s = CallSession(WS(), "CAyes1", "inbound", OneProposal(), user_id=uid)
+        w = asyncio.create_task(s.writer())
+        await s.on_prompt("Alert me if Nvidia drops 5 percent")
+        await s.task
+        await s.on_prompt("Yes")
+        await s.task
+        await asyncio.sleep(0.05)
+        w.cancel()
+        return s, await db.list_alerts(uid)
+
+    s, alerts = asyncio.run(go())
+    assert [a["symbol"] for a in alerts] == ["NVDA"]
+    assert s.history[-1].text.startswith("Done. I'll call you when NVDA falls 5 percent")

@@ -96,8 +96,10 @@ class GeminiLLM:
                 async for c in it:
                     yield c
 
+            finish = None
             async for chunk in chunks():
                 for cand in chunk.candidates or []:
+                    finish = getattr(cand, "finish_reason", None) or finish
                     for part in (cand.content.parts if cand.content else None) or []:
                         model_parts.append(part)          # keep everything, incl. signatures
                         if part.function_call:
@@ -105,6 +107,8 @@ class GeminiLLM:
                         elif part.text and not getattr(part, "thought", False):
                             yield part.text
             if not calls or run_tool is None:
+                if not any(getattr(pp, "text", None) for pp in model_parts):
+                    log.warning("empty model reply finish=%s", finish)
                 return
             if not said_filler:
                 said_filler = True

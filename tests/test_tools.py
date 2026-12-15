@@ -113,3 +113,13 @@ def test_alert_limit(ctxs):
 def test_unknown_tool(ctxs):
     ca, _, _ = ctxs
     assert call(ca, "delete_everything")["error"] == "unknown_tool"
+
+
+def test_classify_yes_no():
+    from app.agent.confirm import classify
+    assert classify("Yes.") == "yes"
+    assert classify("Yes") == "yes"
+    assert classify("Sure!") == "yes"
+    assert classify("No thanks") == "no"
+    assert classify("yes but make it 8 percent") is None
+    assert classify("What alerts do I have?") is None
