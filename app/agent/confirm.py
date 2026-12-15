@@ -29,6 +29,28 @@ def classify(text: str) -> str | None:
     return None
 
 
+_AFFIRM_WORDS = {"yes", "yeah", "yep", "yup", "sure", "ok", "okay", "correct", "confirm", "confirmed",
+                 "absolutely", "please"}
+_AFFIRM_PHRASES = ("go ahead", "do it", "save it", "delete it", "please do", "sounds good", "of course",
+                   "that's right", "thats right")
+_NEGATIONS = {"no", "nope", "nah", "not", "don't", "dont", "cancel", "wait", "stop", "never", "hold", "wrong"}
+
+
+def has_consent(text: str | None) -> bool:
+    """Did the caller's latest words clearly say yes? Used when the MODEL asks to confirm,
+    so a model that misreads "what's Apple's price?" as agreement can't save anything.
+    Strict on purpose: short, affirmative, no negation, no question, no new numbers.
+    When in doubt the answer is no, and the model asks the caller again."""
+    if not text or "?" in text or re.search(r"\d", text):
+        return False
+    t = re.sub(r"[^a-z' ]", " ", text.lower())
+    words = t.split()
+    if not words or len(words) > 8 or set(words) & _NEGATIONS:
+        return False
+    joined = " ".join(words)
+    return bool(set(words) & _AFFIRM_WORDS) or any(p in joined for p in _AFFIRM_PHRASES)
+
+
 def describe(kind: str, payload_json: str, can_call: bool) -> str:
     p = json.loads(payload_json)
     if kind == "create_alert":

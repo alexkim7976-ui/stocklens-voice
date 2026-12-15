@@ -71,9 +71,10 @@ class CallSession:
         self.started = time.monotonic()
         self.ending = False
         self.end_reason = "caller_hangup"
+        self.last_user_text = ""
         self.recent_symbols: list[str] = list(recent_symbols or [])   # alert calls start with the alerted stocks
         self.tool_ctx = (ToolContext(user_id=user_id, call_sid=call_sid, current_turn=lambda: self.turns,
-                                     can_call=can_call)
+                                     can_call=can_call, current_text=lambda: self.last_user_text)
                          if user_id is not None else None)
 
     async def _run_tool(self, name: str, args: dict) -> dict:
@@ -139,6 +140,7 @@ class CallSession:
             await self.end("turn_limit")
             return
         self._add("user", text)
+        self.last_user_text = text
         gen = self.generation
         self.task = asyncio.create_task(self._respond(gen, text))
 
@@ -221,6 +223,11 @@ class CallSession:
                     # follow-up questions quote the same numbers.
                     self.tool_ctx.scenario = await db.active_overrides()
                     calls = plan(text, self.recent_symbols)
+                    if not calls and self.mode == "alert" and self.turns == 1 \
+                            and confirm.classify(text) == "yes":
+                        # The alert greeting ends by offering a market comparison; a bare
+                        # "yes" to it should fetch that comparison right away.
+                        calls = [("get_market_context", {"symbol": sym}) for sym in self.recent_symbols[:2]]
                     if calls:
                         system += await prefetch(self.tool_ctx, calls)
                         self.recent_symbols = list(dict.fromkeys(

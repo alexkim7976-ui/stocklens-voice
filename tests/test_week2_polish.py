@@ -90,7 +90,8 @@ def test_alert_states_and_owner_only_watch_list(client, app):
         results = {}
         for uid, sid, can_call in ((owner, "CA" + uuid.uuid4().hex, True), (guest, guest_sid, False)):
             turn = {"n": 1}
-            ctx = ToolContext(user_id=uid, call_sid=sid, current_turn=lambda t=turn: t["n"], can_call=can_call)
+            ctx = ToolContext(user_id=uid, call_sid=sid, current_turn=lambda t=turn: t["n"], can_call=can_call,
+                              current_text=lambda: "yes")
             p = await run_tool(ctx, "propose_alert", {"symbol": "NVDA", "direction": "down", "threshold_pct": 5})
             turn["n"] += 1
             await run_tool(ctx, "confirm_pending", {})

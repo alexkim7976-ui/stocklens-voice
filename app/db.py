@@ -244,24 +244,30 @@ async def claim_alerts(ids: list[int]) -> list[int]:
 
 
 async def finish_alert_call(ids: list[int], answered: bool, max_attempts: int, retry_s: float,
-                            job_created_at: float | None = None) -> None:
+                            job_token: str | None = None) -> None:
     """Close out an alert call. Answered -> triggered for today. Not answered -> retry
     later, or give up for today after max_attempts.
 
     Only touches alerts still 'calling', so a repeated status callback changes nothing.
-    With job_created_at, it also skips an alert whose current 'calling' began AFTER this
-    job was created: that is a newer call, and this callback is a late one from an older
-    call (for example after a demo reset). claim_alerts stamps updated_at just before the
-    job is created, so the current job is never older than its claim."""
+    With job_token, it also skips an alert that a NEWER alert job already covers: this
+    callback is then a late one from an older call (for example after a demo reset).
+    "Newer" uses the jobs table's insertion order (rowid), not clock time, so equal
+    timestamps or a clock that steps backwards can't confuse old and new calls."""
     def q(conn):
         now = time.time()
         with tx(conn):
+            job_row = None
+            if job_token is not None:
+                r = conn.execute("SELECT rowid FROM outbound_jobs WHERE token=?", (job_token,)).fetchone()
+                job_row = r[0] if r else None
             for i in ids:
-                row = conn.execute("SELECT attempts, updated_at FROM alerts WHERE id=? AND status='calling'",
-                                   (i,)).fetchone()
+                row = conn.execute("SELECT attempts FROM alerts WHERE id=? AND status='calling'", (i,)).fetchone()
                 if row is None:
                     continue
-                if job_created_at is not None and job_created_at < row["updated_at"]:
+                if job_row is not None and conn.execute(
+                        "SELECT 1 FROM outbound_jobs j, json_each(j.context, '$.alerts') e "
+                        "WHERE j.mode='alert' AND j.rowid > ? AND json_extract(e.value, '$.id') = ? LIMIT 1",
+                        (job_row, i)).fetchone():
                     continue
                 if answered:
                     conn.execute("UPDATE alerts SET status='triggered', trigger_count=trigger_count+1, "

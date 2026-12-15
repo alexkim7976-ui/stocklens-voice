@@ -39,8 +39,8 @@ In the public demo, alert *calls* go only to the project owner's verified phone 
 - **Confirm before write.** The model can only *propose* an alert. It is saved only after the caller says yes
   in a later turn, and the server enforces that.
 - **Alert calls.** A background watcher checks alerts every 30 seconds. When one fires, StockLens calls the
-  owner and opens with the reason: *"In simulated data, Nvidia is down 6.2 percent today, past your alert of
-  5 percent. Want me to compare it with the market?"*
+  owner and opens with the reason: *"StockLens demo alert. In simulated data, Nvidia is down 6.2 percent
+  today, past your 5 percent alert. Want me to compare it with the market?"*
 
 ## How a call works
 
@@ -77,11 +77,12 @@ stateDiagram-v2
 
 | Problem | What StockLens does |
 |---|---|
-| A model could "confirm" its own action | Writes are two-step. `propose_*` stores an operation; `confirm_pending` succeeds only in a **later caller turn**, checked in one database transaction along with ownership, expiry (5 min) and the 5-alert limit. |
+| A model could "confirm" its own action | Writes are two-step. `propose_*` stores an operation; `confirm_pending` succeeds only in a **later caller turn** whose words are a clear yes (short, affirmative, no negation, no question, no new numbers), checked on the server together with ownership, expiry (5 min) and the 5-alert limit. |
 | Gemini can return an empty reply on a bare "yes" | A short, clear yes or no to a pending change is handled **by the server**: deterministic and instant. Longer answers ("yes, but make it 8 percent") still go to the model, which is told a change is waiting. |
 | Tool calls add a model round trip (2–4 s of silence) | A keyword router spots stocks and topics in the caller's words and **pre-fetches** read-only tools in parallel, so the model can answer in one round trip. Follow-ups like "why did *it* move?" reuse the last stock. |
 | Models read numbers inconsistently | The model writes `$132.66` and `down 6.2%`; a streaming speech filter turns them into "132 dollars and 66 cents" and "down 6.2 percent", and `NVDA` into "Nvidia". It works even when a number is split across stream chunks. |
 | Stale audio after an interruption | Every reply has a *generation* number. Interrupts bump it first, and a single writer drops tokens from old generations. |
+| A late callback from an earlier call changes the current one | A callback is ignored when a newer alert job covers the same alert. "Newer" is the jobs table's insertion order, not clock time, so equal timestamps or a clock step can't mix up calls. |
 | Duplicate or night-time alert calls | Alerts are claimed with `armed → calling` before dialing. One call covers all of a phone's fired alerts. Quiet hours run 22:00–08:00 owner time, with retries and a daily give-up. Alerts stuck in `calling` recover after 15 minutes. |
 | The callee's "Hello?" cuts off why we called | On outbound calls the opening line is not interruptible (`welcomeGreetingInterruptible="none"`); everything after it is. |
 | The model could invent why a stock fell | The prompt forbids causes that no tool states. For an admin market event the news tool says plainly that no news explains the simulated move. |
@@ -108,7 +109,7 @@ stateDiagram-v2
 python3.12 -m venv .venv && source .venv/bin/activate
 pip install -r requirements-dev.txt
 cp .env.example .env            # fill in values; ENV=dev, SKIP_TWILIO_SIGNATURE=true for the simulator
-python -m pytest -q             # 65 tests, no network or keys needed
+python -m pytest -q             # 85 tests, no network or keys needed
 uvicorn app.main:app --port 8000 > server.log 2>&1 &
 python scripts/ws_simulator.py  # talk to the agent in your terminal (/interrupt, /quit)
 ```
@@ -146,7 +147,7 @@ app/
   worker/alert_watcher.py   alert checks, quiet hours, retries, alert-call greeting
 migrations/             SQL, applied in order
 scripts/                simulator and demo helpers
-tests/                  65 tests with a fake LLM and a fake Twilio client
+tests/                  85 tests with a fake LLM and a fake Twilio client
 ```
 
 ## Limits and next steps

@@ -4,7 +4,6 @@ import uuid
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-import pytest
 
 from app import db
 from app.worker.alert_watcher import alert_greeting, check_once, condition_met, in_quiet_hours
@@ -17,26 +16,6 @@ ACCOUNT = "AC" + "0" * 32
 
 def et(hour: int, day: int = 15) -> float:
     return datetime(2026, 12, day, hour, 0, tzinfo=ZoneInfo("America/New_York")).timestamp()
-
-
-@pytest.fixture
-def owner_alert(client, app):
-    """A clean slate with one owner alert: NVDA down 5% or more."""
-    async def go():
-        def q(conn):
-            with db.tx(conn):
-                conn.execute("UPDATE alerts SET status='deleted'")
-                conn.execute("DELETE FROM market_overrides")
-                conn.execute("DELETE FROM rate_events WHERE key='outbound:global'")   # daily cap is shared
-        await db.run(q)
-        uid = await db.owner_user(OWNER)
-
-        def ins(conn):
-            with db.tx(conn):
-                return conn.execute("INSERT INTO alerts (user_id, symbol, direction, threshold_pct, created_at, "
-                                    "updated_at) VALUES (?, 'NVDA', 'down', 5, 1, 1)", (uid,)).lastrowid
-        return await db.run(ins)
-    return asyncio.run(go())
 
 
 def calls(app):
@@ -72,8 +51,9 @@ def test_quiet_hours_wrap_midnight():
 def test_greeting_says_why_we_called():
     g = alert_greeting({"alerts": [{"symbol": "NVDA", "direction": "down", "threshold_pct": 5.0,
                                     "change_pct": -6.2}]})
-    assert "Nvidia is down 6.2 percent today, past your alert of 5 percent" in g
-    assert "simulated" in g and "not advice" in g
+    assert "Nvidia is down 6.2 percent today, past your 5 percent alert" in g
+    assert "simulated" in g and g.endswith("Want me to compare it with the market?")
+    assert len(g.split()) <= 30          # not interruptible, so it must stay short
 
 
 # ---------- the full loop ----------

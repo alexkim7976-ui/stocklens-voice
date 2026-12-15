@@ -15,8 +15,10 @@ def ctxs(app, client):  # client fixture runs migrations
         return await db.guest_user(sid_a), await db.guest_user(sid_b)
     a, b = asyncio.run(make())
     turn = {"A": 1, "B": 1}
-    ca = ToolContext(user_id=a, call_sid=sid_a, current_turn=lambda: turn["A"])
-    cb = ToolContext(user_id=b, call_sid=sid_b, current_turn=lambda: turn["B"])
+    # The model path needs the caller's own words to count as consent; these tests act as if
+    # the caller just said "yes". Consent itself is tested in test_consent.py.
+    ca = ToolContext(user_id=a, call_sid=sid_a, current_turn=lambda: turn["A"], current_text=lambda: "yes")
+    cb = ToolContext(user_id=b, call_sid=sid_b, current_turn=lambda: turn["B"], current_text=lambda: "yes")
     return ca, cb, turn
 
 

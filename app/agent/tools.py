@@ -18,6 +18,7 @@ from typing import Awaitable, Callable, Literal
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from app import db
+from app.agent.confirm import has_consent
 from app.market.mock import BASE, NAMES, STOCKS, MockMarket
 
 log = logging.getLogger("tools")
@@ -68,6 +69,7 @@ class ToolContext:
     call_sid: str
     current_turn: Callable[[], int]
     can_call: bool = False   # only the owner's alerts place phone calls (see db.alerts_to_watch)
+    current_text: Callable[[], str] | None = None   # the caller's latest words; None = unknown = no consent
     scenario: dict[str, float] = field(default_factory=dict)
 
 
@@ -133,6 +135,11 @@ async def confirm_pending(ctx: ToolContext, a: NoArgs):
     op = await db.pending_operation(ctx.user_id, ctx.call_sid)
     if op is None:
         return {"status": "nothing_pending"}
+    said = ctx.current_text() if ctx.current_text else None
+    if not has_consent(said):
+        # The later-turn check alone isn't consent: the caller may have asked something else.
+        return {"status": "needs_caller_confirmation",
+                "message": "The caller has not clearly said yes. Read the change again and ask."}
     status, details = await db.commit_operation(op["id"], ctx.user_id, ctx.call_sid,
                                                 ctx.current_turn(), MAX_ALERTS)
     return {"status": status, **({"details": details} if details else {})}

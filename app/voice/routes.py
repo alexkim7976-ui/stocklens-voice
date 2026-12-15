@@ -91,7 +91,7 @@ async def status(job: str = "", form: dict = Depends(require_twilio_form)):
         if info["mode"] == "alert":
             ids = [a["id"] for a in info["context"].get("alerts", [])]
             await db.finish_alert_call(ids, answered, s.alert_max_attempts, s.alert_retry_minutes * 60,
-                                       job_created_at=info["created_at"])
+                                       job_token=job)
             log_event(log, "alert_call_closed", alerts=ids, answered=answered, status=final)
     log_event(log, "call_status", call=form.get("CallSid", ""), status=final,
               duration=form.get("CallDuration"))

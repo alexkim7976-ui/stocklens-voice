@@ -57,17 +57,24 @@ def _move_words(item: dict) -> str:
     return f"{item['symbol']} is {'down' if item['change_pct'] < 0 else 'up'} {pct:.1f}%"
 
 
+GREETING_OFFER = "Want me to compare it with the market?"
+
+
 def alert_greeting(context: dict) -> str:
-    """What the caller hears first on an alert call: why we called, in one breath."""
+    """What the caller hears first on an alert call. This part can't be interrupted (so
+    "Hello?" doesn't cut it off), so it holds only why we called and one question.
+    The no-advice rule is enforced by the system prompt for the whole call."""
     fired = context.get("alerts", [])
     if not fired:
-        return clean("Hi, this is StockLens Voice with a demo price alert. How can I help?")
+        return clean("StockLens demo alert. How can I help?")
     moves = " and ".join(_move_words(a) for a in fired[:3])
-    limits = "your alert" if len(fired) == 1 else "your alerts"
-    th = f" of {fired[0]['threshold_pct']:g}%" if len(fired) == 1 else ""
-    return clean(f"Hi, this is StockLens Voice with a demo price alert. In simulated data, {moves} "
-                 f"today, past {limits}{th}. I share information, not advice. "
-                 f"Want me to compare it with the market?")
+    if len(fired) == 1:
+        why = f"past your {fired[0]['threshold_pct']:g}% alert"
+        offer = GREETING_OFFER
+    else:
+        why = "past your alerts"
+        offer = "Want me to compare them with the market?"
+    return clean(f"StockLens demo alert. In simulated data, {moves} today, {why}. {offer}")
 
 
 def alert_note(context: dict) -> str:

@@ -24,6 +24,7 @@ os.environ.update({
 from fastapi.testclient import TestClient  # noqa: E402
 from twilio.request_validator import RequestValidator  # noqa: E402
 
+from app import db  # noqa: E402
 from app.config import get_settings  # noqa: E402
 from app.main import create_app  # noqa: E402
 
@@ -78,3 +79,23 @@ def post_signed(client, path: str, params: dict, query: str = ""):
     url = "https://example.test" + path + (("?" + query) if query else "")
     return client.post(path + (("?" + query) if query else ""), data=params,
                        headers={"X-Twilio-Signature": sign(url, params)})
+
+
+@pytest.fixture
+def owner_alert(client, app):
+    """A clean slate with one owner alert: NVDA down 5% or more."""
+    async def go():
+        def q(conn):
+            with db.tx(conn):
+                conn.execute("UPDATE alerts SET status='deleted'")
+                conn.execute("DELETE FROM market_overrides")
+                conn.execute("DELETE FROM rate_events WHERE key='outbound:global'")   # daily cap is shared
+        await db.run(q)
+        uid = await db.owner_user("+12025550123")
+
+        def ins(conn):
+            with db.tx(conn):
+                return conn.execute("INSERT INTO alerts (user_id, symbol, direction, threshold_pct, created_at, "
+                                    "updated_at) VALUES (?, 'NVDA', 'down', 5, 1, 1)", (uid,)).lastrowid
+        return await db.run(ins)
+    return asyncio.run(go())
