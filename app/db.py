@@ -265,6 +265,15 @@ async def cancel_operation(op_id: str, user_id: int, call_sid: str) -> bool:
     return await run(q)
 
 
+async def pending_operation(user_id: int, call_sid: str):
+    """The one proposal still open in this call (a new proposal cancels older ones)."""
+    def q(conn):
+        r = conn.execute("SELECT id, kind, payload FROM operations WHERE user_id=? AND call_sid=? "
+                         "AND state='proposed' ORDER BY created_at DESC LIMIT 1", (user_id, call_sid)).fetchone()
+        return dict(r) if r else None
+    return await run(q)
+
+
 async def get_alert(alert_id: int, user_id: int):
     def q(conn):
         r = conn.execute("SELECT id, symbol, direction, threshold_pct FROM alerts "

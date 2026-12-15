@@ -58,10 +58,6 @@ class DeleteIn(BaseModel):
     alert_id: int = Field(ge=1)
 
 
-class OpIn(BaseModel):
-    operation_id: str = Field(min_length=8, max_length=64)
-
-
 class NoArgs(BaseModel):
     pass
 
@@ -101,7 +97,7 @@ async def list_alerts(ctx: ToolContext, a: NoArgs):
 async def _propose(ctx: ToolContext, kind: str, payload: dict, summary: str):
     op_id = "op_" + secrets.token_urlsafe(9)
     await db.create_operation(op_id, ctx.user_id, ctx.call_sid, kind, json.dumps(payload), ctx.current_turn())
-    return {"operation_id": op_id, "status": "awaiting_caller_confirmation", "summary": summary,
+    return {"status": "awaiting_caller_confirmation", "summary": summary,
             "instruction": "Read the summary to the caller and ask for a clear yes. "
                            "Call confirm_pending only after they agree in their next reply."}
 
@@ -123,20 +119,28 @@ async def propose_delete_alert(ctx: ToolContext, a: DeleteIn):
                           f"Delete the {alert['symbol']} alert")
 
 
-async def confirm_pending(ctx: ToolContext, a: OpIn):
-    status, details = await db.commit_operation(a.operation_id, ctx.user_id, ctx.call_sid,
+async def confirm_pending(ctx: ToolContext, a: NoArgs):
+    # No id from the model: the server applies this call's single open proposal,
+    # so a forgotten or made-up id can't confirm anything.
+    op = await db.pending_operation(ctx.user_id, ctx.call_sid)
+    if op is None:
+        return {"status": "nothing_pending"}
+    status, details = await db.commit_operation(op["id"], ctx.user_id, ctx.call_sid,
                                                 ctx.current_turn(), MAX_ALERTS)
     return {"status": status, **({"details": details} if details else {})}
 
 
-async def cancel_pending(ctx: ToolContext, a: OpIn):
-    ok = await db.cancel_operation(a.operation_id, ctx.user_id, ctx.call_sid)
-    return {"status": "cancelled" if ok else "not_found"}
+async def cancel_pending(ctx: ToolContext, a: NoArgs):
+    op = await db.pending_operation(ctx.user_id, ctx.call_sid)
+    if op is None:
+        return {"status": "nothing_pending"}
+    await db.cancel_operation(op["id"], ctx.user_id, ctx.call_sid)
+    return {"status": "cancelled"}
 
 
 _SYM = {"type": "object", "properties": {"symbol": {"type": "string", "description": "Ticker like NVDA, or a company name"}},
         "required": ["symbol"]}
-_OP = {"type": "object", "properties": {"operation_id": {"type": "string"}}, "required": ["operation_id"]}
+_NONE = {"type": "object", "properties": {}}
 
 TOOLS: dict[str, tuple[type[BaseModel], Callable[..., Awaitable[dict]], str, dict]] = {
     "get_quote": (SymbolIn, get_quote, "Current demo price and today's percent change for one stock.", _SYM),
@@ -155,9 +159,9 @@ TOOLS: dict[str, tuple[type[BaseModel], Callable[..., Awaitable[dict]], str, dic
     "propose_delete_alert": (DeleteIn, propose_delete_alert, "Propose deleting one of the caller's alerts.",
                              {"type": "object", "properties": {"alert_id": {"type": "integer"}},
                               "required": ["alert_id"]}),
-    "confirm_pending": (OpIn, confirm_pending,
-                        "Apply a proposed change ONLY after the caller clearly said yes to it.", _OP),
-    "cancel_pending": (OpIn, cancel_pending, "Cancel a proposed change when the caller says no.", _OP),
+    "confirm_pending": (NoArgs, confirm_pending,
+                        "Apply the change proposed earlier in this call, ONLY after the caller clearly said yes.", _NONE),
+    "cancel_pending": (NoArgs, cancel_pending, "Cancel the proposed change when the caller says no.", _NONE),
 }
 
 

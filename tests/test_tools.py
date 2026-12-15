@@ -54,23 +54,23 @@ def test_confirm_requires_a_later_caller_turn(ctxs):
     p = call(ca, "propose_alert", symbol="NVDA", direction="down", threshold_pct=5)
     assert p["status"] == "awaiting_caller_confirmation"
     # model tries to confirm in the same turn -> refused
-    assert call(ca, "confirm_pending", operation_id=p["operation_id"])["status"] == "needs_caller_confirmation"
+    assert call(ca, "confirm_pending")["status"] == "needs_caller_confirmation"
     assert call(ca, "list_alerts")["alerts"] == []
     turn["A"] += 1  # caller said "yes"
-    r = call(ca, "confirm_pending", operation_id=p["operation_id"])
+    r = call(ca, "confirm_pending")
     assert r["status"] == "committed"
     assert [a["symbol"] for a in call(ca, "list_alerts")["alerts"]] == ["NVDA"]
     # can't apply twice
-    assert call(ca, "confirm_pending", operation_id=p["operation_id"])["status"] == "already_committed"
+    assert call(ca, "confirm_pending")["status"] == "nothing_pending"
 
 
 def test_other_caller_cannot_confirm_or_see(ctxs):
     ca, cb, turn = ctxs
-    p = call(ca, "propose_alert", symbol="AAPL", direction="up", threshold_pct=3)
+    call(ca, "propose_alert", symbol="AAPL", direction="up", threshold_pct=3)
     turn["B"] += 5
-    assert call(cb, "confirm_pending", operation_id=p["operation_id"])["status"] == "not_found"
+    assert call(cb, "confirm_pending")["status"] == "nothing_pending"
     turn["A"] += 1
-    call(ca, "confirm_pending", operation_id=p["operation_id"])
+    call(ca, "confirm_pending")
     assert call(cb, "list_alerts")["alerts"] == []
     alert_id = call(ca, "list_alerts")["alerts"][0]["id"]
     assert call(cb, "propose_delete_alert", alert_id=alert_id)["error"] == "not_found"
@@ -78,33 +78,35 @@ def test_other_caller_cannot_confirm_or_see(ctxs):
 
 def test_delete_and_cancel(ctxs):
     ca, _, turn = ctxs
-    p = call(ca, "propose_alert", symbol="TSLA", direction="either", threshold_pct=7)
+    call(ca, "propose_alert", symbol="TSLA", direction="either", threshold_pct=7)
     turn["A"] += 1
-    call(ca, "confirm_pending", operation_id=p["operation_id"])
+    call(ca, "confirm_pending")
     alert_id = call(ca, "list_alerts")["alerts"][0]["id"]
-    d = call(ca, "propose_delete_alert", alert_id=alert_id)
-    assert call(ca, "cancel_pending", operation_id=d["operation_id"])["status"] == "cancelled"
+    call(ca, "propose_delete_alert", alert_id=alert_id)
+    assert call(ca, "cancel_pending")["status"] == "cancelled"
     assert len(call(ca, "list_alerts")["alerts"]) == 1
-    d = call(ca, "propose_delete_alert", alert_id=alert_id)
+    call(ca, "propose_delete_alert", alert_id=alert_id)
     turn["A"] += 1
-    assert call(ca, "confirm_pending", operation_id=d["operation_id"])["status"] == "committed"
+    assert call(ca, "confirm_pending")["status"] == "committed"
     assert call(ca, "list_alerts")["alerts"] == []
 
 
 def test_new_proposal_replaces_old(ctxs):
     ca, _, turn = ctxs
-    p1 = call(ca, "propose_alert", symbol="NVDA", direction="down", threshold_pct=5)
+    call(ca, "propose_alert", symbol="NVDA", direction="down", threshold_pct=5)
     call(ca, "propose_alert", symbol="NVDA", direction="down", threshold_pct=8)
     turn["A"] += 1
-    assert call(ca, "confirm_pending", operation_id=p1["operation_id"])["status"] == "already_cancelled"
+    r = call(ca, "confirm_pending")
+    assert r["status"] == "committed" and r["details"]["threshold_pct"] == 8
+    assert len(call(ca, "list_alerts")["alerts"]) == 1
 
 
 def test_alert_limit(ctxs):
     ca, _, turn = ctxs
     for i in range(MAX_ALERTS):
-        p = call(ca, "propose_alert", symbol="MSFT", direction="up", threshold_pct=2 + i)
+        call(ca, "propose_alert", symbol="MSFT", direction="up", threshold_pct=2 + i)
         turn["A"] += 1
-        assert call(ca, "confirm_pending", operation_id=p["operation_id"])["status"] == "committed"
+        assert call(ca, "confirm_pending")["status"] == "committed"
     assert call(ca, "propose_alert", symbol="MSFT", direction="up", threshold_pct=20)["error"] == "alert_limit_reached"
 
 

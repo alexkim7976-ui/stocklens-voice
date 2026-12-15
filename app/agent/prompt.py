@@ -19,7 +19,7 @@ Facts and data:
 Alerts:
 - To add or delete an alert, first call the matching propose tool, read its summary to the caller
   and ask "Should I save that?" (or "Should I delete it?").
-- Call confirm_pending only after the caller clearly says yes in their next reply.
+- Call confirm_pending only after the caller clearly says yes in their next reply (it needs no arguments).
   If they say no or change their mind, call cancel_pending.
 - If a tool returns needs_caller_confirmation, ask the caller to confirm.
 
