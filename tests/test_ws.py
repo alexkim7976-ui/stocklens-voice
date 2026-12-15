@@ -235,3 +235,37 @@ def test_yes_confirms_pending_alert_without_model(client, app):
     s, alerts = asyncio.run(go())
     assert [a["symbol"] for a in alerts] == ["NVDA"]
     assert s.history[-1].text.startswith("Done. I'll call you when NVDA falls 5 percent")
+
+
+def test_model_is_told_about_pending_change(client, app):
+    """If the answer isn't a plain yes/no, the model still learns a change is waiting."""
+    import asyncio
+    from app import db
+    from app.voice.session import CallSession
+
+    seen = []
+
+    class LLM:
+        async def stream(self, system, history, run_tool=None):
+            seen.append(system)
+            if len(seen) == 1:
+                await run_tool("propose_alert", {"symbol": "NVDA", "direction": "down", "threshold_pct": 5})
+            yield "ok"
+
+    class WS:
+        async def send_text(self, t):
+            pass
+
+    async def go():
+        uid = await db.guest_user("CApend1")
+        s = CallSession(WS(), "CApend1", "inbound", LLM(), user_id=uid)
+        w = asyncio.create_task(s.writer())
+        await s.on_prompt("Alert me if Nvidia drops 5 percent")
+        await s.task
+        await s.on_prompt("hmm what was that again")
+        await s.task
+        w.cancel()
+
+    asyncio.run(go())
+    assert "waiting" not in seen[0]
+    assert "A change is waiting" in seen[1] and "NVDA" in seen[1]

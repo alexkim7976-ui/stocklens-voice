@@ -37,6 +37,13 @@ def describe(kind: str, payload_json: str) -> str:
     return "Done. I deleted that alert."
 
 
+def pending_summary(kind: str, payload_json: str) -> str:
+    p = json.loads(payload_json)
+    if kind == "create_alert":
+        return f"create an alert for {p['symbol']} moving {p['direction']} {p['threshold_pct']:g} percent in a day"
+    return f"delete alert {p['alert_id']}"
+
+
 REPLIES = {
     "expired": "Sorry, that request timed out. Want me to set it up again?",
     "alert_limit_reached": "You already have five alerts. Want to delete one first?",

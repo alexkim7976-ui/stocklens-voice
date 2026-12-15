@@ -200,9 +200,18 @@ class CallSession:
                 self._emit(gen, "", True)
                 self.reply_turn[gen] = self._add("assistant", direct)
                 return
+            system = self.system
+            if self.tool_ctx is not None:
+                op = await db.pending_operation(self.tool_ctx.user_id, self.call_sid)
+                if op is not None:
+                    # History keeps only text, so tell the model a change is already waiting;
+                    # otherwise it proposes the same change again and asks twice.
+                    system += ("\nA change is waiting for the caller's answer: "
+                               + confirm.pending_summary(op["kind"], op["payload"])
+                               + ". If the caller agrees, call confirm_pending. Do not propose it again.")
             async with asyncio.timeout(TURN_TIMEOUT_S):
                 tools = self._run_tool if self.tool_ctx else None
-                async for chunk in self.llm.stream(self.system, self._window(), tools):
+                async for chunk in self.llm.stream(system, self._window(), tools):
                     if gen != self.generation:
                         return
                     emit(filt.feed(chunk))
