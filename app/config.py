@@ -41,6 +41,15 @@ class Settings(BaseSettings):
     inbound_global_per_day: int = 150
     outbound_global_per_day: int = 20
 
+    # Week 3: alert watcher
+    watcher_enabled: bool = True
+    watch_interval_s: int = 30
+    quiet_tz: str = "America/New_York"   # the owner's local time for quiet hours
+    quiet_start_hour: int = 22           # no alert calls from 22:00 ...
+    quiet_end_hour: int = 8              # ... until 08:00 (the demo trigger can override)
+    alert_max_attempts: int = 2          # unanswered calls before giving up for the day
+    alert_retry_minutes: int = 10
+
     # Local simulator only. Never allowed in prod.
     skip_twilio_signature: bool = False
 
@@ -68,6 +77,10 @@ class Settings(BaseSettings):
                 raise ValueError("PUBLIC_BASE_URL must start with https:// in prod")
         if len(self.admin_token) < 24:
             raise ValueError("ADMIN_TOKEN must be at least 24 characters")
+        if not (0 <= self.quiet_start_hour <= 23 and 0 <= self.quiet_end_hour <= 23):
+            raise ValueError("quiet hours must be 0-23")
+        if self.watch_interval_s < 5:
+            raise ValueError("WATCH_INTERVAL_S must be at least 5")
         if self.machine_detection not in ("Enable", "off"):
             raise ValueError("MACHINE_DETECTION must be 'Enable' or 'off'")
         return self

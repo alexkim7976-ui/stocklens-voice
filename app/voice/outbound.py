@@ -1,0 +1,67 @@
+"""Placing outbound calls. Used by the admin test call and by the alert watcher.
+
+Every outbound call goes through `place_call`, so the same checks apply everywhere:
+- the number must be valid, in an allowed country, and be OWNER_PHONE
+  (the demo never dials numbers it hasn't verified),
+- a global daily limit caps cost,
+- the answer URL carries a random one-time job token, not anything guessable.
+"""
+import asyncio
+import logging
+import secrets
+
+import phonenumbers
+
+from app import db
+from app.config import get_settings
+from app.logutil import log_event, mask_phone
+
+log = logging.getLogger("outbound")
+DAY = 86_400
+
+
+class OutboundError(Exception):
+    def __init__(self, code: int, reason: str):
+        super().__init__(reason)
+        self.code, self.reason = code, reason
+
+
+def callable_number(number: str) -> str:
+    s = get_settings()
+    try:
+        num = phonenumbers.parse(number, None)
+    except phonenumbers.NumberParseException:
+        raise OutboundError(400, "invalid number")
+    if not phonenumbers.is_valid_number(num) or num.country_code not in s.allowed_countries:
+        raise OutboundError(403, "country not allowed")
+    e164 = phonenumbers.format_number(num, phonenumbers.PhoneNumberFormat.E164)
+    if e164 != s.owner_phone:
+        raise OutboundError(403, "only OWNER_PHONE can be called")
+    return e164
+
+
+async def place_call(client, to: str, mode: str, context: dict | None = None) -> str:
+    """Create the job, ask Twilio to dial, return the call SID. Raises OutboundError."""
+    s = get_settings()
+    to_e164 = callable_number(to)
+    if not await db.rate_allow("outbound:global", s.outbound_global_per_day, DAY):
+        raise OutboundError(429, "daily outbound limit reached")
+    token = secrets.token_urlsafe(24)
+    await db.create_job(token, to_e164, mode, context)
+    kwargs = dict(
+        to=to_e164, from_=s.twilio_number,
+        url=f"{s.public_base_url}/voice/outbound-answer?job={token}",
+        method="POST", time_limit=s.max_call_seconds,
+        status_callback=f"{s.public_base_url}/voice/status?job={token}",
+        status_callback_event=["completed"], status_callback_method="POST",
+    )
+    if s.machine_detection == "Enable":
+        kwargs["machine_detection"] = "Enable"
+    try:
+        call = await asyncio.to_thread(client.calls.create, **kwargs)
+    except Exception as e:
+        await db.set_job_state(token, "failed")
+        log.warning("outbound create failed: %s", str(e)[:300])
+        raise OutboundError(502, "twilio call failed")
+    log_event(log, "outbound_created", call=call.sid, mode=mode, to=mask_phone(to_e164))
+    return call.sid

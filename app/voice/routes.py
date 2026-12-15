@@ -1,18 +1,18 @@
-"""Twilio webhooks (all signature-verified) and the week-1 admin test call."""
-import asyncio
+"""Twilio webhooks (all signature-verified), outbound calls and admin demo controls."""
 import logging
-import secrets
 
-import phonenumbers
 from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response
-from twilio.rest import Client
 
 from app import db
+from app.agent.tools import normalize_symbol
 from app.config import get_settings
 from app.logutil import log_event, mask_phone
+from app.market.mock import BASE
 from app.security import require_admin, require_twilio_form
+from app.voice.outbound import OutboundError, place_call
 from app.voice.session import GREETINGS
 from app.voice.twiml import hangup, relay_twiml, say_and_hangup
+from app.worker.alert_watcher import alert_greeting, check_once
 
 router = APIRouter()
 log = logging.getLogger("voice")
@@ -40,51 +40,20 @@ async def incoming(form: dict = Depends(require_twilio_form)):
     return xml(relay_twiml(GREETINGS["inbound"], {"mode": "inbound"}))
 
 
-# ---------------- outbound (week-1 test: owner's phone only) ----------------
+# ---------------- outbound ----------------
 
-def _twilio_client(request: Request) -> Client:
+def _twilio_client(request: Request):
     return request.app.state.twilio
-
-
-def assert_callable(number: str) -> str:
-    s = get_settings()
-    try:
-        num = phonenumbers.parse(number, None)
-    except phonenumbers.NumberParseException:
-        raise HTTPException(status_code=400, detail="invalid number")
-    if not phonenumbers.is_valid_number(num) or num.country_code not in s.allowed_countries:
-        raise HTTPException(status_code=403, detail="country not allowed")
-    e164 = phonenumbers.format_number(num, phonenumbers.PhoneNumberFormat.E164)
-    if e164 != s.owner_phone:
-        raise HTTPException(status_code=403, detail="week 1: only OWNER_PHONE can be called")
-    return e164
 
 
 @router.post("/admin/call", dependencies=[Depends(require_admin)])
 async def admin_call(request: Request, to: str | None = Body(default=None, embed=True)):
-    s = get_settings()
-    to_e164 = assert_callable(to or s.owner_phone)
-    if not await db.rate_allow("outbound:global", s.outbound_global_per_day, DAY):
-        raise HTTPException(status_code=429, detail="daily outbound limit reached")
-    token = secrets.token_urlsafe(24)  # random job token; Twilio echoes it back in the answer URL
-    await db.create_job(token, to_e164)
-    kwargs = dict(
-        to=to_e164, from_=s.twilio_number,
-        url=f"{s.public_base_url}/voice/outbound-answer?job={token}",
-        method="POST", time_limit=s.max_call_seconds,
-        status_callback=f"{s.public_base_url}/voice/status?job={token}",
-        status_callback_event=["completed"], status_callback_method="POST",
-    )
-    if s.machine_detection == "Enable":
-        kwargs["machine_detection"] = "Enable"
+    """Test call to the owner's phone."""
     try:
-        call = await asyncio.to_thread(_twilio_client(request).calls.create, **kwargs)
-    except Exception as e:
-        await db.set_job_state(token, "failed")
-        log.warning("outbound create failed: %s", str(e)[:300])
-        raise HTTPException(status_code=502, detail="twilio call failed")
-    log_event(log, "outbound_created", call=call.sid, to=mask_phone(to_e164))
-    return {"ok": True, "call_sid": call.sid}
+        sid = await place_call(_twilio_client(request), to or get_settings().owner_phone, "outbound_test")
+    except OutboundError as e:
+        raise HTTPException(status_code=e.code, detail=e.reason)
+    return {"ok": True, "call_sid": sid}
 
 
 @router.post("/voice/outbound-answer")
@@ -95,26 +64,64 @@ async def outbound_answer(job: str = "", form: dict = Depends(require_twilio_for
         return xml(hangup())
     answered_by = form.get("AnsweredBy", "human")
     is_machine = answered_by.startswith("machine") or answered_by == "fax"
-    if not await db.claim_job(job, call_sid, "machine" if is_machine else "answered"):
+    info = await db.get_job(job)
+    if info is None or not await db.claim_job(job, call_sid, "machine" if is_machine else "answered"):
         log.warning("outbound answer for unknown/used job")
         return xml(hangup())
     if is_machine:
         # Never read personal or financial details to a voicemail box.
         return xml(say_and_hangup("Hello, this is StockLens Voice. Goodbye."))
-    await db.register_call(call_sid, "outbound", "outbound_test", job_token=job)
-    return xml(relay_twiml(GREETINGS["outbound_test"], {"mode": "outbound_test"}))
+    mode = info["mode"]
+    await db.register_call(call_sid, "outbound", mode, job_token=job)
+    greeting = alert_greeting(info["context"]) if mode == "alert" else GREETINGS["outbound_test"]
+    return xml(relay_twiml(greeting, {"mode": mode}))
 
 
 @router.post("/voice/status")
 async def status(job: str = "", form: dict = Depends(require_twilio_form)):
+    s = get_settings()
     final = form.get("CallStatus", "")
-    if job and await db.job_state(job) == "queued":   # never answered: busy / no-answer / failed
-        await db.set_job_state(job, "failed")
-    elif job and await db.job_state(job) == "answered" and final == "completed":
-        await db.set_job_state(job, "completed")
+    info = await db.get_job(job) if job else None
+    if info is not None:
+        answered = info["state"] == "answered"      # a person picked up (not voicemail, not no-answer)
+        if info["state"] == "queued":               # never answered: busy / no-answer / failed
+            await db.set_job_state(job, "failed")
+        elif answered and final == "completed":
+            await db.set_job_state(job, "completed")
+        if info["mode"] == "alert":
+            ids = [a["id"] for a in info["context"].get("alerts", [])]
+            await db.finish_alert_call(ids, answered, s.alert_max_attempts, s.alert_retry_minutes * 60)
+            log_event(log, "alert_call_closed", alerts=ids, answered=answered, status=final)
     log_event(log, "call_status", call=form.get("CallSid", ""), status=final,
               duration=form.get("CallDuration"))
     return Response(status_code=204)
+
+
+# ---------------- demo controls (admin only) ----------------
+
+@router.post("/admin/market", dependencies=[Depends(require_admin)])
+async def set_market_event(symbol: str = Body(...), change_pct: float = Body(...), minutes: int = Body(30)):
+    """Simulate a market move, e.g. NVDA -6.2% for 30 minutes. Everyone sees it."""
+    sym = normalize_symbol(symbol)
+    if sym not in BASE:
+        raise HTTPException(status_code=400, detail="unsupported symbol")
+    if not (-30 <= change_pct <= 30) or not (1 <= minutes <= 240):
+        raise HTTPException(status_code=400, detail="change_pct must be -30..30 and minutes 1..240")
+    await db.set_override(sym, change_pct, minutes)
+    log_event(log, "market_event_set", symbol=sym, change_pct=change_pct, minutes=minutes)
+    return {"ok": True, "symbol": sym, "change_pct": change_pct, "minutes": minutes}
+
+
+@router.delete("/admin/market", dependencies=[Depends(require_admin)])
+async def clear_market_events():
+    await db.clear_overrides()
+    return {"ok": True}
+
+
+@router.post("/admin/alerts/check-now", dependencies=[Depends(require_admin)])
+async def check_alerts_now(request: Request, force: bool = False):
+    """Run one watcher pass now. force=true ignores quiet hours (for a live demo)."""
+    return {"results": await check_once(_twilio_client(request), force=force)}
 
 
 @router.post("/voice/ended")

@@ -1,0 +1,129 @@
+"""Background alert watcher: checks armed alerts and calls the owner when one fires.
+
+Flow per pass:
+  1. Re-arm alerts that fired on an earlier day, and recover alerts stuck in 'calling'.
+  2. Outside quiet hours (or when forced by the admin demo trigger), read the
+     simulated market, including any admin "market events".
+  3. For each owner phone, collect the alerts whose condition is met and claim them
+     atomically (armed -> calling), so two passes can never call twice.
+  4. Place ONE call per phone covering all of its fired alerts. If Twilio refuses
+     the call, the alerts go back to armed with a retry delay.
+  5. /voice/status later closes the call: answered -> triggered for today,
+     unanswered -> retry after a delay, up to ALERT_MAX_ATTEMPTS.
+"""
+import asyncio
+import logging
+import time
+from collections import defaultdict
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+from app import db
+from app.agent.speech import clean
+from app.config import get_settings
+from app.logutil import log_event
+from app.market.mock import MockMarket
+from app.voice.outbound import OutboundError, place_call
+
+log = logging.getLogger("watcher")
+market = MockMarket()
+STUCK_CALLING_S = 15 * 60
+
+
+def condition_met(direction: str, threshold_pct: float, change_pct: float) -> bool:
+    if direction == "down":
+        return change_pct <= -threshold_pct
+    if direction == "up":
+        return change_pct >= threshold_pct
+    return abs(change_pct) >= threshold_pct
+
+
+def in_quiet_hours(now: float, tz: str, start: int, end: int) -> bool:
+    hour = datetime.fromtimestamp(now, ZoneInfo(tz)).hour
+    if start == end:
+        return False
+    if start > end:                     # wraps past midnight, e.g. 22 -> 8
+        return hour >= start or hour < end
+    return start <= hour < end
+
+
+def day_start(now: float, tz: str) -> float:
+    local = datetime.fromtimestamp(now, ZoneInfo(tz))
+    return local.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+
+
+def _move_words(item: dict) -> str:
+    pct = abs(item["change_pct"])
+    return f"{item['symbol']} is {'down' if item['change_pct'] < 0 else 'up'} {pct:.1f}%"
+
+
+def alert_greeting(context: dict) -> str:
+    """What the caller hears first on an alert call: why we called, in one breath."""
+    fired = context.get("alerts", [])
+    if not fired:
+        return clean("Hi, this is StockLens Voice with a demo price alert. How can I help?")
+    moves = " and ".join(_move_words(a) for a in fired[:3])
+    limits = "your alert" if len(fired) == 1 else "your alerts"
+    th = f" of {fired[0]['threshold_pct']:g}%" if len(fired) == 1 else ""
+    return clean(f"Hi, this is StockLens Voice with a demo price alert. In simulated data, {moves} "
+                 f"today, past {limits}{th}. I share information, not advice. "
+                 f"Want me to compare it with the market?")
+
+
+def alert_note(context: dict) -> str:
+    """Told to the model on an alert call so it knows why it called."""
+    lines = [f"- {a['symbol']}: {a['change_pct']:+.1f}% today (simulated), alert was "
+             f"{a['direction']} {a['threshold_pct']:g}%" for a in context.get("alerts", [])]
+    return ("\nThis is an outbound alert call to the owner. These alerts fired:\n" + "\n".join(lines)
+            + "\nIf asked why, use get_market_context and get_news. Never advise buying or selling.")
+
+
+async def check_once(client, force: bool = False, now: float | None = None) -> list[dict]:
+    """One pass. Returns what it did (for logs and the admin endpoint)."""
+    s = get_settings()
+    now = time.time() if now is None else now
+    await db.rearm_alerts(day_start(now, s.quiet_tz), now - STUCK_CALLING_S)
+    if not force and in_quiet_hours(now, s.quiet_tz, s.quiet_start_hour, s.quiet_end_hour):
+        return [{"skipped": "quiet_hours"}]
+
+    scenario = await db.active_overrides()
+    by_phone: dict[str, list[dict]] = defaultdict(list)
+    for a in await db.alerts_to_watch(now):
+        q = market.quote(a["symbol"], scenario)
+        if condition_met(a["direction"], a["threshold_pct"], q.change_pct):
+            by_phone[a["phone"]].append({**a, "change_pct": q.change_pct, "price": q.price})
+
+    done = []
+    for phone, fired in by_phone.items():
+        won = set(await db.claim_alerts([a["id"] for a in fired]))
+        fired = [a for a in fired if a["id"] in won]
+        if not fired:
+            continue
+        context = {"alerts": [{k: a[k] for k in ("id", "symbol", "direction", "threshold_pct", "change_pct",
+                                                    "price")} for a in fired]}
+        ids = [a["id"] for a in fired]
+        try:
+            sid = await place_call(client, phone, "alert", context)
+        except OutboundError as e:
+            # Couldn't dial (limit reached, Twilio error): count it as an unanswered attempt.
+            await db.finish_alert_call(ids, False, s.alert_max_attempts, s.alert_retry_minutes * 60)
+            log_event(log, "alert_call_failed", alerts=ids, reason=e.reason)
+            done.append({"alerts": ids, "error": e.reason})
+            continue
+        log_event(log, "alert_call_placed", alerts=ids, call=sid)
+        done.append({"alerts": ids, "call": sid})
+    return done
+
+
+async def run_forever(app) -> None:
+    s = get_settings()
+    log_event(log, "watcher_started", interval_s=s.watch_interval_s)
+    while True:
+        try:
+            await check_once(app.state.twilio)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("watcher pass failed")   # keep watching; one bad pass must not stop it
+        await asyncio.sleep(s.watch_interval_s)
+

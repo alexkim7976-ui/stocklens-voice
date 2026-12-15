@@ -1,4 +1,6 @@
 """StockLens Voice: FastAPI entry point."""
+import asyncio
+import contextlib
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -12,6 +14,7 @@ from app.config import get_settings
 from app.logutil import setup_logging
 from app.voice import routes as voice_routes
 from app.voice import ws as voice_ws
+from app.worker import alert_watcher
 
 
 @asynccontextmanager
@@ -23,7 +26,12 @@ async def lifespan(app: FastAPI):
         app.state.llm = GeminiLLM(declarations())
     if not hasattr(app.state, "twilio"):
         app.state.twilio = Client(s.twilio_account_sid, s.twilio_auth_token)
+    watcher = asyncio.create_task(alert_watcher.run_forever(app)) if s.watcher_enabled else None
     yield
+    if watcher is not None:
+        watcher.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await watcher
 
 
 def create_app() -> FastAPI:

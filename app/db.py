@@ -5,6 +5,7 @@ Every query uses parameter binding.
 """
 import asyncio
 import contextlib
+import json
 import re
 import sqlite3
 import time
@@ -105,14 +106,27 @@ async def finish_call(call_sid, turns, interrupts, p50, p95, end_reason):
 
 # ---------- outbound jobs ----------
 
-async def create_job(token: str, to_number: str):
+async def create_job(token: str, to_number: str, mode: str = "outbound_test", context: dict | None = None):
     def q(conn):
         now = time.time()
         with tx(conn):
             conn.execute(
-                "INSERT INTO outbound_jobs (token, to_number, state, created_at, updated_at) "
-                "VALUES (?, ?, 'queued', ?, ?)", (token, to_number, now, now))
+                "INSERT INTO outbound_jobs (token, to_number, state, mode, context, created_at, updated_at) "
+                "VALUES (?, ?, 'queued', ?, ?, ?, ?)",
+                (token, to_number, mode, json.dumps(context) if context is not None else None, now, now))
     await run(q)
+
+
+async def get_job(token: str) -> dict | None:
+    def q(conn):
+        r = conn.execute("SELECT token, state, mode, context, call_sid FROM outbound_jobs WHERE token=?",
+                         (token,)).fetchone()
+        if r is None:
+            return None
+        d = dict(r)
+        d["context"] = json.loads(d["context"]) if d["context"] else {}
+        return d
+    return await run(q)
 
 
 async def claim_job(token: str, call_sid: str, new_state: str) -> bool:
@@ -197,17 +211,112 @@ async def user_kind(user_id: int) -> str | None:
     return await run(q)
 
 
-async def alerts_to_watch() -> list[dict]:
+async def alerts_to_watch(now: float | None = None) -> list[dict]:
     """Armed alerts that may place a phone call. Policy: only the owner's alerts.
     Guests have no stored phone number, and the demo never calls numbers it
-    hasn't verified, so guest alerts are saved and listed but never dial out."""
+    hasn't verified, so guest alerts are saved and listed but never dial out.
+    Alerts waiting out a retry delay are skipped."""
+    now = time.time() if now is None else now
+
     def q(conn):
         rows = conn.execute(
             "SELECT a.id, a.user_id, a.symbol, a.direction, a.threshold_pct, a.trigger_count, "
-            "a.last_triggered_at, u.phone FROM alerts a JOIN users u ON u.id = a.user_id "
-            "WHERE a.status='armed' AND u.kind='owner' AND u.phone IS NOT NULL ORDER BY a.id").fetchall()
+            "a.attempts, a.last_triggered_at, u.phone FROM alerts a JOIN users u ON u.id = a.user_id "
+            "WHERE a.status='armed' AND u.kind='owner' AND u.phone IS NOT NULL "
+            "AND (a.next_attempt_at IS NULL OR a.next_attempt_at <= ?) ORDER BY a.id", (now,)).fetchall()
         return [dict(r) for r in rows]
     return await run(q)
+
+
+async def claim_alerts(ids: list[int]) -> list[int]:
+    """armed -> calling, atomically. Returns the ids this caller won (others were taken)."""
+    def q(conn):
+        won = []
+        now = time.time()
+        with tx(conn):
+            for i in ids:
+                cur = conn.execute("UPDATE alerts SET status='calling', updated_at=? "
+                                   "WHERE id=? AND status='armed'", (now, i))
+                if cur.rowcount == 1:
+                    won.append(i)
+        return won
+    return await run(q)
+
+
+async def finish_alert_call(ids: list[int], answered: bool, max_attempts: int, retry_s: float) -> None:
+    """Close out an alert call. Answered -> triggered for today. Not answered -> retry
+    later, or give up for today after max_attempts. Only touches alerts still 'calling',
+    so a repeated status callback changes nothing."""
+    def q(conn):
+        now = time.time()
+        with tx(conn):
+            for i in ids:
+                row = conn.execute("SELECT attempts FROM alerts WHERE id=? AND status='calling'", (i,)).fetchone()
+                if row is None:
+                    continue
+                if answered:
+                    conn.execute("UPDATE alerts SET status='triggered', trigger_count=trigger_count+1, "
+                                 "last_triggered_at=?, attempts=0, next_attempt_at=NULL, "
+                                 "last_result='answered', updated_at=? WHERE id=?", (now, now, i))
+                elif row["attempts"] + 1 < max_attempts:
+                    conn.execute("UPDATE alerts SET status='armed', attempts=attempts+1, next_attempt_at=?, "
+                                 "last_result='no_answer', updated_at=? WHERE id=?", (now + retry_s, now, i))
+                else:
+                    conn.execute("UPDATE alerts SET status='triggered', last_triggered_at=?, attempts=0, "
+                                 "next_attempt_at=NULL, last_result='gave_up', updated_at=? WHERE id=?",
+                                 (now, now, i))
+    await run(q)
+
+
+async def rearm_alerts(day_start: float, stuck_before: float) -> int:
+    """Start of a new day: triggered alerts watch again. Also recover alerts stuck in
+    'calling' (for example the server restarted before Twilio reported the result)."""
+    def q(conn):
+        now = time.time()
+        with tx(conn):
+            a = conn.execute("UPDATE alerts SET status='armed', attempts=0, next_attempt_at=NULL, updated_at=? "
+                             "WHERE status='triggered' AND last_triggered_at < ?", (now, day_start)).rowcount
+            b = conn.execute("UPDATE alerts SET status='armed', attempts=attempts+1, updated_at=? "
+                             "WHERE status='calling' AND updated_at < ?", (now, stuck_before)).rowcount
+            return a + b
+    return await run(q)
+
+
+async def alert_status(alert_id: int) -> dict | None:
+    def q(conn):
+        r = conn.execute("SELECT id, status, attempts, trigger_count, last_result, next_attempt_at "
+                         "FROM alerts WHERE id=?", (alert_id,)).fetchone()
+        return dict(r) if r else None
+    return await run(q)
+
+
+# ---------- demo market overrides ----------
+
+async def set_override(symbol: str, change_pct: float, minutes: int) -> None:
+    def q(conn):
+        now = time.time()
+        with tx(conn):
+            conn.execute("INSERT INTO market_overrides (symbol, change_pct, expires_at, created_at) "
+                         "VALUES (?, ?, ?, ?) ON CONFLICT(symbol) DO UPDATE SET "
+                         "change_pct=excluded.change_pct, expires_at=excluded.expires_at, "
+                         "created_at=excluded.created_at", (symbol, change_pct, now + minutes * 60, now))
+    await run(q)
+
+
+async def clear_overrides() -> None:
+    def q(conn):
+        with tx(conn):
+            conn.execute("DELETE FROM market_overrides")
+    await run(q)
+
+
+async def active_overrides() -> dict[str, float]:
+    def q(conn):
+        rows = conn.execute("SELECT symbol, change_pct FROM market_overrides WHERE expires_at > ?",
+                            (time.time(),)).fetchall()
+        return {r["symbol"]: r["change_pct"] for r in rows}
+    return await run(q)
+
 
 async def list_alerts(user_id: int) -> list[dict]:
     def q(conn):

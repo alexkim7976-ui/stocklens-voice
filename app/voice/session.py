@@ -45,13 +45,14 @@ GREETINGS = {
 
 class CallSession:
     def __init__(self, ws: WebSocket, call_sid: str, mode: str, llm: LLM,
-                 user_id: int | None = None, can_call: bool = False) -> None:
+                 user_id: int | None = None, can_call: bool = False,
+                 greeting: str | None = None, extra_note: str = "") -> None:
         self.ws = ws
         self.user_id = user_id
         self.call_sid = call_sid
         self.mode = mode
         self.llm = llm
-        self.system = build_system_prompt(GREETINGS.get(mode, GREETINGS["inbound"]))
+        self.system = build_system_prompt(greeting or GREETINGS.get(mode, GREETINGS["inbound"])) + extra_note
         s = get_settings()
         self.max_turns = s.max_turns
         self.max_seconds = s.max_call_seconds
@@ -215,6 +216,9 @@ class CallSession:
                                + ". If the caller agrees, call confirm_pending. Do not propose it again.")
             async with asyncio.timeout(TURN_TIMEOUT_S):
                 if self.tool_ctx is not None:
+                    # Demo market events apply to every call, so an alert call and its
+                    # follow-up questions quote the same numbers.
+                    self.tool_ctx.scenario = await db.active_overrides()
                     calls = plan(text, self.recent_symbols)
                     if calls:
                         system += await prefetch(self.tool_ctx, calls)

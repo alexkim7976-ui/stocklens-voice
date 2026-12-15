@@ -11,6 +11,7 @@ from app.config import get_settings
 from app.logutil import log_event
 from app.security import websocket_signature_ok
 from app.voice.session import CallSession
+from app.worker.alert_watcher import alert_greeting, alert_note
 
 router = APIRouter()
 log = logging.getLogger("ws")
@@ -50,12 +51,18 @@ async def ws_endpoint(ws: WebSocket):
             await old.close(code=1000)
     ACTIVE[call_sid] = ws
 
+    greeting, note = None, ""
     if call["mode"] == "inbound":
         user_id = await db.guest_user(call_sid)       # throwaway user per demo call
     else:
         user_id = await db.owner_user(get_settings().owner_phone)
+        if call["mode"] == "alert" and call.get("job_token"):
+            job = await db.get_job(call["job_token"])
+            if job is not None:
+                greeting, note = alert_greeting(job["context"]), alert_note(job["context"])
     session = CallSession(ws, call_sid, call["mode"], ws.app.state.llm, user_id=user_id,
-                          can_call=call["mode"] != "inbound")   # owner calls only
+                          can_call=call["mode"] != "inbound",   # owner calls only
+                          greeting=greeting, extra_note=note)
     writer = asyncio.create_task(session.writer())
     timer = asyncio.create_task(session.call_timer())
     log_event(log, "call_connected", call=call_sid, mode=call["mode"])

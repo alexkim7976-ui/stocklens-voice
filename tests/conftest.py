@@ -18,6 +18,7 @@ os.environ.update({
     "ADMIN_TOKEN": "a" * 32,
     "DB_PATH": os.path.join(_tmp, "test.db"),
     "SKIP_TWILIO_SIGNATURE": "false",
+    "WATCHER_ENABLED": "false",   # tests run the watcher by hand
 })
 
 from fastapi.testclient import TestClient  # noqa: E402
@@ -51,7 +52,7 @@ class FakeCalls:
 
     def create(self, **kwargs):
         self.created.append(kwargs)
-        return SimpleNamespace(sid="CA" + "1" * 32)
+        return SimpleNamespace(sid="CA" + f"{len(self.created):032d}")
 
 
 @pytest.fixture
