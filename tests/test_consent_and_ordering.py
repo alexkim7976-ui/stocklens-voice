@@ -180,3 +180,146 @@ def test_bare_yes_to_the_greeting_offer_fetches_the_comparison(client, app):
     asyncio.run(go())
     assert "get_market_context" in seen[0] and '"symbol": "NVDA"' in seen[0]
     assert "Data already fetched" not in seen[1]
+
+
+# ---------- review round 2: whole-utterance consent, next-turn linkage, per-turn binding ----------
+
+class _Eager:
+    """Turn 1 proposes; every later turn force-calls confirm_pending (a misbehaving model)."""
+
+    def __init__(self):
+        self.n = 0
+
+    async def stream(self, system, history, run_tool=None):
+        self.n += 1
+        if self.n == 1:
+            await run_tool("propose_alert", {"symbol": "NVDA", "direction": "down", "threshold_pct": 5})
+        else:
+            await run_tool("confirm_pending", {})
+        yield "ok"
+
+
+class _WS:
+    async def send_text(self, t):
+        pass
+
+
+def _session_alerts(utterances, llm, settle=0.0, between=None):
+    from app.voice.session import CallSession
+
+    async def go():
+        sid = "CA" + uuid.uuid4().hex
+        uid = await db.guest_user(sid)
+        s = CallSession(_WS(), sid, "inbound", llm, user_id=uid)
+        w = asyncio.create_task(s.writer())
+        for i, u in enumerate(utterances):
+            await s.on_prompt(u)
+            if between and i in between:
+                await between[i](s)
+            elif s.task:
+                await asyncio.wait({s.task}, timeout=2)
+        if settle:
+            await asyncio.sleep(settle)
+        w.cancel()
+        return s, await db.list_alerts(uid)
+    return asyncio.run(go())
+
+
+FALSE_YES = ["Sure, tell me about Apple.", "Okay, change it to Apple.", "Yes, I have another question.",
+             "Yes, if the market recovers.", "Yes, change the direction to up.", "what about apple, yes"]
+
+
+@pytest.mark.parametrize("said", FALSE_YES)
+def test_yes_followed_by_something_else_is_not_consent(said, client, app):
+    assert has_consent(said) is False
+    _, alerts = _session_alerts(["Alert me if Nvidia drops 5 percent", said], _Eager())
+    assert alerts == []
+
+
+@pytest.mark.parametrize("said", ["yes", "Yeah, sounds right to me", "sure, go ahead", "Yes please, thank you"])
+def test_plain_yes_variants_still_work(said, client, app):
+    _, alerts = _session_alerts(["Alert me if Nvidia drops 5 percent", said], _Eager())
+    assert [a["symbol"] for a in alerts] == ["NVDA"]
+
+
+def test_a_later_yes_answers_the_latest_question_not_an_old_proposal(client, app):
+    """Turn 1 proposes, turn 2 asks about Apple, turn 3 "yes" (to "want the news?")."""
+    s, alerts = _session_alerts(["Alert me if Nvidia drops 5 percent", "What about Apple?", "yes"], _Eager())
+    assert alerts == []
+    assert not s.history[-1].text.startswith("Done")           # the server didn't hijack the "yes"
+
+
+def test_reproposing_keeps_the_question_open(client, app):
+    class Repropose:
+        def __init__(self):
+            self.n = 0
+
+        async def stream(self, system, history, run_tool=None):
+            self.n += 1
+            if self.n <= 2:                                     # asked again on turn 2
+                await run_tool("propose_alert", {"symbol": "NVDA", "direction": "down", "threshold_pct": 5})
+            yield "Should I save that?"
+
+    _, alerts = _session_alerts(["Alert me if Nvidia drops 5 percent", "Wait, what was the level?", "yes"],
+                                Repropose())
+    assert [a["symbol"] for a in alerts] == ["NVDA"]
+
+
+def test_slow_reply_cannot_use_newer_words_or_turns(client, app):
+    """Turn 1's reply is slow to cancel and proposes AFTER the caller already moved on.
+    Bound to turn 1, that proposal is stale by turn 3, so the caller's "yes" there (to an
+    unrelated question) can't save an alert the caller never heard."""
+    class SlowPropose:
+        def __init__(self):
+            self.n = 0
+
+        async def stream(self, system, history, run_tool=None):
+            self.n += 1
+            if self.n == 1:
+                async def late():
+                    await asyncio.sleep(0.3)
+                    return await run_tool("propose_alert", {"symbol": "NVDA", "direction": "down",
+                                                            "threshold_pct": 5})
+                await asyncio.shield(asyncio.ensure_future(late()))     # ignores the cancel
+            yield "Apple is up. Want the news?"
+
+    async def interrupt_now(s):
+        await asyncio.sleep(0.05)                               # turn 1's reply has started
+        await s.on_interrupt("")                                # caller cuts in; cancel is ignored
+
+    async def late_proposal_lands(s):
+        await asyncio.sleep(0.5)                                # turn 2 is under way when it lands
+
+    _, alerts = _session_alerts(["Alert me if Nvidia drops 5 percent", "How is Apple?", "yes"],
+                                SlowPropose(), between={0: interrupt_now, 1: late_proposal_lands})
+    assert alerts == []
+
+
+# ---------- review round 2: claim and job creation are one transaction ----------
+
+def test_old_callback_right_after_a_new_claim_is_ignored(client, app, owner_alert):
+    client.post("/admin/market", json={"symbol": "NVDA", "change_pct": -6.2}, headers=ADMIN)
+    check(client)
+    old_job = job_of(calls(app)[0])
+    old_sid = _answer(client, old_job)
+    post_signed(client, "/voice/status", {"CallSid": old_sid, "CallStatus": "completed"}, query=f"job={old_job}")
+    client.post("/admin/alerts/reset", json={"alert_id": owner_alert}, headers=ADMIN)
+
+    # The new claim happens, and before Twilio is even asked to dial, the old call's
+    # callback is delivered again.
+    fired = [{"id": owner_alert, "symbol": "NVDA", "direction": "down", "threshold_pct": 5.0,
+              "change_pct": -6.2, "price": 123.6}]
+    won = asyncio.run(db.claim_alerts_with_job(fired, "tok" + uuid.uuid4().hex, OWNER))
+    assert [a["id"] for a in won] == [owner_alert]
+    post_signed(client, "/voice/status", {"CallSid": old_sid, "CallStatus": "completed"}, query=f"job={old_job}")
+    st = status_of(owner_alert)
+    assert st["status"] == "calling" and st["trigger_count"] == 1     # untouched by the old call
+
+
+def test_claim_creates_no_job_when_nothing_is_won(client, app, owner_alert):
+    fired = [{"id": owner_alert, "symbol": "NVDA", "direction": "down", "threshold_pct": 5.0,
+              "change_pct": -6.2, "price": 123.6}]
+    asyncio.run(db.claim_alerts_with_job(fired, "tokA" + uuid.uuid4().hex, OWNER))
+    tok = "tokB" + uuid.uuid4().hex
+    assert asyncio.run(db.claim_alerts_with_job(fired, tok, OWNER)) == []   # already 'calling'
+    assert asyncio.run(db.get_job(tok)) is None

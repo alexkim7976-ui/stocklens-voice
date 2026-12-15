@@ -13,6 +13,7 @@ Flow per pass:
 """
 import asyncio
 import logging
+import secrets
 import time
 from collections import defaultdict
 from datetime import datetime
@@ -103,17 +104,16 @@ async def check_once(client, force: bool = False, now: float | None = None) -> l
 
     done = []
     for phone, fired in by_phone.items():
-        won = set(await db.claim_alerts([a["id"] for a in fired]))
-        fired = [a for a in fired if a["id"] in won]
+        token = secrets.token_urlsafe(24)
+        fired = await db.claim_alerts_with_job(fired, token, phone)   # claim + job, atomically
         if not fired:
             continue
-        context = {"alerts": [{k: a[k] for k in ("id", "symbol", "direction", "threshold_pct", "change_pct",
-                                                    "price")} for a in fired]}
         ids = [a["id"] for a in fired]
         try:
-            sid = await place_call(client, phone, "alert", context)
+            sid = await place_call(client, phone, "alert", token=token)
         except OutboundError as e:
             # Couldn't dial (limit reached, Twilio error): count it as an unanswered attempt.
+            await db.set_job_state(token, "failed")
             await db.finish_alert_call(ids, False, s.alert_max_attempts, s.alert_retry_minutes * 60)
             log_event(log, "alert_call_failed", alerts=ids, reason=e.reason)
             done.append({"alerts": ids, "error": e.reason})

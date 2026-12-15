@@ -243,6 +243,28 @@ async def claim_alerts(ids: list[int]) -> list[int]:
     return await run(q)
 
 
+async def claim_alerts_with_job(fired: list[dict], token: str, to_number: str) -> list[dict]:
+    """armed -> calling AND create the alert call's job, in ONE transaction.
+
+    If these were separate, a late callback from an older call could arrive after the
+    claim but before the new job exists, see no newer job, and close the NEW claim.
+    Returns the fired alerts this caller won; the job is created only if it won any."""
+    def q(conn):
+        now = time.time()
+        with tx(conn):
+            won = [a for a in fired if conn.execute(
+                "UPDATE alerts SET status='calling', updated_at=? WHERE id=? AND status='armed'",
+                (now, a["id"])).rowcount == 1]
+            if won:
+                context = {"alerts": [{k: a[k] for k in ("id", "symbol", "direction", "threshold_pct",
+                                                           "change_pct", "price")} for a in won]}
+                conn.execute(
+                    "INSERT INTO outbound_jobs (token, to_number, state, mode, context, created_at, updated_at) "
+                    "VALUES (?, ?, 'queued', 'alert', ?, ?, ?)", (token, to_number, json.dumps(context), now, now))
+            return won
+    return await run(q)
+
+
 async def finish_alert_call(ids: list[int], answered: bool, max_attempts: int, retry_s: float,
                             job_token: str | None = None) -> None:
     """Close out an alert call. Answered -> triggered for today. Not answered -> retry
@@ -252,7 +274,12 @@ async def finish_alert_call(ids: list[int], answered: bool, max_attempts: int, r
     With job_token, it also skips an alert that a NEWER alert job already covers: this
     callback is then a late one from an older call (for example after a demo reset).
     "Newer" uses the jobs table's insertion order (rowid), not clock time, so equal
-    timestamps or a clock that steps backwards can't confuse old and new calls."""
+    timestamps or a clock that steps backwards can't confuse old and new calls.
+    rowid stays increasing because jobs are never deleted and the app never runs VACUUM
+    (VACUUM may renumber rowids in tables without an INTEGER PRIMARY KEY). If job cleanup
+    is ever added, keep the newest job per alert or switch this check to a sequence column.
+    The new job is created in the same transaction as the claim (claim_alerts_with_job),
+    so there is no moment where an alert is 'calling' without its newer job existing."""
     def q(conn):
         now = time.time()
         with tx(conn):
@@ -413,6 +440,11 @@ async def commit_operation(op_id: str, user_id: int, call_sid: str, current_turn
                 return "expired", None
             if current_turn <= op["proposed_turn"]:
                 return "needs_caller_confirmation", None
+            if current_turn > op["proposed_turn"] + 1:
+                # Consent must be the caller's very next turn after hearing the proposal.
+                # A "yes" two turns later answers something else ("want the news?").
+                conn.execute("UPDATE operations SET state='cancelled' WHERE id=?", (op_id,))
+                return "stale", None
             p = json.loads(op["payload"])
             if op["kind"] == "create_alert":
                 n = conn.execute(f"SELECT COUNT(*) FROM alerts WHERE user_id=? AND status IN {ACTIVE}",
@@ -445,10 +477,20 @@ async def cancel_operation(op_id: str, user_id: int, call_sid: str) -> bool:
     return await run(q)
 
 
+async def cancel_stale_operations(user_id: int, call_sid: str, current_turn: int) -> int:
+    """Cancel proposals the caller didn't answer on the very next turn."""
+    def q(conn):
+        with tx(conn):
+            return conn.execute("UPDATE operations SET state='cancelled' WHERE user_id=? AND call_sid=? "
+                                "AND state='proposed' AND proposed_turn < ?",
+                                (user_id, call_sid, current_turn - 1)).rowcount
+    return await run(q)
+
+
 async def pending_operation(user_id: int, call_sid: str):
     """The one proposal still open in this call (a new proposal cancels older ones)."""
     def q(conn):
-        r = conn.execute("SELECT id, kind, payload FROM operations WHERE user_id=? AND call_sid=? "
+        r = conn.execute("SELECT id, kind, payload, proposed_turn FROM operations WHERE user_id=? AND call_sid=? "
                          "AND state='proposed' ORDER BY created_at DESC LIMIT 1", (user_id, call_sid)).fetchone()
         return dict(r) if r else None
     return await run(q)

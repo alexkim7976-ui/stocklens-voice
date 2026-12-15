@@ -142,6 +142,9 @@ async def confirm_pending(ctx: ToolContext, a: NoArgs):
                 "message": "The caller has not clearly said yes. Read the change again and ask."}
     status, details = await db.commit_operation(op["id"], ctx.user_id, ctx.call_sid,
                                                 ctx.current_turn(), MAX_ALERTS)
+    if status == "stale":
+        return {"status": "stale", "message": "That proposal was not answered right away and was dropped. "
+                                              "If the caller still wants it, propose it again and ask."}
     return {"status": status, **({"details": details} if details else {})}
 
 

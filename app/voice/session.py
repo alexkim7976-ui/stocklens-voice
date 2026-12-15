@@ -10,6 +10,7 @@ Design (V2 plan, section 05/07):
 """
 import asyncio
 import contextlib
+import dataclasses
 import json
 import logging
 import statistics
@@ -77,10 +78,11 @@ class CallSession:
                                      can_call=can_call, current_text=lambda: self.last_user_text)
                          if user_id is not None else None)
 
-    async def _run_tool(self, name: str, args: dict) -> dict:
-        if self.tool_ctx is None:
-            return {"error": "tools_unavailable"}
-        return await run_tool(self.tool_ctx, name, args)
+    def _turn_ctx(self, turn: int, text: str) -> ToolContext:
+        """Tool context bound to ONE caller turn. A reply that is still running after the
+        caller spoke again (slow cancel after an interrupt) keeps its own turn number and
+        words, so it can never treat the newer words as consent."""
+        return dataclasses.replace(self.tool_ctx, current_turn=lambda: turn, current_text=lambda: text)
 
     # ---------------- writer ----------------
 
@@ -142,7 +144,7 @@ class CallSession:
         self._add("user", text)
         self.last_user_text = text
         gen = self.generation
-        self.task = asyncio.create_task(self._respond(gen, text))
+        self.task = asyncio.create_task(self._respond(gen, text, self.turns))
 
     async def on_interrupt(self, heard: str) -> None:
         heard = (heard or "").strip()
@@ -160,10 +162,13 @@ class CallSession:
             self._add("assistant", heard + note)
         # If nothing was heard, don't pretend the caller heard the generated text.
 
-    async def _answer_pending(self, text: str) -> str | None:
+    async def _answer_pending(self, text: str, turn: int) -> str | None:
         """If a change is waiting and the caller gave a clear yes/no, apply it here."""
         if self.tool_ctx is None:
             return None
+        # A proposal is answerable only on the very next turn; drop older ones first, so a
+        # later "yes" (to "want the news?") can't be taken as consent to it.
+        await db.cancel_stale_operations(self.tool_ctx.user_id, self.call_sid, turn)
         answer = confirm.classify(text)
         if answer is None:
             return None
@@ -175,13 +180,14 @@ class CallSession:
             status = "cancelled"
         else:
             status, _ = await db.commit_operation(op["id"], self.tool_ctx.user_id, self.call_sid,
-                                                  self.turns, MAX_ALERTS)
+                                                  turn, MAX_ALERTS)
         log_event(log, "confirmation", call=self.call_sid, answer=answer, status=status)
         if status == "committed":
             return confirm.describe(op["kind"], op["payload"], self.tool_ctx.can_call)
         return confirm.REPLIES.get(status, "Sorry, I couldn't make that change.")
 
-    async def _respond(self, gen: int, text: str = "") -> None:
+    async def _respond(self, gen: int, text: str = "", turn: int | None = None) -> None:
+        turn = self.turns if turn is None else turn
         t0 = time.perf_counter()
         filt = SpeechFilter()
         sent: list[str] = []
@@ -199,7 +205,7 @@ class CallSession:
             self._emit(gen, text, False)
 
         try:
-            direct = await self._answer_pending(text)
+            direct = await self._answer_pending(text, turn)
             if direct is not None:
                 if gen != self.generation:
                     return
@@ -216,12 +222,14 @@ class CallSession:
                     # otherwise it proposes the same change again and asks twice.
                     system += ("\nA change is waiting for the caller's answer: "
                                + confirm.pending_summary(op["kind"], op["payload"])
-                               + ". If the caller agrees, call confirm_pending. Do not propose it again.")
+                               + ". If the caller clearly agrees now, call confirm_pending. If you need to ask again, "
+                               "call the propose tool again with the same values, then ask.")
             async with asyncio.timeout(TURN_TIMEOUT_S):
                 if self.tool_ctx is not None:
                     # Demo market events apply to every call, so an alert call and its
                     # follow-up questions quote the same numbers.
                     self.tool_ctx.scenario = await db.active_overrides()
+                    turn_ctx = self._turn_ctx(turn, text)
                     calls = plan(text, self.recent_symbols)
                     if not calls and self.mode == "alert" and self.turns == 1 \
                             and confirm.classify(text) == "yes":
@@ -229,11 +237,11 @@ class CallSession:
                         # "yes" to it should fetch that comparison right away.
                         calls = [("get_market_context", {"symbol": sym}) for sym in self.recent_symbols[:2]]
                     if calls:
-                        system += await prefetch(self.tool_ctx, calls)
+                        system += await prefetch(turn_ctx, calls)
                         self.recent_symbols = list(dict.fromkeys(
                             a["symbol"] for _, a in calls if "symbol" in a)) or self.recent_symbols
                         log_event(log, "prefetch", call=self.call_sid, gen=gen, tools=[n for n, _ in calls])
-                tools = self._run_tool if self.tool_ctx else None
+                tools = (lambda name, args, c=turn_ctx: run_tool(c, name, args)) if self.tool_ctx else None
                 async for chunk in self.llm.stream(system, self._window(), tools):
                     if gen != self.generation:
                         return

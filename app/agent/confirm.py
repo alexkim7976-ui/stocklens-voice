@@ -33,19 +33,25 @@ _AFFIRM_WORDS = {"yes", "yeah", "yep", "yup", "sure", "ok", "okay", "correct", "
                  "absolutely", "please"}
 _AFFIRM_PHRASES = ("go ahead", "do it", "save it", "delete it", "please do", "sounds good", "of course",
                    "that's right", "thats right")
-_NEGATIONS = {"no", "nope", "nah", "not", "don't", "dont", "cancel", "wait", "stop", "never", "hold", "wrong"}
+# Words allowed AROUND a yes. Anything else ("tell me about Apple", "if the market recovers",
+# "change the direction") means the caller said more than yes, so it is not consent.
+_FILLER = {"go", "ahead", "do", "it", "save", "delete", "sounds", "good", "great", "perfect", "fine", "right",
+           "that", "that's", "thats", "to", "me", "of", "course", "thanks", "thank", "you", "alright", "all",
+           "oh", "um", "uh", "well", "works", "for", "sir", "then"}
 
 
 def has_consent(text: str | None) -> bool:
-    """Did the caller's latest words clearly say yes? Used when the MODEL asks to confirm,
-    so a model that misreads "what's Apple's price?" as agreement can't save anything.
-    Strict on purpose: short, affirmative, no negation, no question, no new numbers.
-    When in doubt the answer is no, and the model asks the caller again."""
+    """Is the caller's whole utterance a clear yes? Used when the MODEL asks to confirm,
+    so a model that misreads "Sure, tell me about Apple" as agreement can't save anything.
+    Every word must be a yes-word or harmless filler, with at least one yes. Questions,
+    numbers and negations never count. When in doubt the answer is no, and the model
+    asks the caller again."""
     if not text or "?" in text or re.search(r"\d", text):
         return False
-    t = re.sub(r"[^a-z' ]", " ", text.lower())
-    words = t.split()
-    if not words or len(words) > 8 or set(words) & _NEGATIONS:
+    words = re.sub(r"[^a-z' ]", " ", text.lower()).split()
+    if not words or len(words) > 8:
+        return False
+    if any(w not in _AFFIRM_WORDS and w not in _FILLER for w in words):
         return False
     joined = " ".join(words)
     return bool(set(words) & _AFFIRM_WORDS) or any(p in joined for p in _AFFIRM_PHRASES)

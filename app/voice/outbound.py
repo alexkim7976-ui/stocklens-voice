@@ -40,14 +40,17 @@ def callable_number(number: str) -> str:
     return e164
 
 
-async def place_call(client, to: str, mode: str, context: dict | None = None) -> str:
-    """Create the job, ask Twilio to dial, return the call SID. Raises OutboundError."""
+async def place_call(client, to: str, mode: str, context: dict | None = None,
+                     token: str | None = None) -> str:
+    """Create the job (unless the caller already created it under `token`), ask Twilio
+    to dial, return the call SID. Raises OutboundError."""
     s = get_settings()
     to_e164 = callable_number(to)
     if not await db.rate_allow("outbound:global", s.outbound_global_per_day, DAY):
         raise OutboundError(429, "daily outbound limit reached")
-    token = secrets.token_urlsafe(24)
-    await db.create_job(token, to_e164, mode, context)
+    if token is None:
+        token = secrets.token_urlsafe(24)
+        await db.create_job(token, to_e164, mode, context)
     kwargs = dict(
         to=to_e164, from_=s.twilio_number,
         url=f"{s.public_base_url}/voice/outbound-answer?job={token}",
