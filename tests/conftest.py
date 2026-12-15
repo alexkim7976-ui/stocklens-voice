@@ -37,7 +37,7 @@ class FakeLLM:
         self.delay = delay
         self.calls = []
 
-    async def stream(self, system, history):
+    async def stream(self, system, history, run_tool=None):
         self.calls.append([(t.role, t.text) for t in history])
         for c in self.chunks:
             if self.delay:

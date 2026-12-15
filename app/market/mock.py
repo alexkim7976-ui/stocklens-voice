@@ -1,0 +1,97 @@
+"""Simulated market data for the public demo.
+
+Every value here is invented for demonstration. Each result carries
+data_mode="simulated" so the agent can say so, and nothing here is presented as
+real market data. Daily moves are deterministic per (symbol, date) so a demo
+replays the same way, and a caller-specific `scenario` can override moves
+(for example "NVDA -6.2%") without affecting anyone else.
+"""
+import hashlib
+from dataclasses import dataclass
+from datetime import datetime, timezone
+
+DATA_MODE = "simulated"
+
+# Base prices are arbitrary demo numbers, not real quotes.
+BASE = {
+    "AAPL": 212.40, "NVDA": 131.80, "MSFT": 448.10, "GOOGL": 176.30, "AMZN": 198.60,
+    "META": 562.20, "TSLA": 248.90, "NFLX": 690.50, "AMD": 158.70, "JPM": 214.30,
+    "SPY": 589.20, "QQQ": 512.70,
+    "XLK": 236.40, "XLY": 214.80, "XLC": 96.10, "XLF": 47.30,
+}
+NAMES = {
+    "AAPL": "Apple", "NVDA": "Nvidia", "MSFT": "Microsoft", "GOOGL": "Alphabet", "AMZN": "Amazon",
+    "META": "Meta", "TSLA": "Tesla", "NFLX": "Netflix", "AMD": "AMD", "JPM": "JPMorgan",
+    "SPY": "S and P 500 ETF", "QQQ": "Nasdaq 100 ETF",
+    "XLK": "technology sector ETF", "XLY": "consumer discretionary sector ETF",
+    "XLC": "communication services sector ETF", "XLF": "financials sector ETF",
+}
+SECTOR = {
+    "AAPL": "XLK", "NVDA": "XLK", "MSFT": "XLK", "AMD": "XLK", "GOOGL": "XLC", "META": "XLC",
+    "NFLX": "XLC", "AMZN": "XLY", "TSLA": "XLY", "JPM": "XLF",
+}
+SECTOR_WORD = {"XLK": "technology", "XLY": "consumer", "XLC": "communication services", "XLF": "bank"}
+STOCKS = tuple(s for s in BASE if s in SECTOR)
+
+HEADLINES = {
+    "default": [
+        "{name} shares move with the broader {sector_name} stocks",
+        "Analysts discuss {name}'s next earnings report",
+    ],
+    "down": ["{name} shares slide as investors react to a cautious outlook"],
+    "up": ["{name} shares climb after a stronger-than-expected product update"],
+}
+
+
+@dataclass(frozen=True)
+class Quote:
+    symbol: str
+    name: str
+    price: float
+    change_pct: float
+    as_of: str
+    data_mode: str = DATA_MODE
+
+
+def _daily_move(symbol: str, day: str) -> float:
+    """Deterministic pseudo-random move in [-2.5, 2.5] percent."""
+    h = int(hashlib.sha256(f"{symbol}:{day}".encode()).hexdigest()[:8], 16)
+    return round((h / 0xFFFFFFFF) * 5 - 2.5, 2)
+
+
+class MockMarket:
+    def __init__(self, now=None):
+        self._now = now or (lambda: datetime.now(timezone.utc))
+
+    def known(self, symbol: str) -> bool:
+        return symbol in BASE
+
+    def quote(self, symbol: str, scenario: dict[str, float] | None = None) -> Quote:
+        now = self._now()
+        day = now.strftime("%Y-%m-%d")
+        move = (scenario or {}).get(symbol, _daily_move(symbol, day))
+        price = round(BASE[symbol] * (1 + move / 100), 2)
+        return Quote(symbol, NAMES[symbol], price, round(move, 2), now.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    def market_context(self, symbol: str, scenario: dict[str, float] | None = None) -> dict:
+        q = self.quote(symbol, scenario)
+        spy, qqq = self.quote("SPY", scenario), self.quote("QQQ", scenario)
+        out = {
+            "symbol": symbol, "change_pct": q.change_pct,
+            "spy_change_pct": spy.change_pct, "qqq_change_pct": qqq.change_pct,
+            "relative_to_spy_pct": round(q.change_pct - spy.change_pct, 2),
+            "data_mode": DATA_MODE,
+        }
+        sector = SECTOR.get(symbol)
+        if sector:
+            s = self.quote(sector, scenario)
+            out.update(sector_etf=sector, sector_name=NAMES[sector], sector_change_pct=s.change_pct,
+                       relative_to_sector_pct=round(q.change_pct - s.change_pct, 2))
+        return out
+
+    def news(self, symbol: str, limit: int = 2, scenario: dict[str, float] | None = None) -> list[dict]:
+        q = self.quote(symbol, scenario)
+        sector_name = SECTOR_WORD.get(SECTOR.get(symbol, ""), "market")
+        lead = HEADLINES["down"] if q.change_pct <= -1 else HEADLINES["up"] if q.change_pct >= 1 else []
+        items = [t.format(name=q.name, sector_name=sector_name) for t in lead + HEADLINES["default"]]
+        return [{"title": t, "source": "StockLens demo feed (simulated)"} for t in items[:limit]]

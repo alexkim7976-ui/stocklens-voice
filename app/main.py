@@ -7,6 +7,7 @@ from twilio.rest import Client
 
 from app import db
 from app.agent.llm import GeminiLLM
+from app.agent.tools import declarations
 from app.config import get_settings
 from app.logutil import setup_logging
 from app.voice import routes as voice_routes
@@ -19,7 +20,7 @@ async def lifespan(app: FastAPI):
     s = get_settings()          # fails fast if configuration is missing or unsafe
     db.migrate()
     if not hasattr(app.state, "llm"):
-        app.state.llm = GeminiLLM()
+        app.state.llm = GeminiLLM(declarations())
     if not hasattr(app.state, "twilio"):
         app.state.twilio = Client(s.twilio_account_sid, s.twilio_auth_token)
     yield

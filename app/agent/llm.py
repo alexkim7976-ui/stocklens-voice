@@ -1,8 +1,9 @@
 """LLM adapters. The voice layer only depends on the `LLM` protocol, so tests can
 plug in a fake model and run without network access."""
+import asyncio
 import logging
 from dataclasses import dataclass
-from typing import AsyncIterator, Protocol
+from typing import AsyncIterator, Awaitable, Callable, Protocol
 
 from google import genai
 from google.genai import errors, types
@@ -19,30 +20,46 @@ class Turn:
 
 
 class LLM(Protocol):
-    def stream(self, system: str, history: list[Turn]) -> AsyncIterator[str]: ...
+    def stream(self, system: str, history: list[Turn],
+               run_tool: "ToolRunner | None" = None) -> AsyncIterator[str]: ...
+
+
+ToolRunner = Callable[[str, dict], Awaitable[dict]]
+
+MAX_TOOL_ROUNDS = 3
+FILLER = "One sec. "
+TOO_MANY_STEPS = "Sorry, that took too many steps. Could you ask that a simpler way?"
 
 
 class GeminiLLM:
-    """Streams text from Gemini. One client is created and reused for the whole process."""
+    """Streams text from Gemini and runs tool calls in a bounded loop.
 
-    def __init__(self) -> None:
+    Within one caller turn, the model's own parts (including thought signatures)
+    are sent back unchanged when we return tool results, as the API requires.
+    Across turns we keep plain text only, which keeps prompts short."""
+
+    def __init__(self, tool_declarations: list[dict] | None = None) -> None:
         s = get_settings()
         self._client = genai.Client(api_key=s.gemini_api_key)
         self._model = s.gemini_model
         self._disable_thinking = s.gemini_disable_thinking
+        self._tools = [types.Tool(function_declarations=[types.FunctionDeclaration(**d) for d in tool_declarations])] \
+            if tool_declarations else None
 
-    def _config(self, system: str, with_thinking_cfg: bool) -> types.GenerateContentConfig:
+    def _config(self, system: str, thinking_off: bool, with_tools: bool) -> types.GenerateContentConfig:
         kwargs = dict(system_instruction=system, max_output_tokens=220, temperature=0.4)
-        if with_thinking_cfg:
+        if thinking_off:
             kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
+        if with_tools and self._tools:
+            kwargs["tools"] = self._tools
+            kwargs["automatic_function_calling"] = types.AutomaticFunctionCallingConfig(disable=True)
         return types.GenerateContentConfig(**kwargs)
 
-    async def _open(self, contents, system: str, thinking_off: bool):
+    async def _open(self, contents, system: str, thinking_off: bool, with_tools: bool):
         """Start a stream and pull the first chunk. Request errors (e.g. a model that
-        rejects thinking_budget=0) can surface only once iteration starts, so we read
-        one chunk here to catch them in one place."""
+        rejects thinking_budget=0) can surface only once iteration starts."""
         stream = await self._client.aio.models.generate_content_stream(
-            model=self._model, contents=contents, config=self._config(system, thinking_off))
+            model=self._model, contents=contents, config=self._config(system, thinking_off, with_tools))
         it = stream.__aiter__()
         try:
             first = await it.__anext__()
@@ -50,20 +67,9 @@ class GeminiLLM:
             first = None
         return first, it
 
-    @staticmethod
-    def _texts(chunk):
-        for cand in chunk.candidates or []:
-            for part in (cand.content.parts if cand.content else None) or []:
-                if part.text and not getattr(part, "thought", False):
-                    yield part.text
-
-    async def stream(self, system: str, history: list[Turn]) -> AsyncIterator[str]:
-        contents = [
-            types.Content(role="user" if t.role == "user" else "model", parts=[types.Part(text=t.text)])
-            for t in history
-        ]
+    async def _open_with_retry(self, contents, system, with_tools):
         try:
-            first, it = await self._open(contents, system, self._disable_thinking)
+            return await self._open(contents, system, self._disable_thinking, with_tools)
         except errors.ClientError as e:
             # Some models reject thinking_budget=0 with a 400. Retry once without it and
             # remember. Other errors (network, auth, quota) are raised unchanged.
@@ -71,10 +77,42 @@ class GeminiLLM:
                 raise
             log.warning("thinking config rejected, retrying without it: %s", str(e)[:200])
             self._disable_thinking = False
-            first, it = await self._open(contents, system, False)
-        if first is not None:
-            for text in self._texts(first):
-                yield text
-        async for chunk in it:
-            for text in self._texts(chunk):
-                yield text
+            return await self._open(contents, system, False, with_tools)
+
+    async def stream(self, system: str, history: list[Turn],
+                     run_tool: ToolRunner | None = None) -> AsyncIterator[str]:
+        contents = [
+            types.Content(role="user" if t.role == "user" else "model", parts=[types.Part(text=t.text)])
+            for t in history
+        ]
+        said_filler = False
+        for _ in range(MAX_TOOL_ROUNDS + 1):
+            first, it = await self._open_with_retry(contents, system, run_tool is not None)
+            model_parts, calls = [], []
+
+            async def chunks():
+                if first is not None:
+                    yield first
+                async for c in it:
+                    yield c
+
+            async for chunk in chunks():
+                for cand in chunk.candidates or []:
+                    for part in (cand.content.parts if cand.content else None) or []:
+                        model_parts.append(part)          # keep everything, incl. signatures
+                        if part.function_call:
+                            calls.append(part.function_call)
+                        elif part.text and not getattr(part, "thought", False):
+                            yield part.text
+            if not calls or run_tool is None:
+                return
+            if not said_filler:
+                said_filler = True
+                yield FILLER
+            contents.append(types.Content(role="model", parts=model_parts))
+            results = await asyncio.gather(*(run_tool(c.name, dict(c.args or {})) for c in calls))
+            log.info("tools %s", [c.name for c in calls])
+            contents.append(types.Content(role="user", parts=[
+                types.Part.from_function_response(name=c.name, response=r, id=c.id)
+                for c, r in zip(calls, results)]))
+        yield TOO_MANY_STEPS

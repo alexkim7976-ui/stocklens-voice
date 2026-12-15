@@ -64,6 +64,9 @@ async def main():
             line = (await loop.run_in_executor(None, sys.stdin.readline)).strip()
             if line == "/quit":
                 break
+            if line.startswith("/") and line not in ("/interrupt", "/quit"):
+                print("Unknown command. Use /interrupt or /quit.")
+                continue
             if line == "/interrupt":
                 await ws.send(json.dumps({"type": "interrupt",
                                           "utteranceUntilInterrupt": heard[:40],

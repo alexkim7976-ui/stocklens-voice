@@ -20,28 +20,31 @@ from fastapi import WebSocket
 from app.agent.llm import LLM, Turn
 from app.agent.prompt import build_system_prompt
 from app.agent.speech import SpeechFilter
+from app.agent.tools import ToolContext, run_tool
 from app.config import get_settings
 from app.logutil import log_event
 
 log = logging.getLogger("session")
 
 HISTORY_TURNS = 12
-TURN_TIMEOUT_S = 10.0
+TURN_TIMEOUT_S = 15.0  # allows a few tool rounds
 CANCEL_WAIT_S = 0.5
 FALLBACK = "Sorry, I'm having trouble right now. Could you say that again?"
 GOODBYE = "I need to wrap up this call now. Thanks for trying StockLens Voice. Goodbye!"
 
 GREETINGS = {
-    "inbound": ("Hi, this is StockLens Voice, a demo market information assistant. "
-                "I share information, not investment advice. What would you like to know?"),
+    "inbound": ("Hi, this is StockLens Voice, a demo market assistant using simulated data. "
+                "I share information, not investment advice. Which stock are you curious about?"),
     "outbound_test": ("Hi, this is StockLens Voice calling for a quick test. "
                       "I share information, not investment advice. Can you hear me okay?"),
 }
 
 
 class CallSession:
-    def __init__(self, ws: WebSocket, call_sid: str, mode: str, llm: LLM) -> None:
+    def __init__(self, ws: WebSocket, call_sid: str, mode: str, llm: LLM,
+                 user_id: int | None = None) -> None:
         self.ws = ws
+        self.user_id = user_id
         self.call_sid = call_sid
         self.mode = mode
         self.llm = llm
@@ -63,6 +66,13 @@ class CallSession:
         self.started = time.monotonic()
         self.ending = False
         self.end_reason = "caller_hangup"
+        self.tool_ctx = (ToolContext(user_id=user_id, call_sid=call_sid, current_turn=lambda: self.turns)
+                         if user_id is not None else None)
+
+    async def _run_tool(self, name: str, args: dict) -> dict:
+        if self.tool_ctx is None:
+            return {"error": "tools_unavailable"}
+        return await run_tool(self.tool_ctx, name, args)
 
     # ---------------- writer ----------------
 
@@ -160,7 +170,8 @@ class CallSession:
 
         try:
             async with asyncio.timeout(TURN_TIMEOUT_S):
-                async for chunk in self.llm.stream(self.system, self._window()):
+                tools = self._run_tool if self.tool_ctx else None
+                async for chunk in self.llm.stream(self.system, self._window(), tools):
                     if gen != self.generation:
                         return
                     emit(filt.feed(chunk))

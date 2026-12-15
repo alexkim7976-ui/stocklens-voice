@@ -5,6 +5,7 @@ Every query uses parameter binding.
 """
 import asyncio
 import contextlib
+import re
 import sqlite3
 import time
 from pathlib import Path
@@ -57,8 +58,9 @@ def _migrate(conn):
     for f in sorted(MIGRATIONS_DIR.glob("*.sql")):
         if f.name in done:
             continue
+        sql = re.sub(r"--[^\n]*", "", f.read_text())  # drop comments (they may contain ';')
         with tx(conn):
-            for stmt in f.read_text().split(";"):
+            for stmt in sql.split(";"):
                 if stmt.strip():
                     conn.execute(stmt)
             conn.execute("INSERT INTO schema_version VALUES (?, ?)", (f.name, time.time()))
@@ -158,3 +160,114 @@ async def rate_allow(key: str, limit: int, window_s: int) -> bool:
 
 async def ping() -> bool:
     return await run(lambda c: c.execute("SELECT 1").fetchone()[0] == 1)
+
+
+# ---------- users ----------
+
+async def owner_user(phone: str) -> int:
+    def q(conn):
+        with tx(conn):
+            conn.execute("INSERT OR IGNORE INTO users (kind, phone, created_at) VALUES ('owner', ?, ?)",
+                         (phone, time.time()))
+            return conn.execute("SELECT id FROM users WHERE phone=?", (phone,)).fetchone()["id"]
+    return await run(q)
+
+
+async def guest_user(call_sid: str) -> int:
+    """Each inbound demo call gets its own throwaway user, so callers never see
+    each other's alerts and caller ID (which can be spoofed) grants nothing."""
+    def q(conn):
+        with tx(conn):
+            conn.execute("INSERT OR IGNORE INTO users (kind, guest_call, created_at) VALUES ('guest', ?, ?)",
+                         (call_sid, time.time()))
+            return conn.execute("SELECT id FROM users WHERE guest_call=?", (call_sid,)).fetchone()["id"]
+    return await run(q)
+
+
+# ---------- alerts ----------
+
+async def list_alerts(user_id: int) -> list[dict]:
+    def q(conn):
+        rows = conn.execute(
+            "SELECT id, symbol, direction, threshold_pct FROM alerts "
+            "WHERE user_id=? AND status='armed' ORDER BY id", (user_id,)).fetchall()
+        return [dict(r) for r in rows]
+    return await run(q)
+
+
+# ---------- operations (confirm-before-write) ----------
+
+async def create_operation(op_id, user_id, call_sid, kind, payload_json, turn, ttl_s=300):
+    def q(conn):
+        now = time.time()
+        with tx(conn):
+            # Only one pending proposal per call: a new one replaces the old.
+            conn.execute("UPDATE operations SET state='cancelled' WHERE call_sid=? AND state='proposed'",
+                         (call_sid,))
+            conn.execute(
+                "INSERT INTO operations (id, user_id, call_sid, kind, payload, proposed_turn, created_at, expires_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (op_id, user_id, call_sid, kind, payload_json, turn, now, now + ttl_s))
+    await run(q)
+
+
+async def commit_operation(op_id: str, user_id: int, call_sid: str, current_turn: int, max_alerts: int):
+    """Atomically apply a proposed operation. Returns (status, details).
+
+    The proposal must belong to this user and call, be unexpired, and have been
+    made in an EARLIER turn than the confirmation, so the model can't propose and
+    confirm in the same breath without the caller saying yes."""
+    import json
+
+    def q(conn):
+        now = time.time()
+        with tx(conn):
+            op = conn.execute("SELECT * FROM operations WHERE id=? AND user_id=? AND call_sid=?",
+                              (op_id, user_id, call_sid)).fetchone()
+            if op is None:
+                return "not_found", None
+            if op["state"] != "proposed":
+                return f"already_{op['state']}", None
+            if op["expires_at"] < now:
+                conn.execute("UPDATE operations SET state='cancelled' WHERE id=?", (op_id,))
+                return "expired", None
+            if current_turn <= op["proposed_turn"]:
+                return "needs_caller_confirmation", None
+            p = json.loads(op["payload"])
+            if op["kind"] == "create_alert":
+                n = conn.execute("SELECT COUNT(*) FROM alerts WHERE user_id=? AND status='armed'",
+                                 (user_id,)).fetchone()[0]
+                if n >= max_alerts:
+                    return "alert_limit_reached", {"max": max_alerts}
+                cur = conn.execute(
+                    "INSERT INTO alerts (user_id, symbol, direction, threshold_pct, created_at, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    (user_id, p["symbol"], p["direction"], p["threshold_pct"], now, now))
+                details = {"alert_id": cur.lastrowid, **p}
+            else:  # delete_alert
+                cur = conn.execute("UPDATE alerts SET status='deleted', updated_at=? "
+                                   "WHERE id=? AND user_id=? AND status='armed'",
+                                   (now, p["alert_id"], user_id))
+                if cur.rowcount != 1:
+                    return "not_found", None
+                details = {"alert_id": p["alert_id"]}
+            conn.execute("UPDATE operations SET state='committed' WHERE id=?", (op_id,))
+            return "committed", details
+    return await run(q)
+
+
+async def cancel_operation(op_id: str, user_id: int, call_sid: str) -> bool:
+    def q(conn):
+        with tx(conn):
+            cur = conn.execute("UPDATE operations SET state='cancelled' WHERE id=? AND user_id=? "
+                               "AND call_sid=? AND state='proposed'", (op_id, user_id, call_sid))
+            return cur.rowcount == 1
+    return await run(q)
+
+
+async def get_alert(alert_id: int, user_id: int):
+    def q(conn):
+        r = conn.execute("SELECT id, symbol, direction, threshold_pct FROM alerts "
+                         "WHERE id=? AND user_id=? AND status='armed'", (alert_id, user_id)).fetchone()
+        return dict(r) if r else None
+    return await run(q)

@@ -137,7 +137,7 @@ def test_empty_heard_does_not_assume_full_reply():
 
 def test_model_error_says_fallback():
     class Broken:
-        async def stream(self, system, history):
+        async def stream(self, system, history, run_tool=None):
             raise RuntimeError("boom")
             yield  # pragma: no cover
 
@@ -183,7 +183,7 @@ def test_speech_filter_handles_split_urls_and_markdown():
 
 def test_fallback_not_counted_as_latency():
     class Broken:
-        async def stream(self, system, history):
+        async def stream(self, system, history, run_tool=None):
             raise RuntimeError("boom")
             yield  # pragma: no cover
 

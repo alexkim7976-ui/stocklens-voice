@@ -50,7 +50,11 @@ async def ws_endpoint(ws: WebSocket):
             await old.close(code=1000)
     ACTIVE[call_sid] = ws
 
-    session = CallSession(ws, call_sid, call["mode"], ws.app.state.llm)
+    if call["mode"] == "inbound":
+        user_id = await db.guest_user(call_sid)       # throwaway user per demo call
+    else:
+        user_id = await db.owner_user(get_settings().owner_phone)
+    session = CallSession(ws, call_sid, call["mode"], ws.app.state.llm, user_id=user_id)
     writer = asyncio.create_task(session.writer())
     timer = asyncio.create_task(session.call_timer())
     log_event(log, "call_connected", call=call_sid, mode=call["mode"])
