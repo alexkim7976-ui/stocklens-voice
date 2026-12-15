@@ -1,47 +1,104 @@
 # StockLens Voice
 
-A proactive voice agent for market events, built for the **Twilio Voice AI Hackathon (Track 1: The Voice AI Agent)**.
-StockLens calls you only for market events you chose to hear about, explains what happened in a few spoken
-sentences, and lets you set your next alert by voice.
+**A phone agent for market events.** Call it to ask how a stock is doing, why it moved, and how it
+compares with the market. Set a price alert by voice, and when the alert fires, StockLens calls you back
+and explains what happened.
 
-> **Status: Week 1 of development.** This version has live two-way phone calls (inbound and outbound),
-> real-time Gemini streaming over Twilio ConversationRelay, and barge-in handling.
-> Market data tools, the alert engine, and the judge web demo arrive in later weeks.
-> StockLens shares information only. It never gives investment advice.
+Built for the **Twilio Voice AI Hackathon (Track 1: The Voice AI Agent)** with Twilio ConversationRelay,
+Google Gemini and FastAPI.
 
-## How it works
+> **Demo data is simulated.** Prices, moves and headlines come from a built-in simulated market, and the
+> agent says so out loud. StockLens shares information only. It never gives investment advice or predictions.
+
+## Try it
+
+**Call the demo number: `<DEMO NUMBER>`** (US). Things to say:
+
+| You say | What happens |
+|---|---|
+| "How is Nvidia doing?" | Price and today's move, in one or two spoken sentences |
+| "Why did it move?" | Compares the stock with the S&P 500, the Nasdaq 100 and its sector, plus headlines |
+| "Alert me if Nvidia drops 5 percent." | The agent reads the alert back and asks "Should I save that?" |
+| "Yes." | The server saves it, never the model on its own |
+| "What alerts do I have?" | Lists your alerts |
+| "Should I buy it?" | Declines and offers facts instead |
+
+You can interrupt the agent at any time, and it stops mid-sentence.
+
+Each demo call gets its own private guest account, so callers never see each other's alerts.
+In the public demo, alert *calls* go only to the project owner's verified phone (see [Safety](#security-and-safety)).
+
+## What it does
+
+- **Real-time voice conversation.** Gemini's reply is streamed to Twilio ConversationRelay as it is
+  generated, so speech starts before the answer is finished.
+- **Barge-in.** When the caller talks over the agent, the reply stops at once. The conversation history keeps
+  only the words the caller actually heard.
+- **Market tools.** The agent can look up a quote, compare a stock with the market and its sector, read
+  headlines, and list, add or delete alerts.
+- **Confirm before write.** The model can only *propose* an alert. It is saved only after the caller says yes
+  in a later turn, and the server enforces that.
+- **Alert calls.** A background watcher checks alerts every 30 seconds. When one fires, StockLens calls the
+  owner and opens with the reason: *"In simulated data, Nvidia is down 6.2 percent today, past your alert of
+  5 percent. Want me to compare it with the market?"*
+
+## How a call works
 
 ```
-Caller / phone ──► Twilio Programmable Voice ──► POST /voice/incoming  (signed webhook → TwiML)
-                         │
-                         └─ ConversationRelay (speech-to-text, text-to-speech)
-                                   │  wss://…/ws  (signed WebSocket upgrade)
-                                   ▼
-                     FastAPI  ── CallSession ── Gemini (streaming)
-                                   │
-                                SQLite (calls, outbound jobs, rate limits)
+Caller ──► Twilio Voice ──► POST /voice/incoming        signed webhook → TwiML
+                 │
+                 └─ ConversationRelay  (speech-to-text with stock-name hints, text-to-speech)
+                          │  wss://…/ws                signed WebSocket upgrade
+                          ▼
+             FastAPI ── CallSession ──┬── pre-fetch (read-only tools, in parallel)
+                          │           ├── Gemini (streaming, function calling, max 3 tool rounds)
+                          │           └── speech filter (numbers, tickers, markdown → spoken words)
+                          │
+                       SQLite: calls · users · alerts · operations · outbound jobs · rate limits
+
+Alert watcher (every 30 s) ──► place_call() ──► Twilio ──► POST /voice/outbound-answer ──► same /ws session
+                                                       └─► POST /voice/status  (answered? retry?)
 ```
 
-- **Streaming:** Gemini tokens are cleaned for speech (no markdown, no URLs, even when split across chunks)
-  and sent to ConversationRelay as they arrive.
-- **Barge-in:** every reply belongs to a *generation*. Interrupts and new prompts bump the generation first,
-  and a single writer drops tokens from stale generations. History stores only what the caller actually
-  heard (`utteranceUntilInterrupt`).
-- **Limits:** 5 minutes / 20 turns per call, enforced by an independent timer. Per-caller and global daily
-  limits on inbound calls; daily cap on outbound calls.
+### Alert lifecycle
 
-## Security
+```mermaid
+stateDiagram-v2
+    [*] --> armed: caller says "yes"
+    armed --> calling: condition met (claimed atomically)
+    calling --> triggered: owner answered
+    calling --> armed: no answer / busy / voicemail (retry after 10 min)
+    calling --> triggered: 2 unanswered attempts (gives up for today)
+    triggered --> armed: next day
+    armed --> deleted: caller deletes it
+```
+
+## Design decisions
+
+| Problem | What StockLens does |
+|---|---|
+| A model could "confirm" its own action | Writes are two-step. `propose_*` stores an operation; `confirm_pending` succeeds only in a **later caller turn**, checked in one database transaction along with ownership, expiry (5 min) and the 5-alert limit. |
+| Gemini can return an empty reply on a bare "yes" | A short, clear yes or no to a pending change is handled **by the server**: deterministic and instant. Longer answers ("yes, but make it 8 percent") still go to the model, which is told a change is waiting. |
+| Tool calls add a model round trip (2–4 s of silence) | A keyword router spots stocks and topics in the caller's words and **pre-fetches** read-only tools in parallel, so the model can answer in one round trip. Follow-ups like "why did *it* move?" reuse the last stock. |
+| Models read numbers inconsistently | The model writes `$132.66` and `down 6.2%`; a streaming speech filter turns them into "132 dollars and 66 cents" and "down 6.2 percent", and `NVDA` into "Nvidia". It works even when a number is split across stream chunks. |
+| Stale audio after an interruption | Every reply has a *generation* number. Interrupts bump it first, and a single writer drops tokens from old generations. |
+| Duplicate or night-time alert calls | Alerts are claimed with `armed → calling` before dialing. One call covers all of a phone's fired alerts. Quiet hours run 22:00–08:00 owner time, with retries and a daily give-up. Alerts stuck in `calling` recover after 15 minutes. |
+| Simulated market never moves 5% | An admin **market event** (e.g. NVDA −6.2% for 30 minutes) is applied to the watcher *and* to every call's tools, so the alert call and the follow-up questions quote the same numbers. |
+
+## Security and safety
 
 | Threat | Mitigation |
 |---|---|
-| Forged webhooks | `X-Twilio-Signature` validated with the Twilio SDK against `PUBLIC_BASE_URL` + path + query (correct behind proxies) |
-| Forged WebSocket connections | Upgrade signature validated against the exact `wss://` URL before `accept()`; `setup` must match a call the server registered and our Account SID |
-| Outbound abuse / toll fraud | Week 1: outbound only to `OWNER_PHONE`, protected by a bearer admin token; country allow-list in code (plus Twilio Geo Permissions) |
-| Replay of outbound answer URLs | Random one-time job token, atomically claimed |
-| Voicemail | Answering machine detection; machines get a short generic message and a hang-up |
-| Runaway cost | Call time limit (Twilio `time_limit` and app timer), daily caps |
-| Unsafe config | App refuses to start without required settings, or with signature checks disabled in prod |
-| Privacy | Phone numbers masked in logs; no call recordings or transcripts stored |
+| Forged webhooks | `X-Twilio-Signature` validated against `PUBLIC_BASE_URL` + path + query (correct behind proxies) |
+| Forged WebSocket connections | Signature validated on the exact `wss://` URL **before** `accept()`; `setup` must match a registered, unfinished call and our Account SID; one live socket per call; 64 KB message cap |
+| Prompt injection via tools | The model never chooses whose data it touches: user identity is bound by the server. Headlines are marked as untrusted text. Tool inputs are validated with Pydantic. Each tool has a 3-second timeout. |
+| Cross-caller data access | A throwaway guest user per inbound call. Other users' alerts return `not_found`, which never reveals that they exist. |
+| Outbound abuse / toll fraud | Every outbound call goes through one function: valid number, allowed country, **`OWNER_PHONE` only**, global daily cap, admin bearer token (`hmac.compare_digest`) for manual triggers |
+| Replay of outbound answer URLs | Random one-time job token, claimed atomically |
+| Voicemail | Answering machine detection. Machines hear a generic message with no financial details, and the call counts as unanswered. |
+| Runaway cost | Calls are limited to 5 min / 20 turns (Twilio `time_limit` plus an app timer). Daily caps apply to inbound (per caller and global) and outbound calls. |
+| Unsafe configuration | The app refuses to start with missing settings, or with signature checks disabled in prod |
+| Privacy | Phone numbers are masked in logs. No recordings or transcripts are stored. Secrets live only in environment variables, and a gitleaks pre-commit config is included. |
 
 ## Run locally (no phone needed)
 
@@ -49,19 +106,53 @@ Caller / phone ──► Twilio Programmable Voice ──► POST /voice/incomin
 python3.12 -m venv .venv && source .venv/bin/activate
 pip install -r requirements-dev.txt
 cp .env.example .env            # fill in values; ENV=dev, SKIP_TWILIO_SIGNATURE=true for the simulator
-pytest -q                       # 25 tests, no network needed
-uvicorn app.main:app --port 8000
-python scripts/ws_simulator.py  # chat with the agent in your terminal
+python -m pytest -q             # 59 tests, no network or keys needed
+uvicorn app.main:app --port 8000 > server.log 2>&1 &
+python scripts/ws_simulator.py  # talk to the agent in your terminal (/interrupt, /quit)
 ```
 
-`scripts/gemini_smoke.py` checks your Gemini key/model and prints time to first token.
+| Script | Purpose |
+|---|---|
+| `scripts/ws_simulator.py` | Acts like Twilio ConversationRelay, so you can test conversations without a phone |
+| `scripts/gemini_smoke.py` | Checks your Gemini key and model, and prints the time to first token |
+| `scripts/call_me.py` | Asks the deployed server to call `OWNER_PHONE` |
+| `scripts/demo_alert.py NVDA -6.2` | Sets a market event and runs the watcher now, so the alert call arrives immediately |
 
 ## Deploy
 
-See [SETUP_KO.md](SETUP_KO.md) (Korean, step by step). In short: deploy to Railway (US region, 1 replica,
-volume at `/data`), set the variables from `.env.example` with `ENV=prod`, then point your Twilio number's
-"A call comes in" webhook to `https://<app>/voice/incoming` (HTTP POST).
+Step-by-step guide (Korean): [SETUP_KO.md](SETUP_KO.md). In short:
+
+1. Deploy to Railway (US region, **1 replica**, volume mounted at `/data`, `DB_PATH=/data/app.db`).
+2. Set the variables from `.env.example` with `ENV=prod`. The health check is `/readyz`.
+3. Point your Twilio number's "A call comes in" webhook to `https://<app>/voice/incoming` (HTTP POST).
+4. In Twilio Geo Permissions, allow the US only.
+
+Database migrations run automatically at startup.
+
+## Project layout
+
+```
+app/
+  main.py               FastAPI app, startup checks, starts the alert watcher
+  config.py             settings (fail fast on unsafe config)
+  security.py           Twilio signature checks, admin token
+  db.py                 SQLite (WAL): calls, users, alerts, operations, jobs, rate limits
+  voice/                webhooks, TwiML, WebSocket session, outbound calls
+  agent/                Gemini adapter, prompt, tools, pre-fetch router, yes/no handling, speech filter
+  market/mock.py        simulated market data
+  worker/alert_watcher.py   alert checks, quiet hours, retries, alert-call greeting
+migrations/             SQL, applied in order
+scripts/                simulator and demo helpers
+tests/                  59 tests with a fake LLM and a fake Twilio client
+```
+
+## Limits and next steps
+
+- Market data is simulated. A real data provider would plug in behind the same tool interface.
+- Time to first spoken word is about 2 seconds, measured from a laptop. It still needs to be measured
+  on the US server.
+- One server instance holds live call state in memory. Scaling out would need shared session routing.
 
 ## License
 
-MIT
+MIT. See [LICENSE](LICENSE).
