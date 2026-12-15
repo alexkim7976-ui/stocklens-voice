@@ -7,7 +7,7 @@ import os
 import time
 
 from google import genai
-from google.genai import types
+from google.genai import errors, types
 
 
 async def main():
@@ -19,17 +19,22 @@ async def main():
         out = ""
         cfg = types.GenerateContentConfig(max_output_tokens=120,
                                           thinking_config=types.ThinkingConfig(thinking_budget=0))
+        prompt = "In one sentence, what does a stock market index measure?"
         try:
-            stream = await client.aio.models.generate_content_stream(
-                model=model, contents="In one sentence, what does a stock market index measure?", config=cfg)
-        except Exception as e:
-            print("thinking_budget=0 rejected, retrying without it:", str(e)[:120])
-            stream = await client.aio.models.generate_content_stream(
-                model=model, contents="In one sentence, what does a stock market index measure?")
-        async for chunk in stream:
-            if chunk.text:
-                first = first or (time.perf_counter() - t0) * 1000
-                out += chunk.text
+            async for chunk in await client.aio.models.generate_content_stream(
+                    model=model, contents=prompt, config=cfg):
+                if chunk.text:
+                    first = first or (time.perf_counter() - t0) * 1000
+                    out += chunk.text
+        except errors.ClientError as e:
+            if e.code != 400:
+                raise
+            print("thinking_budget=0 rejected, retrying without it")
+            t0 = time.perf_counter()
+            async for chunk in await client.aio.models.generate_content_stream(model=model, contents=prompt):
+                if chunk.text:
+                    first = first or (time.perf_counter() - t0) * 1000
+                    out += chunk.text
         print(f"run {i + 1}: first token {first:.0f} ms, total {(time.perf_counter() - t0) * 1000:.0f} ms")
     print("Reply:", out.strip())
 
