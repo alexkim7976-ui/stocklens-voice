@@ -75,7 +75,8 @@ def alert_note(context: dict) -> str:
     lines = [f"- {a['symbol']}: {a['change_pct']:+.1f}% today (simulated), alert was "
              f"{a['direction']} {a['threshold_pct']:g}%" for a in context.get("alerts", [])]
     return ("\nThis is an outbound alert call to the owner. These alerts fired:\n" + "\n".join(lines)
-            + "\nIf asked why, use get_market_context and get_news. Never advise buying or selling.")
+            + "\nIf asked why, use get_market_context and get_news, and never invent a cause the tools"
+              " don't state. Never advise buying or selling.")
 
 
 async def check_once(client, force: bool = False, now: float | None = None) -> list[dict]:

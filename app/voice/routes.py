@@ -74,7 +74,7 @@ async def outbound_answer(job: str = "", form: dict = Depends(require_twilio_for
     mode = info["mode"]
     await db.register_call(call_sid, "outbound", mode, job_token=job)
     greeting = alert_greeting(info["context"]) if mode == "alert" else GREETINGS["outbound_test"]
-    return xml(relay_twiml(greeting, {"mode": mode}))
+    return xml(relay_twiml(greeting, {"mode": mode}, greeting_interruptible="none"))
 
 
 @router.post("/voice/status")
@@ -90,7 +90,8 @@ async def status(job: str = "", form: dict = Depends(require_twilio_form)):
             await db.set_job_state(job, "completed")
         if info["mode"] == "alert":
             ids = [a["id"] for a in info["context"].get("alerts", [])]
-            await db.finish_alert_call(ids, answered, s.alert_max_attempts, s.alert_retry_minutes * 60)
+            await db.finish_alert_call(ids, answered, s.alert_max_attempts, s.alert_retry_minutes * 60,
+                                       job_created_at=info["created_at"])
             log_event(log, "alert_call_closed", alerts=ids, answered=answered, status=final)
     log_event(log, "call_status", call=form.get("CallSid", ""), status=final,
               duration=form.get("CallDuration"))
@@ -116,6 +117,21 @@ async def set_market_event(symbol: str = Body(...), change_pct: float = Body(...
 async def clear_market_events():
     await db.clear_overrides()
     return {"ok": True}
+
+
+@router.post("/admin/alerts/reset", dependencies=[Depends(require_admin)])
+async def reset_alerts(symbol: str | None = Body(default=None), alert_id: int | None = Body(default=None)):
+    """Re-arm the owner's fired demo alerts so the demo can run again. Needs a symbol or an alert id."""
+    sym = None
+    if symbol is not None:
+        sym = normalize_symbol(symbol)
+        if sym not in BASE:
+            raise HTTPException(status_code=400, detail="unsupported symbol")
+    if sym is None and alert_id is None:
+        raise HTTPException(status_code=400, detail="give a symbol or an alert_id")
+    result = await db.reset_demo_alerts(get_settings().owner_phone, sym, alert_id)
+    log_event(log, "alerts_reset", **result)
+    return result
 
 
 @router.post("/admin/alerts/check-now", dependencies=[Depends(require_admin)])

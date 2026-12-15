@@ -90,6 +90,11 @@ class MockMarket:
         return out
 
     def news(self, symbol: str, limit: int = 2, scenario: dict[str, float] | None = None) -> list[dict]:
+        if scenario and symbol in scenario:
+            # An admin demo event moved this stock. There is no story behind it, so don't
+            # hand the model a headline it could present as the cause.
+            return [{"title": "No news in the demo feed explains this simulated move",
+                     "source": "StockLens demo feed (simulated)"}]
         q = self.quote(symbol, scenario)
         sector_name = SECTOR_WORD.get(SECTOR.get(symbol, ""), "market")
         lead = HEADLINES["down"] if q.change_pct <= -1 else HEADLINES["up"] if q.change_pct >= 1 else []

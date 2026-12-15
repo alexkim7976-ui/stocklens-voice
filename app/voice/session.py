@@ -46,7 +46,8 @@ GREETINGS = {
 class CallSession:
     def __init__(self, ws: WebSocket, call_sid: str, mode: str, llm: LLM,
                  user_id: int | None = None, can_call: bool = False,
-                 greeting: str | None = None, extra_note: str = "") -> None:
+                 greeting: str | None = None, extra_note: str = "",
+                 recent_symbols: list[str] | None = None) -> None:
         self.ws = ws
         self.user_id = user_id
         self.call_sid = call_sid
@@ -70,7 +71,7 @@ class CallSession:
         self.started = time.monotonic()
         self.ending = False
         self.end_reason = "caller_hangup"
-        self.recent_symbols: list[str] = []
+        self.recent_symbols: list[str] = list(recent_symbols or [])   # alert calls start with the alerted stocks
         self.tool_ctx = (ToolContext(user_id=user_id, call_sid=call_sid, current_turn=lambda: self.turns,
                                      can_call=can_call)
                          if user_id is not None else None)

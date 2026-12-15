@@ -15,7 +15,9 @@ def stt_hints() -> str:
     return ", ".join(dict.fromkeys(words))
 
 
-def relay_twiml(greeting: str, params: dict[str, str]) -> str:
+def relay_twiml(greeting: str, params: dict[str, str], greeting_interruptible: str = "any") -> str:
+    """greeting_interruptible="none" on outbound calls: people answer with "Hello?",
+    which would otherwise cut off the first sentence that says why we called."""
     s = get_settings()
     vr = VoiceResponse()
     connect = Connect(action=f"{s.public_base_url}/voice/ended")
@@ -24,7 +26,7 @@ def relay_twiml(greeting: str, params: dict[str, str]) -> str:
         welcome_greeting=greeting,
         language="en-US",
         interruptible="any",          # caller can interrupt with speech or keypad
-        welcome_greeting_interruptible="any",
+        welcome_greeting_interruptible=greeting_interruptible,
         hints=stt_hints(),
     )
     for name, value in params.items():  # delivered as customParameters in the setup message

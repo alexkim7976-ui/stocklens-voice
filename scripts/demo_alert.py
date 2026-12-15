@@ -1,12 +1,13 @@
 """Live demo of an alert call, against the deployed server.
 
-    PUBLIC_BASE_URL=https://your-app.up.railway.app ADMIN_TOKEN=... python scripts/demo_alert.py NVDA -6.2
-    ... python scripts/demo_alert.py --clear
+    export PUBLIC_BASE_URL=https://your-app.up.railway.app ADMIN_TOKEN=...
+    python scripts/demo_alert.py NVDA -6.2            # market event + check now -> alert call
+    python scripts/demo_alert.py NVDA -6.2 --reset    # re-arm a fired NVDA alert first (repeat the demo)
+    python scripts/demo_alert.py --reset NVDA         # only re-arm
+    python scripts/demo_alert.py --clear              # remove market events
 
-1. Sets a simulated market event (e.g. NVDA -6.2% for 30 minutes).
-2. Runs the alert watcher once, ignoring quiet hours, so the call goes out now.
 The owner needs a matching armed alert first (say "Alert me if Nvidia drops 5 percent",
-then "yes", on a call from OWNER_PHONE via scripts/call_me.py).
+then "yes", on a call to OWNER_PHONE placed with scripts/call_me.py).
 """
 import os
 import sys
@@ -18,16 +19,32 @@ token = os.environ.get("ADMIN_TOKEN", "")
 if not base or not token:
     sys.exit("Set PUBLIC_BASE_URL and ADMIN_TOKEN first.")
 h = {"Authorization": f"Bearer {token}"}
+args = sys.argv[1:]
+USAGE = ("usage: demo_alert.py SYMBOL CHANGE_PCT [--reset]  |  demo_alert.py --reset SYMBOL  |  "
+         "demo_alert.py --clear")
 
-if sys.argv[1:] == ["--clear"]:
+
+def post(path: str, body: dict | None = None) -> None:
+    r = httpx.post(f"{base}{path}", json=body or {}, headers=h, timeout=30)
+    print(path, r.status_code, r.text)
+    if r.status_code >= 400:
+        sys.exit(1)
+
+
+if args == ["--clear"]:
     print(httpx.delete(f"{base}/admin/market", headers=h, timeout=20).text)
     sys.exit()
-if len(sys.argv) != 3:
-    sys.exit("usage: demo_alert.py SYMBOL CHANGE_PCT   (e.g. NVDA -6.2)   or   demo_alert.py --clear")
 
-symbol, change = sys.argv[1], float(sys.argv[2])
-r = httpx.post(f"{base}/admin/market", json={"symbol": symbol, "change_pct": change, "minutes": 30},
-               headers=h, timeout=20)
-print("market event:", r.status_code, r.text)
-r = httpx.post(f"{base}/admin/alerts/check-now?force=true", headers=h, timeout=30)
-print("watcher:", r.status_code, r.text)
+reset = "--reset" in args
+rest = [a for a in args if a != "--reset"]
+if reset and len(rest) == 1:                    # --reset SYMBOL
+    post("/admin/alerts/reset", {"symbol": rest[0]})
+    sys.exit()
+if len(rest) != 2:
+    sys.exit(USAGE)
+
+symbol, change = rest[0], float(rest[1])
+if reset:
+    post("/admin/alerts/reset", {"symbol": symbol})
+post("/admin/market", {"symbol": symbol, "change_pct": change, "minutes": 30})
+post("/admin/alerts/check-now?force=true")

@@ -83,6 +83,8 @@ stateDiagram-v2
 | Models read numbers inconsistently | The model writes `$132.66` and `down 6.2%`; a streaming speech filter turns them into "132 dollars and 66 cents" and "down 6.2 percent", and `NVDA` into "Nvidia". It works even when a number is split across stream chunks. |
 | Stale audio after an interruption | Every reply has a *generation* number. Interrupts bump it first, and a single writer drops tokens from old generations. |
 | Duplicate or night-time alert calls | Alerts are claimed with `armed → calling` before dialing. One call covers all of a phone's fired alerts. Quiet hours run 22:00–08:00 owner time, with retries and a daily give-up. Alerts stuck in `calling` recover after 15 minutes. |
+| The callee's "Hello?" cuts off why we called | On outbound calls the opening line is not interruptible (`welcomeGreetingInterruptible="none"`); everything after it is. |
+| The model could invent why a stock fell | The prompt forbids causes that no tool states. For an admin market event the news tool says plainly that no news explains the simulated move. |
 | Simulated market never moves 5% | An admin **market event** (e.g. NVDA −6.2% for 30 minutes) is applied to the watcher *and* to every call's tools, so the alert call and the follow-up questions quote the same numbers. |
 
 ## Security and safety
@@ -106,7 +108,7 @@ stateDiagram-v2
 python3.12 -m venv .venv && source .venv/bin/activate
 pip install -r requirements-dev.txt
 cp .env.example .env            # fill in values; ENV=dev, SKIP_TWILIO_SIGNATURE=true for the simulator
-python -m pytest -q             # 59 tests, no network or keys needed
+python -m pytest -q             # 65 tests, no network or keys needed
 uvicorn app.main:app --port 8000 > server.log 2>&1 &
 python scripts/ws_simulator.py  # talk to the agent in your terminal (/interrupt, /quit)
 ```
@@ -117,6 +119,7 @@ python scripts/ws_simulator.py  # talk to the agent in your terminal (/interrupt
 | `scripts/gemini_smoke.py` | Checks your Gemini key and model, and prints the time to first token |
 | `scripts/call_me.py` | Asks the deployed server to call `OWNER_PHONE` |
 | `scripts/demo_alert.py NVDA -6.2` | Sets a market event and runs the watcher now, so the alert call arrives immediately |
+| `scripts/demo_alert.py NVDA -6.2 --reset` | Re-arms the owner's fired NVDA alert first, to run the demo again |
 
 ## Deploy
 
@@ -143,11 +146,16 @@ app/
   worker/alert_watcher.py   alert checks, quiet hours, retries, alert-call greeting
 migrations/             SQL, applied in order
 scripts/                simulator and demo helpers
-tests/                  59 tests with a fake LLM and a fake Twilio client
+tests/                  65 tests with a fake LLM and a fake Twilio client
 ```
 
 ## Limits and next steps
 
+- For the hackathon MVP, an answered call is treated as a completed notification attempt to avoid unwanted
+  repeated calls. This does not guarantee that the recipient heard the entire alert. Answering machine
+  detection catches most voicemail, but not every automated system.
+- Judges can test everything by calling the demo number, except receiving an alert call: to avoid calling
+  unverified numbers, alert calls go only to the owner's phone. The demo video shows that part.
 - Market data is simulated. A real data provider would plug in behind the same tool interface.
 - Time to first spoken word is about 2 seconds, measured from a laptop. It still needs to be measured
   on the US server.

@@ -119,7 +119,7 @@ async def create_job(token: str, to_number: str, mode: str = "outbound_test", co
 
 async def get_job(token: str) -> dict | None:
     def q(conn):
-        r = conn.execute("SELECT token, state, mode, context, call_sid FROM outbound_jobs WHERE token=?",
+        r = conn.execute("SELECT token, state, mode, context, call_sid, created_at FROM outbound_jobs WHERE token=?",
                          (token,)).fetchone()
         if r is None:
             return None
@@ -243,16 +243,25 @@ async def claim_alerts(ids: list[int]) -> list[int]:
     return await run(q)
 
 
-async def finish_alert_call(ids: list[int], answered: bool, max_attempts: int, retry_s: float) -> None:
+async def finish_alert_call(ids: list[int], answered: bool, max_attempts: int, retry_s: float,
+                            job_created_at: float | None = None) -> None:
     """Close out an alert call. Answered -> triggered for today. Not answered -> retry
-    later, or give up for today after max_attempts. Only touches alerts still 'calling',
-    so a repeated status callback changes nothing."""
+    later, or give up for today after max_attempts.
+
+    Only touches alerts still 'calling', so a repeated status callback changes nothing.
+    With job_created_at, it also skips an alert whose current 'calling' began AFTER this
+    job was created: that is a newer call, and this callback is a late one from an older
+    call (for example after a demo reset). claim_alerts stamps updated_at just before the
+    job is created, so the current job is never older than its claim."""
     def q(conn):
         now = time.time()
         with tx(conn):
             for i in ids:
-                row = conn.execute("SELECT attempts FROM alerts WHERE id=? AND status='calling'", (i,)).fetchone()
+                row = conn.execute("SELECT attempts, updated_at FROM alerts WHERE id=? AND status='calling'",
+                                   (i,)).fetchone()
                 if row is None:
+                    continue
+                if job_created_at is not None and job_created_at < row["updated_at"]:
                     continue
                 if answered:
                     conn.execute("UPDATE alerts SET status='triggered', trigger_count=trigger_count+1, "
@@ -266,6 +275,39 @@ async def finish_alert_call(ids: list[int], answered: bool, max_attempts: int, r
                                  "next_attempt_at=NULL, last_result='gave_up', updated_at=? WHERE id=?",
                                  (now, now, i))
     await run(q)
+
+
+async def reset_demo_alerts(owner_phone: str, symbol: str | None = None,
+                            alert_id: int | None = None) -> dict:
+    """Make the owner's fired alerts watch again, so a demo can be repeated.
+
+    Narrow on purpose: only the owner's alerts (matched by OWNER_PHONE), only the given
+    symbol or alert id, and only alerts that already fired or are waiting to retry.
+    An alert in 'calling' is left alone, since a call for it is in progress. Every alert
+    here runs on simulated data (there is no live market source), so all of them are
+    demo alerts. If a real data source is added, add a demo flag and filter on it."""
+    def q(conn):
+        now = time.time()
+        cond, args = "u.phone=? AND u.kind='owner'", [owner_phone]
+        if alert_id is not None:
+            cond += " AND a.id=?"
+            args.append(alert_id)
+        if symbol is not None:
+            cond += " AND a.symbol=?"
+            args.append(symbol)
+        with tx(conn):
+            rows = conn.execute(f"SELECT a.id, a.status, a.attempts FROM alerts a JOIN users u ON u.id=a.user_id "
+                                f"WHERE {cond}", args).fetchall()
+            reset, skipped = [], []
+            for r in rows:
+                if r["status"] == "triggered" or (r["status"] == "armed" and r["attempts"] > 0):
+                    conn.execute("UPDATE alerts SET status='armed', attempts=0, next_attempt_at=NULL, "
+                                 "updated_at=? WHERE id=?", (now, r["id"]))
+                    reset.append(r["id"])
+                elif r["status"] == "calling":
+                    skipped.append(r["id"])
+            return {"reset": reset, "skipped_calling": skipped}
+    return await run(q)
 
 
 async def rearm_alerts(day_start: float, stuck_before: float) -> int:
