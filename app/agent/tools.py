@@ -67,6 +67,7 @@ class ToolContext:
     user_id: int
     call_sid: str
     current_turn: Callable[[], int]
+    can_call: bool = False   # only the owner's alerts place phone calls (see db.alerts_to_watch)
     scenario: dict[str, float] = field(default_factory=dict)
 
 
@@ -106,9 +107,16 @@ async def propose_alert(ctx: ToolContext, a: AlertIn):
     current = await db.list_alerts(ctx.user_id)
     if len(current) >= MAX_ALERTS:
         return {"error": "alert_limit_reached", "max_alerts": MAX_ALERTS}
-    word = {"up": "rises", "down": "falls", "either": "moves"}[a.direction]
-    return await _propose(ctx, "create_alert", a.model_dump(),
-                          f"Call you when {a.symbol} {word} {a.threshold_pct:g} percent or more in a day")
+    return await _propose(ctx, "create_alert", a.model_dump(), alert_summary(a.model_dump(), ctx.can_call))
+
+
+def alert_summary(p: dict, can_call: bool) -> str:
+    word = {"up": "rises", "down": "falls", "either": "moves"}[p["direction"]]
+    cond = f"{p['symbol']} {word} {p['threshold_pct']:g}% or more in a day"
+    if can_call:
+        return f"Call you when {cond}"
+    # Be honest with demo callers: their alert is saved, but it never dials out.
+    return f"Save a demo alert for when {cond}. In this public demo, alert calls only go to the owner's phone"
 
 
 async def propose_delete_alert(ctx: ToolContext, a: DeleteIn):

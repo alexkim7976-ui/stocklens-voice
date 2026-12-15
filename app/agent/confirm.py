@@ -29,11 +29,14 @@ def classify(text: str) -> str | None:
     return None
 
 
-def describe(kind: str, payload_json: str) -> str:
+def describe(kind: str, payload_json: str, can_call: bool) -> str:
     p = json.loads(payload_json)
     if kind == "create_alert":
         word = {"up": "rises", "down": "falls", "either": "moves"}[p["direction"]]
-        return f"Done. I'll call you when {p['symbol']} {word} {p['threshold_pct']:g} percent or more in a day."
+        cond = f"{p['symbol']} {word} {p['threshold_pct']:g}% or more in a day"
+        if can_call:
+            return f"Done. I'll call you when {cond}."
+        return f"Done, saved for when {cond}. In this demo, only the owner's phone gets alert calls."
     return "Done. I deleted that alert."
 
 

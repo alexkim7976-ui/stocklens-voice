@@ -186,11 +186,34 @@ async def guest_user(call_sid: str) -> int:
 
 # ---------- alerts ----------
 
+# Alerts the user still has (shown, counted toward the limit, deletable).
+ACTIVE = "('armed', 'calling', 'triggered')"
+
+
+async def user_kind(user_id: int) -> str | None:
+    def q(conn):
+        r = conn.execute("SELECT kind FROM users WHERE id=?", (user_id,)).fetchone()
+        return r["kind"] if r else None
+    return await run(q)
+
+
+async def alerts_to_watch() -> list[dict]:
+    """Armed alerts that may place a phone call. Policy: only the owner's alerts.
+    Guests have no stored phone number, and the demo never calls numbers it
+    hasn't verified, so guest alerts are saved and listed but never dial out."""
+    def q(conn):
+        rows = conn.execute(
+            "SELECT a.id, a.user_id, a.symbol, a.direction, a.threshold_pct, a.trigger_count, "
+            "a.last_triggered_at, u.phone FROM alerts a JOIN users u ON u.id = a.user_id "
+            "WHERE a.status='armed' AND u.kind='owner' AND u.phone IS NOT NULL ORDER BY a.id").fetchall()
+        return [dict(r) for r in rows]
+    return await run(q)
+
 async def list_alerts(user_id: int) -> list[dict]:
     def q(conn):
         rows = conn.execute(
             "SELECT id, symbol, direction, threshold_pct FROM alerts "
-            "WHERE user_id=? AND status='armed' ORDER BY id", (user_id,)).fetchall()
+            f"WHERE user_id=? AND status IN {ACTIVE} ORDER BY id", (user_id,)).fetchall()
         return [dict(r) for r in rows]
     return await run(q)
 
@@ -235,7 +258,7 @@ async def commit_operation(op_id: str, user_id: int, call_sid: str, current_turn
                 return "needs_caller_confirmation", None
             p = json.loads(op["payload"])
             if op["kind"] == "create_alert":
-                n = conn.execute("SELECT COUNT(*) FROM alerts WHERE user_id=? AND status='armed'",
+                n = conn.execute(f"SELECT COUNT(*) FROM alerts WHERE user_id=? AND status IN {ACTIVE}",
                                  (user_id,)).fetchone()[0]
                 if n >= max_alerts:
                     return "alert_limit_reached", {"max": max_alerts}
@@ -246,7 +269,7 @@ async def commit_operation(op_id: str, user_id: int, call_sid: str, current_turn
                 details = {"alert_id": cur.lastrowid, **p}
             else:  # delete_alert
                 cur = conn.execute("UPDATE alerts SET status='deleted', updated_at=? "
-                                   "WHERE id=? AND user_id=? AND status='armed'",
+                                   f"WHERE id=? AND user_id=? AND status IN {ACTIVE}",
                                    (now, p["alert_id"], user_id))
                 if cur.rowcount != 1:
                     return "not_found", None
@@ -277,6 +300,6 @@ async def pending_operation(user_id: int, call_sid: str):
 async def get_alert(alert_id: int, user_id: int):
     def q(conn):
         r = conn.execute("SELECT id, symbol, direction, threshold_pct FROM alerts "
-                         "WHERE id=? AND user_id=? AND status='armed'", (alert_id, user_id)).fetchone()
+                         f"WHERE id=? AND user_id=? AND status IN {ACTIVE}", (alert_id, user_id)).fetchone()
         return dict(r) if r else None
     return await run(q)

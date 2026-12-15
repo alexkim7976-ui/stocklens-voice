@@ -2,6 +2,17 @@
 from twilio.twiml.voice_response import Connect, VoiceResponse
 
 from app.config import get_settings
+from app.market.mock import NAMES, STOCKS
+
+
+def stt_hints() -> str:
+    """Words the speech recognizer should expect, built from the supported symbols so
+    adding a stock to the demo data also improves recognition of its name."""
+    words: list[str] = []
+    for t in STOCKS:
+        words += [t, NAMES[t]]
+    words += ["S and P 500", "Nasdaq", "price alert", "percent"]
+    return ", ".join(dict.fromkeys(words))
 
 
 def relay_twiml(greeting: str, params: dict[str, str]) -> str:
@@ -14,6 +25,7 @@ def relay_twiml(greeting: str, params: dict[str, str]) -> str:
         language="en-US",
         interruptible="any",          # caller can interrupt with speech or keypad
         welcome_greeting_interruptible="any",
+        hints=stt_hints(),
     )
     for name, value in params.items():  # delivered as customParameters in the setup message
         relay.parameter(name=name, value=value)

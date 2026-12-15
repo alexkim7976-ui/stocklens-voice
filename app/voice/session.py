@@ -19,9 +19,10 @@ from fastapi import WebSocket
 
 from app.agent.llm import LLM, Turn
 from app.agent.prompt import build_system_prompt
-from app.agent.speech import SpeechFilter
+from app.agent.speech import SpeechFilter, clean
 from app import db
 from app.agent import confirm
+from app.agent.router import plan, prefetch
 from app.agent.tools import MAX_ALERTS, ToolContext, run_tool
 from app.config import get_settings
 from app.logutil import log_event
@@ -44,7 +45,7 @@ GREETINGS = {
 
 class CallSession:
     def __init__(self, ws: WebSocket, call_sid: str, mode: str, llm: LLM,
-                 user_id: int | None = None) -> None:
+                 user_id: int | None = None, can_call: bool = False) -> None:
         self.ws = ws
         self.user_id = user_id
         self.call_sid = call_sid
@@ -68,7 +69,9 @@ class CallSession:
         self.started = time.monotonic()
         self.ending = False
         self.end_reason = "caller_hangup"
-        self.tool_ctx = (ToolContext(user_id=user_id, call_sid=call_sid, current_turn=lambda: self.turns)
+        self.recent_symbols: list[str] = []
+        self.tool_ctx = (ToolContext(user_id=user_id, call_sid=call_sid, current_turn=lambda: self.turns,
+                                     can_call=can_call)
                          if user_id is not None else None)
 
     async def _run_tool(self, name: str, args: dict) -> dict:
@@ -171,7 +174,7 @@ class CallSession:
                                                   self.turns, MAX_ALERTS)
         log_event(log, "confirmation", call=self.call_sid, answer=answer, status=status)
         if status == "committed":
-            return confirm.describe(op["kind"], op["payload"])
+            return confirm.describe(op["kind"], op["payload"], self.tool_ctx.can_call)
         return confirm.REPLIES.get(status, "Sorry, I couldn't make that change.")
 
     async def _respond(self, gen: int, text: str = "") -> None:
@@ -196,9 +199,10 @@ class CallSession:
             if direct is not None:
                 if gen != self.generation:
                     return
-                emit(direct)
+                spoken = clean(direct)
+                emit(spoken)
                 self._emit(gen, "", True)
-                self.reply_turn[gen] = self._add("assistant", direct)
+                self.reply_turn[gen] = self._add("assistant", spoken)
                 return
             system = self.system
             if self.tool_ctx is not None:
@@ -210,6 +214,13 @@ class CallSession:
                                + confirm.pending_summary(op["kind"], op["payload"])
                                + ". If the caller agrees, call confirm_pending. Do not propose it again.")
             async with asyncio.timeout(TURN_TIMEOUT_S):
+                if self.tool_ctx is not None:
+                    calls = plan(text, self.recent_symbols)
+                    if calls:
+                        system += await prefetch(self.tool_ctx, calls)
+                        self.recent_symbols = list(dict.fromkeys(
+                            a["symbol"] for _, a in calls if "symbol" in a)) or self.recent_symbols
+                        log_event(log, "prefetch", call=self.call_sid, gen=gen, tools=[n for n, _ in calls])
                 tools = self._run_tool if self.tool_ctx else None
                 async for chunk in self.llm.stream(system, self._window(), tools):
                     if gen != self.generation:

@@ -234,7 +234,9 @@ def test_yes_confirms_pending_alert_without_model(client, app):
 
     s, alerts = asyncio.run(go())
     assert [a["symbol"] for a in alerts] == ["NVDA"]
-    assert s.history[-1].text.startswith("Done. I'll call you when NVDA falls 5 percent")
+    # Spoken form: ticker -> name, "%" -> "percent"; guests are told alerts don't call them.
+    assert s.history[-1].text.startswith("Done, saved for when Nvidia falls 5 percent")
+    assert "only the owner's phone" in s.history[-1].text
 
 
 def test_model_is_told_about_pending_change(client, app):
