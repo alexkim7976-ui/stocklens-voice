@@ -110,13 +110,14 @@ stateDiagram-v2
 python3.12 -m venv .venv && source .venv/bin/activate
 pip install -r requirements-dev.txt
 cp .env.example .env            # fill in values; ENV=dev, SKIP_TWILIO_SIGNATURE=true for the simulator
-python -m pytest -q             # 111 tests, no network or keys needed
+python -m pytest -q             # 123 tests, no network or keys needed
 uvicorn app.main:app --port 8000 > server.log 2>&1 &
 python scripts/ws_simulator.py  # talk to the agent in your terminal (/interrupt, /quit)
 ```
 
 | Script | Purpose |
 |---|---|
+| `scripts/preflight.py` | Before the first real call: checks the deployed server, that the number is yours and voice-capable, that its webhook is exactly `/voice/incoming` over POST, that it isn't your personal phone, and the Twilio balance. Read-only, prints no secrets |
 | `scripts/e2e_fake_phone.py` | Starts the real server and plays Twilio's part end to end: signed webhooks, the WebSocket, barge-in, consent, an alert call placed by the background watcher, lost-reply handling. No keys or network needed |
 | `scripts/ws_simulator.py` | Acts like Twilio ConversationRelay, so you can test conversations without a phone |
 | `scripts/gemini_smoke.py` | Checks your Gemini key and model, and prints the time to first token |
@@ -149,7 +150,7 @@ app/
   worker/alert_watcher.py   alert checks, quiet hours, retries, alert-call greeting
 migrations/             SQL, applied in order
 scripts/                simulator and demo helpers
-tests/                  111 tests with a fake LLM and a fake Twilio client
+tests/                  123 tests with a fake LLM and a fake Twilio client
 ```
 
 ## Limits and next steps
