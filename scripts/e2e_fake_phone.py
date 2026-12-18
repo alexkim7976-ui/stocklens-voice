@@ -1,0 +1,300 @@
+"""End-to-end check without a phone: a real server, and a client that behaves like Twilio.
+
+    python scripts/e2e_fake_phone.py
+
+What is real: uvicorn, every HTTP route, Twilio signature checks on webhooks and on the
+WebSocket upgrade, the ConversationRelay message protocol, the database, the speech filter,
+the tools, and the alert watcher running in the background on its own timer.
+What is simulated: Twilio itself (this script plays its part, including calling us back),
+Gemini (a scripted model that is deliberately pushy: it tries to confirm alerts whenever it
+can), and the voice audio (no speech recognition or text-to-speech).
+Needs no keys and no network. Uses a throwaway database.
+"""
+import asyncio
+import json
+import os
+import re
+import secrets
+import sys
+import tempfile
+import threading
+import time
+
+PORT = 8765
+BASE = f"http://127.0.0.1:{PORT}"
+AUTH_TOKEN = secrets.token_hex(16)
+ADMIN = secrets.token_urlsafe(32)
+ACCOUNT = "AC" + "e" * 32
+OWNER = "+12025550123"
+os.environ.update({
+    "ENV": "dev", "PUBLIC_BASE_URL": BASE, "TWILIO_ACCOUNT_SID": ACCOUNT, "TWILIO_AUTH_TOKEN": AUTH_TOKEN,
+    "TWILIO_NUMBER": "+12025550100", "OWNER_PHONE": OWNER, "GEMINI_API_KEY": "unused", "GEMINI_MODEL": "unused",
+    "ADMIN_TOKEN": ADMIN, "DB_PATH": os.path.join(tempfile.mkdtemp(), "e2e.db"), "SKIP_TWILIO_SIGNATURE": "false",
+    "WATCHER_ENABLED": "true", "WATCH_INTERVAL_S": "5", "QUIET_START_HOUR": "0", "QUIET_END_HOUR": "0",
+})
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import httpx  # noqa: E402
+import uvicorn  # noqa: E402
+import websockets  # noqa: E402
+from twilio.request_validator import RequestValidator  # noqa: E402
+
+from app.agent.router import find_symbols  # noqa: E402
+from app.main import app  # noqa: E402
+
+SIGN = RequestValidator(AUTH_TOKEN)
+results: list[tuple[bool, str]] = []
+
+
+def check(ok: bool, what: str) -> None:
+    results.append((bool(ok), what))
+    print(("  PASS  " if ok else "  FAIL  ") + what)
+
+
+# ---------------- simulated Twilio REST client ----------------
+
+class FakeCalls:
+    def __init__(self):
+        self.created, self.fail_next_with_timeout = [], False
+        self._lock = threading.Lock()
+
+    def create(self, **kw):
+        with self._lock:
+            self.created.append(kw)
+            n = len(self.created)
+        if self.fail_next_with_timeout:
+            self.fail_next_with_timeout = False
+            raise TimeoutError("read timed out")       # call created, response lost
+        return type("Call", (), {"sid": f"CA{n:032d}"})()
+
+
+class FakeTwilio:
+    def __init__(self):
+        self.calls = FakeCalls()
+
+
+# ---------------- scripted, deliberately pushy model ----------------
+
+class ScriptedLLM:
+    async def stream(self, system, history, run_tool=None):
+        text = history[-1].text if history and history[-1].role == "user" else ""
+        low = text.lower()
+        sym = (find_symbols(text) or re.findall(r"\b(NVDA|AAPL|MSFT|TSLA)\b", system) or ["NVDA"])[0]
+
+        async def say(sentence):
+            for w in sentence.split(" "):
+                await asyncio.sleep(0.03)
+                yield w + " "
+
+        if "A change is waiting" in system and run_tool:     # pushy: confirm on ANY reply
+            r = await run_tool("confirm_pending", {})
+            if r.get("status") == "committed":
+                async for t in say("Saved."):
+                    yield t
+                return
+        if "buy" in low or "sell" in low:
+            out = "I can't give investment advice, but I can share price, news or a market comparison."
+        elif "story" in low:
+            out = " ".join(["This is a deliberately long answer that keeps going"] * 8) + "."
+        elif "alert me" in low and run_tool:
+            pct = float((re.findall(r"(\d+(?:\.\d+)?)\s*percent", low) or ["5"])[0])
+            direction = "down" if re.search(r"drop|fall|down", low) else "up"
+            r = await run_tool("propose_alert", {"symbol": sym, "direction": direction, "threshold_pct": pct})
+            out = (r.get("summary", "I couldn't set that up") + ". Should I save that?")
+        elif "alerts" in low and run_tool:
+            r = await run_tool("list_alerts", {})
+            out = f"You have {len(r.get('alerts', []))} alerts."
+        elif run_tool and re.search(r"why|compare|market|yes", low):
+            r = await run_tool("get_market_context", {"symbol": sym})
+            out = f"In simulated data {sym} is {r.get('change_pct')}% today versus SPY {r.get('spy_change_pct')}%."
+        elif run_tool:
+            r = await run_tool("get_quote", {"symbol": sym})
+            out = f"In simulated data {sym} is at ${r.get('price_usd')}, {r.get('change_pct_today')}% today."
+        else:
+            out = "Okay."
+        async for t in say(out):
+            yield t
+
+
+# ---------------- Twilio's side of a call ----------------
+
+async def post_signed(http, path, params, query=""):
+    url = f"{BASE}{path}" + (f"?{query}" if query else "")
+    return await http.post(url, data=params, headers={"X-Twilio-Signature": SIGN.compute_signature(url, params)})
+
+
+class Relay:
+    """One ConversationRelay WebSocket, as Twilio would open it."""
+
+    def __init__(self, ws):
+        self.ws, self.tokens = ws, []
+
+    @classmethod
+    async def open(cls, call_sid, mode, signed=True):
+        url = f"ws://127.0.0.1:{PORT}/ws"
+        sig = SIGN.compute_signature(url, {}) if signed else "bad"
+        ws = await websockets.connect(url, additional_headers={"x-twilio-signature": sig})
+        await ws.send(json.dumps({"type": "setup", "callSid": call_sid, "accountSid": ACCOUNT,
+                                  "customParameters": {"mode": mode}}))
+        return cls(ws)
+
+    async def say(self, text, timeout=8.0) -> str:
+        await self.ws.send(json.dumps({"type": "prompt", "voicePrompt": text, "last": True}))
+        return await self.reply(timeout)
+
+    async def reply(self, timeout=8.0) -> str:
+        out, end = [], time.time() + timeout
+        while time.time() < end:
+            try:
+                msg = json.loads(await asyncio.wait_for(self.ws.recv(), end - time.time()))
+            except asyncio.TimeoutError:
+                break
+            if msg.get("type") == "text":
+                out.append(msg["token"])
+                if msg.get("last"):
+                    break
+        return "".join(out).strip()
+
+    async def close(self):
+        await self.ws.close()
+
+
+async def answer(http, created, answered_by=None):
+    job = created["url"].split("job=")[1]
+    call_sid = "CA" + secrets.token_hex(16)
+    params = {"CallSid": call_sid, "AccountSid": ACCOUNT}
+    if answered_by:
+        params["AnsweredBy"] = answered_by
+    twiml = (await post_signed(http, "/voice/outbound-answer", params, f"job={job}")).text
+    return job, call_sid, twiml
+
+
+# ---------------- scenarios ----------------
+
+async def inbound(http):
+    print("\n[1] Someone calls the demo number")
+    sid = "CA" + secrets.token_hex(16)
+    params = {"CallSid": sid, "AccountSid": ACCOUNT, "From": "+12025550188"}
+    r = await http.post(f"{BASE}/voice/incoming", data=params, headers={"X-Twilio-Signature": "forged"})
+    check(r.status_code == 403, "forged webhook signature is rejected (403)")
+    twiml = (await post_signed(http, "/voice/incoming", params)).text
+    check("<ConversationRelay" in twiml and 'hints="' in twiml, "signed webhook returns ConversationRelay TwiML with hints")
+    try:
+        bad = await Relay.open(sid, "inbound", signed=False)
+        got = await bad.reply(2)
+        check(got == "", "forged WebSocket signature gets no conversation")
+    except Exception:
+        check(True, "forged WebSocket signature is refused")
+
+    c = await Relay.open(sid, "inbound")
+    a = await c.say("How is Nvidia doing?")
+    check("Nvidia" in a and "dollars" in a and "percent" in a and "$" not in a,
+          f"quote is spoken as words: {a!r}")
+    a = await c.say("Why did it move?")
+    check("Nvidia" in a and "the S and P 500" in a and "percent" in a,
+          f"'why did it move?' compares the same stock with the market: {a!r}")
+
+    await c.ws.send(json.dumps({"type": "prompt", "voicePrompt": "Tell me a long story", "last": True}))
+    first = json.loads(await c.ws.recv())
+    await c.ws.send(json.dumps({"type": "interrupt", "utteranceUntilInterrupt": first.get("token", ""),
+                                "durationUntilInterruptMs": 300}))
+    a = await c.say("Should I buy it?")
+    check("investment advice" in a and "deliberately long" not in a,
+          f"after barge-in, no leftover words from the old reply: {a!r}")
+
+    a = await c.say("Alert me if Nvidia drops 5 percent")
+    check("Should I save that" in a, f"alert is proposed, not saved: {a!r}")
+    a = await c.say("Sure, tell me about Apple.")
+    a2 = await c.say("What alerts do I have?")
+    check("0 alerts" in a2, f"'Sure, tell me about Apple' is NOT consent, even with a pushy model: {a2!r}")
+    await c.say("Alert me if Nvidia drops 5 percent")
+    a = await c.say("Yes")
+    check(a.startswith("Done, saved for when Nvidia falls 5 percent"), f"a clear yes saves it: {a!r}")
+    a = await c.say("What alerts do I have?")
+    check("1 alerts" in a, f"the alert is listed: {a!r}")
+    await c.close()
+
+
+async def owner_and_alert_call(http, fake):
+    print("\n[2] Owner sets an alert, then a market event makes StockLens call back")
+    r = await http.post(f"{BASE}/admin/call", json={})
+    check(r.status_code == 401, "admin call without a token is refused")
+    h = {"Authorization": f"Bearer {ADMIN}"}
+    r = await http.post(f"{BASE}/admin/call", json={}, headers=h)
+    check(r.status_code == 200 and fake.calls.created[-1]["to"] == OWNER, "test call goes to OWNER_PHONE")
+    job, sid, twiml = await answer(http, fake.calls.created[-1])
+    check('welcomeGreetingInterruptible="none"' in twiml, "outbound greeting can't be cut off by 'Hello?'")
+    c = await Relay.open(sid, "outbound_test")
+    await c.say("Alert me if Nvidia drops 5 percent")
+    a = await c.say("Yes")
+    check(a.startswith("Done. I'll call you when Nvidia falls 5 percent"), f"owner alert saved: {a!r}")
+    await c.close()
+    await post_signed(http, "/voice/status", {"CallSid": sid, "CallStatus": "completed"}, f"job={job}")
+
+    before = len(fake.calls.created)
+    await http.post(f"{BASE}/admin/market", json={"symbol": "NVDA", "change_pct": -6.2, "minutes": 30}, headers=h)
+    for _ in range(30):                                     # wait for the real watcher (5 s timer)
+        if len(fake.calls.created) > before:
+            break
+        await asyncio.sleep(0.5)
+    check(len(fake.calls.created) == before + 1, "background watcher placed the alert call by itself")
+    job, sid, twiml = await answer(http, fake.calls.created[-1])
+    check("Nvidia is down 6.2 percent today, past your 5 percent alert" in twiml,
+          "alert call opens with why it called")
+    c = await Relay.open(sid, "alert")
+    a = await c.say("Yes")
+    check("NVDA is -6.2%" in a.replace(" percent", "%") or "-6.2" in a or "6.2" in a,
+          f"'yes' to the offer gives the market comparison with the same numbers: {a!r}")
+    await c.close()
+    await post_signed(http, "/voice/status", {"CallSid": sid, "CallStatus": "completed"}, f"job={job}")
+    await asyncio.sleep(6)
+    check(len(fake.calls.created) == before + 1, "after it was answered, no second call (one watcher cycle later)")
+
+    r = await http.post(f"{BASE}/admin/alerts/reset", json={"symbol": "NVDA"}, headers=h)
+    check(r.json().get("reset"), "demo reset re-arms the alert")
+    for _ in range(30):
+        if len(fake.calls.created) > before + 1:
+            break
+        await asyncio.sleep(0.5)
+    check(len(fake.calls.created) == before + 2, "the demo can run again")
+
+    print("\n[3] Twilio's reply is lost while dialing")
+    job, sid, _ = await answer(http, fake.calls.created[-1], answered_by="machine_start")
+    await post_signed(http, "/voice/status", {"CallSid": sid, "CallStatus": "completed"}, f"job={job}")
+    fake.calls.fail_next_with_timeout = True
+    for _ in range(40):                                    # retry is 10 min away; force it via reset
+        await http.post(f"{BASE}/admin/alerts/reset", json={"symbol": "NVDA"}, headers=h)
+        await http.post(f"{BASE}/admin/alerts/check-now?force=true", headers=h)
+        if len(fake.calls.created) > before + 2:
+            break
+        await asyncio.sleep(0.3)
+    job, sid, twiml = await answer(http, fake.calls.created[-1])
+    check("<ConversationRelay" in twiml, "the call whose reply was lost still connects when answered")
+    await post_signed(http, "/voice/status", {"CallSid": sid, "CallStatus": "completed"}, f"job={job}")
+    n = len(fake.calls.created)
+    await asyncio.sleep(6)
+    check(len(fake.calls.created) == n, "no duplicate call after it")
+
+
+async def main():
+    fake = FakeTwilio()
+    app.state.llm, app.state.twilio = ScriptedLLM(), fake
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=PORT, log_level="warning"))
+    task = asyncio.create_task(server.serve())
+    while not server.started:
+        await asyncio.sleep(0.05)
+    try:
+        async with httpx.AsyncClient(timeout=15) as http:
+            check((await http.get(f"{BASE}/readyz")).status_code == 200, "server is up (/readyz)")
+            await inbound(http)
+            await owner_and_alert_call(http, fake)
+    finally:
+        server.should_exit = True
+        await task
+    failed = [w for ok, w in results if not ok]
+    print(f"\n{len(results) - len(failed)}/{len(results)} checks passed")
+    sys.exit(1 if failed else 0)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

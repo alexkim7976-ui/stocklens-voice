@@ -117,6 +117,7 @@ python scripts/ws_simulator.py  # talk to the agent in your terminal (/interrupt
 
 | Script | Purpose |
 |---|---|
+| `scripts/e2e_fake_phone.py` | Starts the real server and plays Twilio's part end to end: signed webhooks, the WebSocket, barge-in, consent, an alert call placed by the background watcher, lost-reply handling. No keys or network needed |
 | `scripts/ws_simulator.py` | Acts like Twilio ConversationRelay, so you can test conversations without a phone |
 | `scripts/gemini_smoke.py` | Checks your Gemini key and model, and prints the time to first token |
 | `scripts/call_me.py` | Asks the deployed server to call `OWNER_PHONE` |

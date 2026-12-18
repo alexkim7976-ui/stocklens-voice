@@ -1,5 +1,6 @@
 """Week 3: alert watcher, alert calls, retries, quiet hours and the demo market event."""
 import asyncio
+import time
 import uuid
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -93,7 +94,9 @@ def test_market_event_fires_one_call_then_answered_closes_it(client, app, owner_
 def test_triggered_alert_rearms_next_day(client, app, owner_alert):
     asyncio.run(db.claim_alerts([owner_alert]))
     asyncio.run(db.finish_alert_call([owner_alert], True, 2, 600))
-    asyncio.run(check_once(app.state.twilio, force=True, now=et(12, day=16)))   # the next day
+    # "Tomorrow" relative to when the test runs. A fixed date here turned into a past date
+    # the day after it was written and made this test fail.
+    asyncio.run(check_once(app.state.twilio, force=True, now=time.time() + 86_400))
     assert status_of(owner_alert)["status"] in ("armed", "calling")
 
 
