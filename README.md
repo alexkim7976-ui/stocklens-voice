@@ -12,7 +12,7 @@ Google Gemini and FastAPI.
 
 ## Try it
 
-**Call the demo number: `<DEMO NUMBER>`** (US). Things to say:
+**Call the demo number: `+1 (518) 749-4251`** (US). Things to say:
 
 | You say | What happens |
 |---|---|
