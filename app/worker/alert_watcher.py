@@ -25,6 +25,7 @@ from app.config import get_settings
 from app.logutil import log_event
 from app.market.mock import MockMarket
 from app.voice.outbound import OutboundError, place_call
+from app.worker import briefing
 
 log = logging.getLogger("watcher")
 market = MockMarket()
@@ -126,6 +127,11 @@ async def check_once(client, force: bool = False, now: float | None = None) -> l
             continue
         log_event(log, "alert_call_placed", alerts=ids, call=sid)
         done.append({"alerts": ids, "call": sid})
+    # After the alerts, so an alert that fired in this pass rings first; the briefing sees
+    # the alert call in progress and waits for a later pass.
+    morning = await briefing.maybe_call(client, now)
+    if morning is not None:
+        done.append(morning)
     return done
 
 

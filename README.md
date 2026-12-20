@@ -19,7 +19,7 @@ Google Gemini and FastAPI.
 | "How is Nvidia doing?" | Price and today's move, in one or two spoken sentences |
 | "Why did it move?" | Compares the stock with the S&P 500, the Nasdaq 100 and its sector, plus headlines |
 | "Alert me if Nvidia drops 5 percent." | The agent reads the alert back and asks "Should I save that?" |
-| "Yes." | The server saves it, never the model on its own |
+| "Yes." or press **1** | The server saves it, never the model on its own. Press **2** (or say no) to cancel |
 | "What alerts do I have?" | Lists your alerts |
 | "Should I buy it?" | Declines and offers facts instead |
 
@@ -38,6 +38,15 @@ In the public demo, alert *calls* go only to the project owner's verified phone 
   headlines, and list, add or delete alerts.
 - **Confirm before write.** The model can only *propose* an alert. It is saved only after the caller says yes
   in a later turn, and the server enforces that.
+- **Keypad answers.** After "Should I save that?", pressing 1 means yes and 2 means no. A key press is
+  handled as that turn's answer, so the same consent rules apply as for a spoken yes. Useful in a noisy
+  place or when speech recognition mishears.
+- **Morning briefing call (optional).** With `BRIEFING_ENABLED=true`, on weekdays the owner gets one short
+  call with the day's moves for their alert stocks: *"Good morning, this is your StockLens demo briefing.
+  In simulated data today, Nvidia is up 2 percent, Apple is down 1.5 percent and Microsoft is flat. Want
+  the market comparison?"* It uses the alert call's path, so it has the same limits, voicemail rule and retries.
+- **Call dashboard.** `/admin/dashboard` shows what every call already records: time to first words
+  (p50 and p95), turns, interruptions and why calls ended. It needs the admin token and shows no phone numbers.
 - **Alert calls.** A background watcher checks alerts every 30 seconds. When one fires, StockLens calls the
   owner and opens with the reason: *"StockLens demo alert. In simulated data, Nvidia is down 6.2 percent
   today, past your 5 percent alert. Want me to compare it with the market?"*
@@ -110,10 +119,24 @@ stateDiagram-v2
 python3.12 -m venv .venv && source .venv/bin/activate
 pip install -r requirements-dev.txt
 cp .env.example .env            # fill in values; ENV=dev, SKIP_TWILIO_SIGNATURE=true for the simulator
-python -m pytest -q             # 123 tests, no network or keys needed
+./test.sh unit                  # the pytest suite, no network or keys needed
 uvicorn app.main:app --port 8000 > server.log 2>&1 &
 python scripts/ws_simulator.py  # talk to the agent in your terminal (/interrupt, /quit)
 ```
+
+### Tests
+
+| Command | What it runs |
+|---|---|
+| `./test.sh unit` | pytest with a fake LLM and a fake Twilio client (about 10 seconds) |
+| `./test.sh tdd` | The same, re-run on every save, last failure first. `./test.sh new <name>` starts a new failing test |
+| `./test.sh e2e` | A real server with a simulated Twilio: signed webhooks, the WebSocket, keypad, alert and briefing calls |
+| `./test.sh regression` | unit + e2e, compared with `tests/regression_baseline.json`. `./test.sh baseline` accepts the current results |
+| `./test.sh live` | Talks to the **deployed** server the way Twilio does, with the real model, and prints time to first words per turn |
+
+GitHub Actions runs `regression` on every push (`.github/workflows/tests.yml`) and `live` once a day
+(`.github/workflows/live.yml`, needs the `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` and `TWILIO_NUMBER`
+repository secrets).
 
 | Script | Purpose |
 |---|---|
@@ -124,6 +147,9 @@ python scripts/ws_simulator.py  # talk to the agent in your terminal (/interrupt
 | `scripts/call_me.py` | Asks the deployed server to call `OWNER_PHONE` |
 | `scripts/demo_alert.py NVDA -6.2` | Sets a market event and runs the watcher now, so the alert call arrives immediately |
 | `scripts/demo_alert.py NVDA -6.2 --reset` | Re-arms the owner's fired NVDA alert first, to run the demo again |
+| `scripts/demo_briefing.py` | Places the morning briefing call to `OWNER_PHONE` now |
+| `scripts/live_call.py` | Used by `./test.sh live`. Writes each run's transcript to `reports/` |
+| `scripts/regression.py` | Used by `./test.sh regression` |
 
 ## Deploy
 
@@ -148,9 +174,12 @@ app/
   agent/                Gemini adapter, prompt, tools, pre-fetch router, yes/no handling, speech filter
   market/mock.py        simulated market data
   worker/alert_watcher.py   alert checks, quiet hours, retries, alert-call greeting
+  worker/briefing.py    weekday morning briefing call (optional)
+  dashboard.py, dashboard.html   admin call dashboard
 migrations/             SQL, applied in order
 scripts/                simulator and demo helpers
-tests/                  123 tests with a fake LLM and a fake Twilio client
+tests/                  pytest suite with a fake LLM and a fake Twilio client, plus the regression baseline
+test.sh                 one entry point for unit, TDD, end-to-end, regression and live tests
 ```
 
 ## Limits and next steps
@@ -161,8 +190,11 @@ tests/                  123 tests with a fake LLM and a fake Twilio client
 - Judges can test everything by calling the demo number, except receiving an alert call: to avoid calling
   unverified numbers, alert calls go only to the owner's phone. The demo video shows that part.
 - Market data is simulated. A real data provider would plug in behind the same tool interface.
-- Time to first spoken word is about 2 seconds, measured from a laptop. It still needs to be measured
-  on the US server.
+- Time to first words was about 2.2 seconds (median, server side, before speech synthesis) on the US
+  server with `./test.sh live`. Clear yes/no answers, including "No, never mind" and keypad presses, are
+  answered by the server without a model call; a "yes" to an offer and short follow-ups like "Any news?"
+  have their data fetched up front, which saves one model round trip; and the model connection is warmed
+  while the greeting plays. The dashboard shows the numbers for real calls.
 - One server instance holds live call state in memory. Scaling out would need shared session routing.
 
 ## License

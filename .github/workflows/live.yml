@@ -1,0 +1,56 @@
+# Once a day (and on demand): talk to the DEPLOYED server the way Twilio does, with the real
+# model, and fail if the webhook, the signature check, the WebSocket or the model is broken.
+#
+# Needs three repository secrets (Settings -> Secrets and variables -> Actions):
+#   TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN   the same values the Railway service uses
+#   TWILIO_NUMBER                           the demo number, +1...
+# Optional repository variable LIVE_BASE if the server is not at the default address.
+# Each run counts as one inbound demo call and a few model requests.
+name: live check
+
+on:
+  schedule:
+    - cron: "17 13 * * *"      # 13:17 UTC, every day
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: live-check
+  cancel-in-progress: false
+
+jobs:
+  live:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      TWILIO_ACCOUNT_SID: ${{ secrets.TWILIO_ACCOUNT_SID }}
+      TWILIO_AUTH_TOKEN: ${{ secrets.TWILIO_AUTH_TOKEN }}
+      TWILIO_NUMBER: ${{ secrets.TWILIO_NUMBER }}
+      LIVE_BASE: ${{ vars.LIVE_BASE }}
+      LIVE_FROM: "+15005550009"            # its own caller id, so it doesn't use up the local test's daily limit
+    steps:
+      - name: Secrets present?
+        run: |
+          if [ -z "$TWILIO_ACCOUNT_SID" ] || [ -z "$TWILIO_AUTH_TOKEN" ]; then
+            echo "::error::Add the TWILIO_ACCOUNT_SID and TWILIO_AUTH_TOKEN repository secrets (see the top of this file)."
+            exit 1
+          fi
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version-file: .python-version
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - run: pip install -r requirements-dev.txt
+      - name: Live call against the deployed server
+        run: ./test.sh live
+      - name: Keep the transcript
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: live-transcript
+          path: reports/
+          if-no-files-found: ignore
+          retention-days: 14

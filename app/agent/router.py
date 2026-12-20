@@ -37,6 +37,7 @@ def find_symbols(text: str) -> list[str]:
     return [s for s in found if s in BASE][:MAX_SYMBOLS]
 
 
+_TOPIC_WORDS = _MARKET_WORDS | _WHY_WORDS | {"price"}
 _FOLLOW_UP = {"it", "its", "it's", "that", "they", "them", "this"}
 
 
@@ -46,8 +47,11 @@ def plan(text: str, recent: list[str] | None = None) -> list[tuple[str, dict]]:
     words = set(_WORD.findall(text.lower()))
     calls: list[tuple[str, dict]] = []
     symbols = find_symbols(text)
-    if not symbols and recent and words & _FOLLOW_UP and words & (_MARKET_WORDS | _WHY_WORDS | {"price", "doing", "move", "moved"}):
-        symbols = recent[:MAX_SYMBOLS]
+    if not symbols and recent:
+        # "Why did it move?" (a pronoun plus a loose topic word) or "Any news?" / "And the
+        # price?" (a clear topic word alone) are about the stock talked about last.
+        if (words & _FOLLOW_UP and words & (_TOPIC_WORDS | {"doing", "move", "moved"})) or words & _TOPIC_WORDS:
+            symbols = recent[:MAX_SYMBOLS]
     for sym in symbols:
         calls.append(("get_quote", {"symbol": sym}))
         if words & _MARKET_WORDS:
@@ -59,12 +63,18 @@ def plan(text: str, recent: list[str] | None = None) -> list[tuple[str, dict]]:
     return calls
 
 
-async def prefetch(ctx: ToolContext, calls: list[tuple[str, dict]]) -> str:
-    """Run the planned calls and return a note for the system prompt ('' if none)."""
+async def prefetch(ctx: ToolContext, calls: list[tuple[str, dict]], speculative: bool = False) -> str:
+    """Run the planned calls and return a note for the system prompt ('' if none).
+    `speculative` marks data fetched on a guess (a bare "yes" to an offer), so the model
+    is told it may ignore it."""
     if not calls:
         return ""
     results = await asyncio.gather(*(run_tool(ctx, name, args) for name, args in calls))
     lines = [f"- {name}({json.dumps(args)}) -> {json.dumps(res)}" for (name, args), res in zip(calls, results)]
+    if speculative:
+        return ("\nPossibly useful data (simulated demo data), fetched because the caller just said yes to your "
+                "last question. Use it only if it is what you offered, and then do not call these tools again; "
+                "otherwise ignore it:\n" + "\n".join(lines))
     return ("\nData already fetched for this question (simulated demo data). Answer from it and do not "
             "call these tools again for the same stock; call other tools only if still needed:\n"
             + "\n".join(lines))

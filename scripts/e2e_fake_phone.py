@@ -212,6 +212,23 @@ async def inbound(http):
     check(a.startswith("Done, saved for when Nvidia falls 5 percent"), f"a clear yes saves it: {a!r}")
     a = await c.say("What alerts do I have?")
     check("1 alerts" in a, f"the alert is listed: {a!r}")
+
+    await c.say("Alert me if Tesla drops 4 percent")
+    await c.ws.send(json.dumps({"type": "dtmf", "digit": "5"}))          # a stray key: ignored
+    await c.ws.send(json.dumps({"type": "dtmf", "digit": "1"}))
+    a = await c.reply()
+    check(a.startswith("Done, saved for when Tesla falls 4 percent"), f"pressing 1 on the keypad saves it: {a!r}")
+    await c.say("Alert me if Apple drops 3 percent")
+    await c.ws.send(json.dumps({"type": "dtmf", "digit": "2"}))
+    a = await c.reply()
+    a2 = await c.say("What alerts do I have?")
+    check(a.startswith("Okay, I won't make that change") and "2 alerts" in a2,
+          f"pressing 2 cancels it: {a!r} / {a2!r}")
+    await c.say("How is Nvidia doing?")
+    await c.ws.send(json.dumps({"type": "dtmf", "digit": "1"}))          # nothing is waiting
+    await c.reply()
+    a = await c.say("What alerts do I have?")
+    check("2 alerts" in a, f"pressing 1 with nothing waiting saves nothing: {a!r}")
     await c.close()
 
 
@@ -276,6 +293,33 @@ async def owner_and_alert_call(http, fake):
     check(len(fake.calls.created) == n, "no duplicate call after it")
 
 
+async def briefing_and_dashboard(http, fake):
+    print("\n[4] Morning briefing call and the dashboard")
+    h = {"Authorization": f"Bearer {ADMIN}"}
+    before = len(fake.calls.created)
+    r = await http.post(f"{BASE}/admin/briefing/call-now", headers=h)
+    check(r.status_code == 200 and len(fake.calls.created) == before + 1 and fake.calls.created[-1]["to"] == OWNER,
+          "briefing call goes to OWNER_PHONE")
+    job, sid, twiml = await answer(http, fake.calls.created[-1])
+    check("StockLens demo briefing" in twiml and "simulated" in twiml and 'welcomeGreetingInterruptible="none"' in twiml,
+          "briefing opens with the day's moves and can't be cut off")
+    c = await Relay.open(sid, "briefing")
+    a = await c.say("Yes")
+    check("percent" in a and "the S and P 500" in a, f"'yes' to the briefing offer gives the market comparison: {a!r}")
+    await c.close()
+    await post_signed(http, "/voice/status", {"CallSid": sid, "CallStatus": "completed"}, f"job={job}")
+
+    r = await http.get(f"{BASE}/admin/stats")
+    check(r.status_code == 401, "dashboard numbers need the admin token")
+    await asyncio.sleep(0.3)                                    # let the last call's metrics land
+    d = (await http.get(f"{BASE}/admin/stats", headers=h)).json()
+    check(d["totals"]["calls"] >= 4 and d["latency"]["median_p50_ms"] is not None and "briefing" in d["modes"],
+          f"dashboard counts the calls and their latency: {d['totals']}")
+    page = await http.get(f"{BASE}/admin/dashboard")
+    check(page.status_code == 200 and ADMIN not in page.text and "nonce-" in page.headers["content-security-policy"],
+          "dashboard page loads with no secrets in it")
+
+
 async def main():
     fake = FakeTwilio()
     app.state.llm, app.state.twilio = ScriptedLLM(), fake
@@ -288,6 +332,7 @@ async def main():
             check((await http.get(f"{BASE}/readyz")).status_code == 200, "server is up (/readyz)")
             await inbound(http)
             await owner_and_alert_call(http, fake)
+            await briefing_and_dashboard(http, fake)
     finally:
         server.should_exit = True
         await task

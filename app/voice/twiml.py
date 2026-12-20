@@ -28,6 +28,7 @@ def relay_twiml(greeting: str, params: dict[str, str], greeting_interruptible: s
         interruptible="any",          # caller can interrupt with speech or keypad
         welcome_greeting_interruptible=greeting_interruptible,
         hints=stt_hints(),
+        dtmf_detection=True,          # keypad: 1 = yes, 2 = no (see CallSession.on_dtmf)
     )
     for name, value in params.items():  # delivered as customParameters in the setup message
         relay.parameter(name=name, value=value)

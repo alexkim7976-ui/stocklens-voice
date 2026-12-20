@@ -1,0 +1,95 @@
+"""Admin call dashboard: the numbers every call already records (turns, interruptions,
+time to first words, why it ended), summarized for a demo or a health check.
+
+- GET /admin/dashboard  a static page with no data and no secrets in it. It asks for the
+                        admin token and keeps it in memory only (never in the URL or storage).
+- GET /admin/stats      the data, admin token required (same check as the other admin routes).
+
+Nothing personal is exposed: the calls table stores no phone numbers, and call ids are
+shown as their last six characters.
+"""
+import secrets
+import statistics
+import time
+from collections import Counter
+from pathlib import Path
+
+from fastapi import APIRouter, Depends, Query
+from fastapi.responses import HTMLResponse, JSONResponse
+
+from app import db
+from app.security import require_admin
+
+router = APIRouter()
+PAGE = Path(__file__).with_name("dashboard.html").read_text(encoding="utf-8")
+TARGET_FIRST_WORDS_MS = 3000
+DAY = 86_400
+LIVE_MAX_S = 15 * 60     # calls are cut at MAX_CALL_SECONDS; an open row older than this never closed
+
+
+def summarize(rows: list[dict], alerts: dict[str, int], now: float, days: int, recent: int = 50) -> dict:
+    """Pure summary of call rows. A call with no measured reply (hung up at once, or still
+    live) is counted as a call but never invents a latency number."""
+    rows = sorted(rows, key=lambda r: r["created_at"], reverse=True)
+
+    def live(r: dict) -> bool:
+        return r["ended_at"] is None and r["created_at"] > now - LIVE_MAX_S
+
+    p50s = [r["p50_first_token_ms"] for r in rows if r["p50_first_token_ms"] is not None]
+    p95s = [r["p95_first_token_ms"] for r in rows if r["p95_first_token_ms"] is not None]
+    return {
+        "generated_at": now,
+        "window_days": days,
+        "totals": {
+            "calls": len(rows),
+            "live": sum(live(r) for r in rows),
+            "inbound": sum(r["direction"] == "inbound" for r in rows),
+            "outbound": sum(r["direction"] == "outbound" for r in rows),
+            "turns": sum(r["turns"] or 0 for r in rows),
+            "interrupts": sum(r["interrupts"] or 0 for r in rows),
+        },
+        "latency": {
+            "median_p50_ms": round(statistics.median(p50s), 1) if p50s else None,
+            "worst_p95_ms": round(max(p95s), 1) if p95s else None,
+            "measured_calls": len(p50s),
+            "target_ms": TARGET_FIRST_WORDS_MS,
+        },
+        "end_reasons": dict(Counter(r["end_reason"] for r in rows if r["end_reason"])),
+        "modes": dict(Counter(r["mode"] for r in rows)),
+        "alerts": dict(alerts),
+        "recent": [{
+            "id": "…" + r["call_sid"][-6:],
+            "started_at": r["created_at"],
+            "direction": r["direction"],
+            "mode": r["mode"],
+            "duration_s": round(r["ended_at"] - r["created_at"]) if r["ended_at"] is not None else None,
+            "turns": r["turns"] or 0,
+            "interrupts": r["interrupts"] or 0,
+            "p50_ms": r["p50_first_token_ms"],
+            "p95_ms": r["p95_first_token_ms"],
+            # An answered call whose audio stream never connected or never closed cleanly.
+            "end_reason": r["end_reason"] or (None if r["ended_at"] is not None or live(r) else "not_closed"),
+            "live": live(r),
+        } for r in rows[:recent]],
+    }
+
+
+@router.get("/admin/stats", dependencies=[Depends(require_admin)])
+async def stats(days: int = Query(default=7, ge=1, le=30)):
+    now = time.time()
+    rows = await db.calls_since(now - days * DAY)
+    return JSONResponse(summarize(rows, await db.alert_counts(), now, days),
+                        headers={"Cache-Control": "no-store"})
+
+
+@router.get("/admin/dashboard", response_class=HTMLResponse)
+async def dashboard():
+    nonce = secrets.token_urlsafe(16)
+    return HTMLResponse(PAGE.replace("__NONCE__", nonce), headers={
+        "Content-Security-Policy": (f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; "
+                                    "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"),
+        "Cache-Control": "no-store",
+        "X-Frame-Options": "DENY",
+        "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "no-referrer",
+    })

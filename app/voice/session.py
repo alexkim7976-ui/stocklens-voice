@@ -36,6 +36,8 @@ CANCEL_WAIT_S = 0.5
 FALLBACK = "Sorry, I'm having trouble right now. Could you say that again?"
 GOODBYE = "I need to wrap up this call now. Thanks for trying StockLens Voice. Goodbye!"
 
+DTMF_WORDS = {"1": "Yes", "2": "No"}
+
 GREETINGS = {
     "inbound": ("Hi, this is StockLens Voice, a demo market assistant using simulated data. "
                 "I share information, not investment advice. Which stock are you curious about?"),
@@ -155,6 +157,17 @@ class CallSession:
         gen = self.generation
         self.task = asyncio.create_task(self._respond(gen, text, self.turns))
 
+    async def on_dtmf(self, digit: str | None) -> None:
+        """Keypad answer: 1 = yes, 2 = no. Handled as the caller's turn with that word, so
+        every rule for a spoken answer applies unchanged (very next turn only, read-back not
+        cut off, nothing waiting = nothing saved). Other keys are ignored and do not use up
+        the turn, so a slip of the finger doesn't make an open question go stale."""
+        word = DTMF_WORDS.get((digit or "").strip())
+        if word is None or self.ending:
+            return
+        log_event(log, "dtmf", call=self.call_sid, answer=word.lower())
+        await self.on_prompt(word)
+
     async def on_interrupt(self, heard: str) -> None:
         heard = (heard or "").strip()
         prev_gen = self.generation
@@ -174,6 +187,13 @@ class CallSession:
         elif heard:
             self._add("assistant", heard + note)
         # If nothing was heard, don't pretend the caller heard the generated text.
+
+    def _said_yes_to_a_question(self, text: str) -> bool:
+        """A bare yes, right after a reply the caller heard to the end and that ended with a question."""
+        if confirm.classify(text) != "yes" or len(self.history) < 2:
+            return False
+        prev = self.history[-2]
+        return prev.role == "assistant" and prev.text.rstrip().endswith("?")
 
     async def _answer_pending(self, text: str, turn: int) -> str | None:
         """If a change is waiting and the caller gave a clear yes/no, apply it here."""
@@ -246,13 +266,20 @@ class CallSession:
                     self.tool_ctx.scenario = await db.active_overrides()
                     turn_ctx = self._turn_ctx(turn, text)
                     calls = plan(text, self.recent_symbols)
-                    if not calls and self.mode == "alert" and self.turns == 1 \
+                    if not calls and self.mode in ("alert", "briefing") and self.turns == 1 \
                             and confirm.classify(text) == "yes":
-                        # The alert greeting ends by offering a market comparison; a bare
+                        # The alert and briefing greetings end by offering a market comparison; a bare
                         # "yes" to it should fetch that comparison right away.
                         calls = [("get_market_context", {"symbol": sym}) for sym in self.recent_symbols[:2]]
+                    speculative = False
+                    if not calls and self.recent_symbols and self._said_yes_to_a_question(text):
+                        # "Want the headlines or the market comparison?" -> "Yes": fetch both
+                        # now, so the answer takes one model round trip instead of two.
+                        sym = self.recent_symbols[0]
+                        calls = [("get_market_context", {"symbol": sym}), ("get_news", {"symbol": sym})]
+                        speculative = True
                     if calls:
-                        system += await prefetch(turn_ctx, calls)
+                        system += await prefetch(turn_ctx, calls, speculative)
                         self.recent_symbols = list(dict.fromkeys(
                             a["symbol"] for _, a in calls if "symbol" in a)) or self.recent_symbols
                         log_event(log, "prefetch", call=self.call_sid, gen=gen, tools=[n for n, _ in calls])

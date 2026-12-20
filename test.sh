@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# StockLens Voice test runner. No phone needed for any of these.
+#
+#   ./test.sh unit                 fast pytest suite (fake LLM, fake Twilio)        ~10 s
+#   ./test.sh tdd [pytest args]    TDD loop: re-runs on every save, last failure first
+#   ./test.sh new <name>           TDD step 1: create tests/test_<name>.py with a red test
+#   ./test.sh e2e                  real server + simulated Twilio, full call flows   ~1 min
+#   ./test.sh regression           unit + e2e, compared with the saved baseline
+#   ./test.sh baseline             accept current results as the new baseline
+#   ./test.sh live                 talk to the DEPLOYED server as Twilio would (real Gemini)
+#   ./test.sh all                  regression, then live
+set -euo pipefail
+cd "$(dirname "$0")"
+
+if [ -n "${VIRTUAL_ENV:-}" ] && [ -x "$VIRTUAL_ENV/bin/python" ]; then PY="$VIRTUAL_ENV/bin/python"
+elif [ -x .venv/bin/python ]; then PY=.venv/bin/python
+else PY=python3; fi
+
+cmd="${1:-unit}"; shift || true
+case "$cmd" in
+  unit)
+    exec "$PY" -m pytest -q "$@" ;;
+
+  tdd)
+    # --ff: failures from the last run go first; -x: stop at the first failure (red → green).
+    run="$PY -m pytest -q --ff -x --no-header $*"
+    if "$PY" -c "import watchfiles" 2>/dev/null; then
+      echo "TDD: watching app/ tests/ scripts/ — save a file to re-run. Ctrl-C to stop."
+      exec "$PY" -m watchfiles --filter python "$run" app tests scripts
+    fi
+    echo "TDD (polling, install watchfiles for instant re-runs). Ctrl-C to stop."
+    last=""
+    while true; do
+      now="$(find app tests scripts -name '*.py' -newer .git/HEAD -exec stat -f '%m %N' {} + 2>/dev/null \
+             || find app tests scripts -name '*.py' -exec stat -c '%Y %n' {} +)"
+      now="$(echo "$now" | sort | md5sum 2>/dev/null || echo "$now" | sort | md5)"
+      if [ "$now" != "$last" ]; then clear; $run || true; last="$now"; fi
+      sleep 1
+    done ;;
+
+  new)
+    name="${1:?usage: ./test.sh new <name>   e.g. ./test.sh new korean_owner_phone}"
+    f="tests/test_${name}.py"
+    [ -e "$f" ] && { echo "$f already exists"; exit 1; }
+    cat > "$f" <<PYEOF
+"""${name}: write the test first, watch it fail, then write the code."""
+from tests.conftest import post_signed  # noqa: F401  (signed Twilio webhooks)
+
+
+def test_${name}(client, app):
+    # Arrange: app.state.llm / app.state.twilio are fakes (see tests/conftest.py)
+    # Act:     r = post_signed(client, "/voice/incoming", {"CallSid": "CA1", "AccountSid": ..., "From": "+1..."})
+    # Assert:  what the caller should get
+    assert False, "write the behaviour you want, then make it pass"
+PYEOF
+    echo "created $f — now run: ./test.sh tdd $f" ;;
+
+  e2e)
+    exec "$PY" scripts/e2e_fake_phone.py ;;
+
+  regression)
+    exec "$PY" scripts/regression.py ;;
+
+  baseline)
+    exec "$PY" scripts/regression.py --update ;;
+
+  live)
+    exec "$PY" scripts/live_call.py "$@" ;;
+
+  all)
+    "$PY" scripts/regression.py
+    exec "$PY" scripts/live_call.py ;;
+
+  *)
+    sed -n '2,13p' "$0"; exit 2 ;;
+esac

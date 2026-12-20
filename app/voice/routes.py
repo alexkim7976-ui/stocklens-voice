@@ -12,6 +12,7 @@ from app.security import require_admin, require_twilio_form
 from app.voice.outbound import OutboundError, place_call
 from app.voice.session import GREETINGS
 from app.voice.twiml import hangup, relay_twiml, say_and_hangup
+from app.worker import briefing
 from app.worker.alert_watcher import alert_greeting, check_once
 
 router = APIRouter()
@@ -73,7 +74,12 @@ async def outbound_answer(job: str = "", form: dict = Depends(require_twilio_for
         return xml(say_and_hangup("Hello, this is StockLens Voice. Goodbye."))
     mode = info["mode"]
     await db.register_call(call_sid, "outbound", mode, job_token=job)
-    greeting = alert_greeting(info["context"]) if mode == "alert" else GREETINGS["outbound_test"]
+    if mode == "alert":
+        greeting = alert_greeting(info["context"])
+    elif mode == "briefing":
+        greeting = briefing.briefing_greeting(info["context"])
+    else:
+        greeting = GREETINGS["outbound_test"]
     return xml(relay_twiml(greeting, {"mode": mode}, greeting_interruptible="none"))
 
 
@@ -138,6 +144,15 @@ async def reset_alerts(symbol: str | None = Body(default=None), alert_id: int | 
 async def check_alerts_now(request: Request, force: bool = False):
     """Run one watcher pass now. force=true ignores quiet hours (for a live demo)."""
     return {"results": await check_once(_twilio_client(request), force=force)}
+
+
+@router.post("/admin/briefing/call-now", dependencies=[Depends(require_admin)])
+async def briefing_call_now(request: Request):
+    """Place the morning briefing call to the owner right now (for a live demo)."""
+    result = await briefing.call_now(_twilio_client(request))
+    if result["briefing"] == "failed":
+        raise HTTPException(status_code=502, detail=result["error"])
+    return {"ok": True, **result}
 
 
 @router.post("/voice/ended")

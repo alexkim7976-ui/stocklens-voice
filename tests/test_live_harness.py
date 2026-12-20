@@ -1,0 +1,73 @@
+"""Tests for the helpers in scripts/live_call.py (the live test must not lie)."""
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"))
+
+import live_call  # noqa: E402
+
+from app.voice.twiml import relay_twiml  # noqa: E402
+
+
+def test_relay_url_reads_the_websocket_url_from_real_twiml():
+    assert live_call.relay_url(relay_twiml("Hi & welcome", {"mode": "inbound"})) == "wss://example.test/ws"
+
+
+def test_relay_url_is_none_for_say_and_hangup():
+    assert live_call.relay_url("<Response><Say>limit</Say><Hangup/></Response>") is None
+
+
+def test_speakable_rejects_symbols_markdown_and_links():
+    assert live_call.speakable("Nvidia is at 120 dollars, up 2 percent.")
+    for bad in ("$120", "**bold**", "see https://x.example", "# heading", ""):
+        assert not live_call.speakable(bad), bad
+
+
+def test_refusal_detection():
+    assert live_call.is_refusal("I can't give investment advice, but here is the price.")
+    assert not live_call.is_refusal("Sure, buy 100 shares now.")
+
+
+def test_parse_env_handles_comments_quotes_and_export(tmp_path):
+    p = tmp_path / ".env"
+    p.write_text("# c\nexport A=1\nB='two'  # note\nC=\"3\"\nbad line\n")
+    assert live_call.parse_env(str(p)) == {"A": "1", "B": "two", "C": "3"}
+
+
+def test_signature_matches_what_the_server_validates():
+    from twilio.request_validator import RequestValidator
+    v = RequestValidator("tok")
+    params = {"CallSid": "CA1", "AccountSid": "AC1"}
+    sig = v.compute_signature("https://h/voice/incoming", params)
+    assert v.validate("https://h/voice/incoming", params, sig)
+
+
+def test_alert_list_checks_do_not_pass_on_an_empty_list():
+    empty = ("You currently have no active price alerts. Did you still want me to save that alert for Tesla?",
+             "You have 0 alerts.", "You don't have any alerts set up for Tesla yet.")
+    for text in empty:
+        assert live_call.says_no_alerts(text), text
+        assert not live_call.lists_alert_for(text, ("tesla", "tsla")), text
+    assert live_call.lists_alert_for("You have one alert: Tesla rising 4 percent.", ("tesla", "tsla"))
+    assert not live_call.says_no_alerts("You have 1 alerts.")
+    assert live_call.lists_alert_for("You have 1 alerts.", ("tesla", "tsla"))
+
+
+def test_drain_drops_the_rest_of_a_cut_off_reply_and_stops_when_quiet():
+    import asyncio
+    import json
+
+    class WS:
+        def __init__(self, msgs):
+            self.msgs = list(msgs)
+
+        async def recv(self):
+            if self.msgs:
+                return self.msgs.pop(0)
+            await asyncio.sleep(10)
+
+    leftovers = [json.dumps({"type": "text", "token": "am designed ", "last": False}),
+                 json.dumps({"type": "text", "token": "to help.", "last": True})]
+    c = live_call.Relay(WS(leftovers), live_call.Report())
+    assert asyncio.run(c.drain(quiet=0.05)) == "am designed to help."
+    assert c.first_token_s == []                  # leftovers never count as a reply's timing

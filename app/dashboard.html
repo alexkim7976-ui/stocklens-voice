@@ -1,0 +1,293 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>StockLens Voice · calls</title>
+<style nonce="__NONCE__">
+  :root {
+    --page: #f6f6f4; --surface: #ffffff; --text: #191919; --muted: #666666; --line: #e4e4e0;
+    --series: #257de0; --critical: #dc3c3d; --good: #008a17;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --page: #101010; --surface: #191919; --text: #efefef; --muted: #9c9c9c; --line: #2e2e2e;
+            --series: #338ced; --critical: #eb6263; --good: #0aac23; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--page); color: var(--text);
+         font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 1080px; margin: 0 auto; padding: 24px 16px 48px; }
+  header { display: flex; flex-wrap: wrap; gap: 12px; align-items: baseline; justify-content: space-between; }
+  h1 { font-size: 20px; margin: 0; font-weight: 600; }
+  h2 { font-size: 14px; margin: 0 0 12px; font-weight: 600; }
+  h2.gap { margin-top: 20px; }
+  .muted { color: var(--muted); }
+  .small { font-size: 13px; }
+  .bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 16px 0; }
+  input, select, button { font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--line);
+                          border-radius: 8px; padding: 7px 10px; }
+  input { min-width: 260px; }
+  button { cursor: pointer; font-weight: 600; }
+  button:focus-visible, input:focus-visible, select:focus-visible, .hit:focus-visible {
+    outline: 2px solid var(--series); outline-offset: 2px; }
+  .card { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 16px; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin-bottom: 12px; }
+  .tile .label { font-size: 13px; color: var(--muted); }
+  .tile .value { font-size: 26px; font-weight: 600; margin-top: 2px; }
+  .tile.hero { grid-column: span 2; }
+  .tile.hero .value { font-size: 52px; line-height: 1.1; }
+  .tile .note { font-size: 13px; color: var(--muted); margin-top: 2px; }
+  .grid2 { display: grid; grid-template-columns: 2fr 1fr; gap: 12px; margin-bottom: 12px; }
+  @media (max-width: 760px) { .grid2 { grid-template-columns: 1fr; } .tile.hero { grid-column: span 1; } }
+  svg { display: block; width: 100%; height: auto; overflow: visible; }
+  .mark { fill: var(--series); pointer-events: none; }
+  .hit { fill: transparent; cursor: default; outline: none; }
+  .hit:hover + .mark, .hit:focus + .mark { opacity: .75; }
+  .gridline { stroke: var(--line); stroke-width: 1; }
+  .target { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 4 4; }
+  .tick { fill: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th { text-align: left; font-weight: 600; color: var(--muted); }
+  th, td { padding: 6px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .scroll { overflow-x: auto; }
+  .kv { display: flex; justify-content: space-between; gap: 12px; padding: 5px 0; border-bottom: 1px solid var(--line);
+        font-size: 13px; }
+  .kv:last-child { border-bottom: 0; }
+  .kv b { font-variant-numeric: tabular-nums; font-weight: 600; }
+  #tip { position: fixed; pointer-events: none; background: var(--text); color: var(--surface); border-radius: 8px;
+         padding: 6px 9px; font-size: 12px; line-height: 1.35; z-index: 5; max-width: 240px; white-space: pre-line; }
+  #msg { min-height: 1.4em; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>StockLens Voice · calls</h1>
+    <span class="muted small" id="updated"></span>
+  </header>
+
+  <div class="bar">
+    <label class="small muted" for="token">Admin token</label>
+    <input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="Paste ADMIN_TOKEN">
+    <label class="small muted" for="days">Window</label>
+    <select id="days">
+      <option value="1">Last 24 hours</option>
+      <option value="7" selected>Last 7 days</option>
+      <option value="30">Last 30 days</option>
+    </select>
+    <button id="load" type="button">Show</button>
+  </div>
+  <div id="msg" class="small muted" role="status">The token stays in this tab's memory only. It is never stored or put in the address.</div>
+
+  <div id="content" hidden>
+    <section class="tiles" aria-label="Summary">
+      <div class="card tile hero"><div class="label">Time to first words, typical call</div>
+        <div class="value" id="t-p50">–</div><div class="note" id="t-p50-note"></div></div>
+      <div class="card tile"><div class="label">Slowest reply (worst p95)</div><div class="value" id="t-p95">–</div>
+        <div class="note" id="t-p95-note"></div></div>
+      <div class="card tile"><div class="label">Calls</div><div class="value" id="t-calls">–</div>
+        <div class="note" id="t-calls-note"></div></div>
+      <div class="card tile"><div class="label">Turns per call</div><div class="value" id="t-turns">–</div>
+        <div class="note" id="t-turns-note"></div></div>
+      <div class="card tile"><div class="label">Caller interruptions</div><div class="value" id="t-int">–</div>
+        <div class="note" id="t-int-note"></div></div>
+    </section>
+
+    <section class="grid2">
+      <div class="card">
+        <h2>Time to first words per call <span class="muted">(median within each call, oldest to newest)</span></h2>
+        <div id="chart"></div>
+        <div class="small muted" id="chart-note"></div>
+      </div>
+      <div class="card">
+        <h2>Why calls ended</h2>
+        <div id="reasons"></div>
+        <h2 id="alerts-h" class="gap">Alerts now</h2>
+        <div id="alerts"></div>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Recent calls</h2>
+      <div class="scroll">
+        <table>
+          <thead><tr><th>Started</th><th>Call</th><th>Kind</th><th class="num">Length</th><th class="num">Turns</th>
+            <th class="num">Interruptions</th><th class="num">First words p50</th><th class="num">p95</th><th>Ended</th></tr></thead>
+          <tbody id="rows"></tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+</main>
+<div id="tip" hidden></div>
+
+<script nonce="__NONCE__">
+(() => {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const SVG = "http://www.w3.org/2000/svg";
+  const REASONS = { caller_hangup: "Caller hung up", time_limit: "Time limit", turn_limit: "Turn limit",
+                    not_closed: "Not closed" };
+  let token = "", timer = null;
+
+  const el = (tag, cls, text) => {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined) e.textContent = text;
+    return e;
+  };
+  const svg = (tag, attrs) => {
+    const e = document.createElementNS(SVG, tag);
+    for (const k in attrs) e.setAttribute(k, attrs[k]);
+    return e;
+  };
+  const ms = (v) => v == null ? "–" : (v < 1000 ? Math.round(v) + " ms" : (v / 1000).toFixed(2) + " s");
+  const dur = (s) => s == null ? "–" : (s < 60 ? s + " s" : Math.floor(s / 60) + " m " + (s % 60) + " s");
+  const when = (t) => new Date(t * 1000).toLocaleString(undefined,
+    { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  const clear = (node) => { while (node.firstChild) node.removeChild(node.firstChild); };
+  const label = (k) => REASONS[k] || k.replace(/_/g, " ");
+
+  function kvList(node, obj, empty) {
+    clear(node);
+    const keys = Object.keys(obj).sort((a, b) => obj[b] - obj[a]);
+    if (!keys.length) { node.appendChild(el("div", "small muted", empty)); return; }
+    for (const k of keys) {
+      const row = el("div", "kv");
+      row.appendChild(el("span", "", label(k)));
+      row.appendChild(el("b", "", String(obj[k])));
+      node.appendChild(row);
+    }
+  }
+
+  function showTip(evt, text) {
+    const tip = $("tip");
+    tip.textContent = text;
+    tip.hidden = false;
+    const r = evt.target.getBoundingClientRect();
+    const x = Math.min(window.innerWidth - tip.offsetWidth - 8, Math.max(8, r.left + r.width / 2 - tip.offsetWidth / 2));
+    tip.style.left = x + "px";
+    tip.style.top = Math.max(8, r.top - tip.offsetHeight - 8) + "px";
+  }
+  const hideTip = () => { $("tip").hidden = true; };
+
+  function chart(data) {
+    const box = $("chart");
+    clear(box);
+    const calls = data.recent.filter((c) => c.p50_ms != null).slice(0, 30).reverse();
+    const target = data.latency.target_ms;
+    if (!calls.length) {
+      box.appendChild(el("div", "small muted", "No call in this window has a measured reply yet."));
+      $("chart-note").textContent = "";
+      return;
+    }
+    const W = 640, H = 220, L = 44, R = 64, T = 10, B = 22;
+    const top = Math.max(target, ...calls.map((c) => c.p50_ms)) * 1.1;
+    const y = (v) => T + (H - T - B) * (1 - v / top);
+    const root = svg("svg", { viewBox: `0 0 ${W} ${H}`, role: "img",
+      "aria-label": "Time to first words per call. The table below lists the same values." });
+    const step = top > 4000 ? 2000 : 1000;
+    for (let v = 0; v <= top; v += step) {
+      root.appendChild(svg("line", { class: "gridline", x1: L, x2: W - R, y1: y(v), y2: y(v) }));
+      const t = svg("text", { class: "tick", x: L - 6, y: y(v) + 4, "text-anchor": "end" });
+      t.textContent = (v / 1000) + " s";
+      root.appendChild(t);
+    }
+    root.appendChild(svg("line", { class: "target", x1: L, x2: W - R, y1: y(target), y2: y(target) }));
+    const tl = svg("text", { class: "tick", x: W - R + 6, y: y(target) + 4 });
+    tl.textContent = (target / 1000) + " s target";
+    root.appendChild(tl);
+
+    const slot = (W - L - R) / calls.length, bw = Math.max(3, Math.min(24, slot - 2));
+    calls.forEach((c, i) => {
+      const x = L + i * slot + (slot - bw) / 2, yt = y(c.p50_ms), yb = y(0), r = Math.min(4, bw / 2, yb - yt);
+      const text = `${when(c.started_at)} · ${c.mode}\nFirst words p50 ${ms(c.p50_ms)}, p95 ${ms(c.p95_ms)}\n`
+        + `${c.turns} turns, ${c.interrupts} interruptions`;
+      const hit = svg("rect", { class: "hit", x: L + i * slot, y: T, width: slot, height: H - T - B, tabindex: 0 });
+      hit.setAttribute("aria-label", text.replace(/\n/g, ". "));
+      hit.addEventListener("mouseenter", (e) => showTip(e, text));
+      hit.addEventListener("focus", (e) => showTip(e, text));
+      hit.addEventListener("mouseleave", hideTip);
+      hit.addEventListener("blur", hideTip);
+      root.appendChild(hit);
+      root.appendChild(svg("path", { class: "mark",
+        d: `M${x},${yb} V${yt + r} Q${x},${yt} ${x + r},${yt} H${x + bw - r} Q${x + bw},${yt} ${x + bw},${yt + r} V${yb} Z` }));
+    });
+    box.appendChild(root);
+    const over = calls.filter((c) => c.p50_ms > target).length;
+    $("chart-note").textContent = `${calls.length} most recent measured calls. `
+      + (over ? `▲ ${over} over the target.` : "✓ All within the target.");
+  }
+
+  function render(d) {
+    const t = d.totals, lat = d.latency, done = t.calls - t.live;
+    $("t-p50").textContent = ms(lat.median_p50_ms);
+    $("t-p50-note").textContent = lat.median_p50_ms == null ? "No measured replies yet"
+      : (lat.median_p50_ms <= lat.target_ms ? "✓ Within" : "▲ Over") + ` the ${lat.target_ms / 1000} s target · `
+        + `${lat.measured_calls} measured calls · server side, before speech synthesis`;
+    $("t-p95").textContent = ms(lat.worst_p95_ms);
+    $("t-p95-note").textContent = lat.worst_p95_ms == null ? "" : "Highest per-call p95";
+    $("t-calls").textContent = t.calls.toLocaleString();
+    $("t-calls-note").textContent = `${t.inbound} inbound · ${t.outbound} outbound` + (t.live ? ` · ${t.live} live now` : "");
+    $("t-turns").textContent = done ? (t.turns / done).toFixed(1) : "–";
+    $("t-turns-note").textContent = `${t.turns.toLocaleString()} turns in ${done} finished calls`;
+    $("t-int").textContent = t.interrupts.toLocaleString();
+    $("t-int-note").textContent = t.turns ? `${(100 * t.interrupts / t.turns).toFixed(0)} per 100 turns` : "";
+    chart(d);
+    kvList($("reasons"), d.end_reasons, "No finished calls in this window.");
+    kvList($("alerts"), d.alerts, "No alerts.");
+
+    const rows = $("rows");
+    clear(rows);
+    if (!d.recent.length) {
+      const tr = el("tr"), td = el("td", "muted", "No calls in this window.");
+      td.colSpan = 9; tr.appendChild(td); rows.appendChild(tr);
+    }
+    for (const c of d.recent) {
+      const tr = el("tr");
+      const cells = [[when(c.started_at)], [c.id], [c.mode === c.direction ? c.mode : `${c.direction} · ${c.mode.replace(/_/g, " ")}`], [dur(c.duration_s), 1], [c.turns, 1],
+        [c.interrupts, 1], [ms(c.p50_ms) + (c.p50_ms != null && c.p50_ms > lat.target_ms ? " ▲" : ""), 1],
+        [ms(c.p95_ms), 1], [c.live ? "Live now" : (c.end_reason ? label(c.end_reason) : "–")]];
+      for (const [text, num] of cells) tr.appendChild(el("td", num ? "num" : "", String(text)));
+      rows.appendChild(tr);
+    }
+    $("updated").textContent = `Last ${d.window_days} day${d.window_days > 1 ? "s" : ""} · updated `
+      + new Date(d.generated_at * 1000).toLocaleTimeString();
+    $("content").hidden = false;
+  }
+
+  async function load(quiet) {
+    if (!token) { $("msg").textContent = "Paste the admin token first."; return; }
+    try {
+      const r = await fetch("/admin/stats?days=" + encodeURIComponent($("days").value),
+        { headers: { Authorization: "Bearer " + token }, cache: "no-store", credentials: "omit" });
+      if (r.status === 401) {
+        token = ""; clearInterval(timer); $("content").hidden = true;
+        $("msg").textContent = "That token was not accepted.";
+        return;
+      }
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      render(await r.json());
+      if (!quiet) $("msg").textContent = "Refreshes every 15 seconds while this tab is open.";
+    } catch (e) {
+      $("msg").textContent = "Could not load the numbers (" + e.message + "). Retrying on the next refresh.";
+    }
+  }
+
+  function start() {
+    const typed = $("token").value.trim();
+    if (typed) { token = typed; $("token").value = ""; $("token").placeholder = "Token set for this tab"; }
+    clearInterval(timer);
+    load(false);
+    timer = setInterval(() => { if (!document.hidden) load(true); }, 15000);
+  }
+  $("load").addEventListener("click", start);
+  $("token").addEventListener("keydown", (e) => { if (e.key === "Enter") start(); });
+  $("days").addEventListener("change", () => { if (token) load(true); });
+})();
+</script>
+</body>
+</html>

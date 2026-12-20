@@ -1,0 +1,29 @@
+# Runs on every push and pull request: the offline suite (pytest + the fake-phone end-to-end
+# run), compared with tests/regression_baseline.json. No keys, no network, no phone.
+name: tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version-file: .python-version
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - run: pip install -r requirements-dev.txt
+      - name: Regression (pytest + e2e, against the saved baseline)
+        run: ./test.sh regression

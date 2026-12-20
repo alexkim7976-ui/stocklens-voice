@@ -12,13 +12,25 @@ from app.logutil import log_event
 from app.security import websocket_signature_ok
 from app.voice.session import CallSession
 from app.worker.alert_watcher import alert_greeting, alert_note
+from app.worker.briefing import briefing_greeting, briefing_note
 
 router = APIRouter()
 log = logging.getLogger("ws")
 
 SETUP_TIMEOUT_S = 5
+WARM_TIMEOUT_S = 8
 MAX_MESSAGE_BYTES = 64_000
 ACTIVE: dict[str, WebSocket] = {}  # call_sid -> live socket (one lease per call)
+
+
+async def _warm(warm, system: str) -> None:
+    """Best effort: a slow or failing warm-up must never affect the call."""
+    try:
+        await asyncio.wait_for(warm(system), WARM_TIMEOUT_S)
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:  # noqa: BLE001
+        log.info("warm-up failed: %s", str(e)[:200])
 
 
 @router.websocket("/ws")
@@ -61,9 +73,18 @@ async def ws_endpoint(ws: WebSocket):
             if job is not None:
                 greeting, note = alert_greeting(job["context"]), alert_note(job["context"])
                 symbols = [a["symbol"] for a in job["context"].get("alerts", [])]
+        elif call["mode"] == "briefing" and call.get("job_token"):
+            job = await db.get_job(call["job_token"])
+            if job is not None:
+                greeting, note = briefing_greeting(job["context"]), briefing_note(job["context"])
+                # Biggest move first, the same order the greeting used.
+                symbols = [q["symbol"] for q in sorted(job["context"].get("quotes", []),
+                                                       key=lambda q: -abs(q["change_pct"]))]
     session = CallSession(ws, call_sid, call["mode"], ws.app.state.llm, user_id=user_id,
                           can_call=call["mode"] != "inbound",   # owner calls only
                           greeting=greeting, extra_note=note, recent_symbols=symbols)
+    warm = getattr(ws.app.state.llm, "warm", None)
+    warmer = asyncio.create_task(_warm(warm, session.system)) if warm and get_settings().llm_warmup else None
     writer = asyncio.create_task(session.writer())
     timer = asyncio.create_task(session.call_timer())
     log_event(log, "call_connected", call=call_sid, mode=call["mode"])
@@ -83,13 +104,17 @@ async def ws_endpoint(ws: WebSocket):
                     await session.on_prompt(msg.get("voicePrompt", ""))
             elif kind == "interrupt":
                 await session.on_interrupt(msg.get("utteranceUntilInterrupt", ""))
+            elif kind == "dtmf":
+                await session.on_dtmf(str(msg.get("digit", "")))
             elif kind == "error":
                 log.warning("relay error call=%s: %s", call_sid, str(msg.get("description"))[:300])
-            # setup repeats, dtmf and info messages are ignored in week 1
+            # setup repeats and info messages are ignored
     except WebSocketDisconnect:
         pass
     finally:
         timer.cancel()
+        if warmer is not None:
+            warmer.cancel()
         await session.close()
         with contextlib.suppress(Exception):
             await asyncio.wait_for(writer, 1)

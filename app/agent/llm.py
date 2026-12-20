@@ -79,6 +79,16 @@ class GeminiLLM:
             self._disable_thinking = False
             return await self._open(contents, system, False, with_tools)
 
+    async def warm(self, system: str) -> None:
+        """One tiny request while the greeting plays, so the caller's first question doesn't
+        also pay for opening the connection to the model. Best effort: never raises."""
+        try:
+            config = self._config(system, self._disable_thinking, True)
+            config.max_output_tokens = 1
+            await self._client.aio.models.generate_content(model=self._model, contents="Hi", config=config)
+        except Exception as e:  # noqa: BLE001
+            log.info("warm-up skipped: %s", str(e)[:200])
+
     async def stream(self, system: str, history: list[Turn],
                      run_tool: ToolRunner | None = None) -> AsyncIterator[str]:
         contents = [

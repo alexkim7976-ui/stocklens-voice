@@ -10,6 +10,7 @@ from twilio.rest import Client
 from app import db
 from app.agent.llm import GeminiLLM
 from app.agent.tools import declarations
+from app import dashboard
 from app.config import get_settings
 from app.logutil import setup_logging
 from app.voice import routes as voice_routes
@@ -39,6 +40,7 @@ def create_app() -> FastAPI:
                   lifespan=lifespan)
     app.include_router(voice_routes.router)
     app.include_router(voice_ws.router)
+    app.include_router(dashboard.router)
 
     @app.get("/", response_class=PlainTextResponse)
     async def index():

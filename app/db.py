@@ -104,6 +104,24 @@ async def finish_call(call_sid, turns, interrupts, p50, p95, end_reason):
     await run(q)
 
 
+async def calls_since(since: float, limit: int = 5000) -> list[dict]:
+    """Call rows for the dashboard. The table holds no phone numbers."""
+    def q(conn):
+        rows = conn.execute(
+            "SELECT call_sid, direction, mode, created_at, ended_at, turns, interrupts, p50_first_token_ms, "
+            "p95_first_token_ms, end_reason FROM calls WHERE created_at >= ? ORDER BY created_at DESC LIMIT ?",
+            (since, limit)).fetchall()
+        return [dict(r) for r in rows]
+    return await run(q)
+
+
+async def alert_counts() -> dict[str, int]:
+    def q(conn):
+        return {r["status"]: r["n"] for r in conn.execute(
+            "SELECT status, COUNT(*) AS n FROM alerts WHERE status != 'deleted' GROUP BY status")}
+    return await run(q)
+
+
 # ---------- outbound jobs ----------
 
 async def create_job(token: str, to_number: str, mode: str = "outbound_test", context: dict | None = None):
@@ -262,6 +280,42 @@ async def claim_alerts_with_job(fired: list[dict], token: str, to_number: str) -
                     "INSERT INTO outbound_jobs (token, to_number, state, mode, context, created_at, updated_at) "
                     "VALUES (?, ?, 'queued', 'alert', ?, ?, ?)", (token, to_number, json.dumps(context), now, now))
             return won
+    return await run(q)
+
+
+async def owner_alert_symbols(owner_phone: str) -> list[str]:
+    """Stocks the owner has alerts on, oldest alert first (for the morning briefing)."""
+    def q(conn):
+        rows = conn.execute(
+            "SELECT a.symbol FROM alerts a JOIN users u ON u.id = a.user_id WHERE u.kind='owner' AND u.phone=? "
+            f"AND a.status IN {ACTIVE} ORDER BY a.id", (owner_phone,)).fetchall()
+        return list(dict.fromkeys(r["symbol"] for r in rows))
+    return await run(q)
+
+
+async def claim_briefing_job(token: str, to_number: str, context: dict, now: float, day_start: float,
+                             max_attempts: int, retry_s: float, stuck_s: float) -> bool:
+    """Create today's briefing job if a call is due, in ONE transaction. Not due when:
+    today's briefing was already answered; a briefing call is ringing; an alert call is in
+    progress (the phone would be busy); today's attempts are used up; or the last attempt
+    was less than retry_s ago. Everything is measured from the jobs' created_at against the
+    caller's `now`, so the decision doesn't depend on when callbacks arrive."""
+    def q(conn):
+        with tx(conn):
+            jobs = conn.execute("SELECT state, created_at FROM outbound_jobs WHERE mode='briefing' "
+                                "AND created_at >= ? ORDER BY created_at", (day_start,)).fetchall()
+            if any(j["state"] in ("answered", "completed") for j in jobs):
+                return False
+            if any(j["state"] == "queued" and j["created_at"] > now - stuck_s for j in jobs):
+                return False
+            if len(jobs) >= max_attempts or (jobs and jobs[-1]["created_at"] + retry_s > now):
+                return False
+            if conn.execute("SELECT 1 FROM alerts WHERE status='calling' LIMIT 1").fetchone():
+                return False
+            conn.execute(
+                "INSERT INTO outbound_jobs (token, to_number, state, mode, context, created_at, updated_at) "
+                "VALUES (?, ?, 'queued', 'briefing', ?, ?, ?)", (token, to_number, json.dumps(context), now, now))
+            return True
     return await run(q)
 
 

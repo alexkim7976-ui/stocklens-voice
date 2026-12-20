@@ -9,6 +9,8 @@ import phonenumbers
 from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.market.mock import STOCKS
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
@@ -26,6 +28,7 @@ class Settings(BaseSettings):
     gemini_api_key: str
     gemini_model: str  # model id copied from Google AI Studio
     gemini_disable_thinking: bool = True  # lower latency on Flash models
+    llm_warmup: bool = True  # one tiny model request when a call connects (faster first answer)
 
     # Week-1 outbound test: calls may only go to this number
     owner_phone: str
@@ -49,6 +52,11 @@ class Settings(BaseSettings):
     quiet_end_hour: int = 8              # ... until 08:00 (the demo trigger can override)
     alert_max_attempts: int = 2          # unanswered calls before giving up for the day
     alert_retry_minutes: int = 10
+
+    # Morning briefing call to the owner (weekdays, QUIET_TZ local time). Off unless enabled.
+    briefing_enabled: bool = False
+    briefing_hour: int = 9               # the call goes out from this hour, retries within two hours
+    briefing_symbols: str = "NVDA,AAPL,MSFT"   # used after the owner's own alert stocks, three in total
 
     # Local simulator only. Never allowed in prod.
     skip_twilio_signature: bool = False
@@ -81,6 +89,16 @@ class Settings(BaseSettings):
             raise ValueError("quiet hours must be 0-23")
         if self.watch_interval_s < 5:
             raise ValueError("WATCH_INTERVAL_S must be at least 5")
+        if not 0 <= self.briefing_hour <= 23:
+            raise ValueError("BRIEFING_HOUR must be 0-23")
+        unknown = [sym for sym in self.briefing_symbol_list if sym not in STOCKS]
+        if unknown or not self.briefing_symbol_list:
+            raise ValueError(f"BRIEFING_SYMBOLS must be demo stocks ({', '.join(STOCKS)}); got {unknown}")
+        if self.briefing_enabled:
+            start, end, hour = self.quiet_start_hour, self.quiet_end_hour, self.briefing_hour
+            quiet = (hour >= start or hour < end) if start > end else (start <= hour < end)
+            if quiet:
+                raise ValueError("BRIEFING_HOUR is inside the quiet hours; pick an hour outside them")
         if self.machine_detection not in ("Enable", "off"):
             raise ValueError("MACHINE_DETECTION must be 'Enable' or 'off'")
         return self
@@ -90,6 +108,10 @@ class Settings(BaseSettings):
         if self.public_base_url.startswith("https://"):
             return "wss://" + self.public_base_url[len("https://"):] + "/ws"
         return "ws://" + self.public_base_url[len("http://"):] + "/ws"
+
+    @property
+    def briefing_symbol_list(self) -> list[str]:
+        return list(dict.fromkeys(sym.strip().upper() for sym in self.briefing_symbols.split(",") if sym.strip()))
 
     @property
     def allowed_countries(self) -> set[int]:

@@ -17,14 +17,54 @@ NO = {"no", "nope", "nah", "no thanks", "no thank you", "don't", "dont", "cancel
       "no cancel", "forget it", "stop"}
 
 
+# Words that may come before or after an answer without changing it ("Um, no thanks", "Do it, thanks").
+_SOFT = {"oh", "um", "uh", "well", "actually", "sorry", "thanks", "thank", "you", "hmm"}
+# "don't" alone means no, but in a chain it negates what follows ("don't cancel"), so it is
+# only accepted as the whole answer.
+_CHAIN_YES = {tuple(p.split()) for p in YES}
+_CHAIN_NO = {tuple(p.split()) for p in NO} - {("don't",), ("dont",)}
+_MAX_CHAIN_WORDS = 8
+
+
+def _is_chain(words: list[str], phrases: set[tuple[str, ...]]) -> bool:
+    """Can `words` be split, left to right, into phrases from the set?"""
+    reach = {0}
+    for i in range(len(words)):
+        if i in reach:
+            for n in range(1, 5):
+                if tuple(words[i:i + n]) in phrases and i + n <= len(words):
+                    reach.add(i + n)
+    return len(words) in reach
+
+
 def classify(text: str) -> str | None:
+    """A clear yes or no the server can act on without the model, else None.
+
+    Accepted: one known phrase ("yes", "never mind"), or a chain of known phrases that all
+    mean the same thing ("No, never mind", "Yes please, save it"), with soft words like "um"
+    or "thanks" around it. Anything with a number, another request, or mixed yes and no goes
+    to the model, which can only confirm through the stricter has_consent check."""
     t = re.sub(r"[^a-z' ]", " ", text.lower())
     t = re.sub(r"\s+", " ", t).strip()
-    if not t or len(t.split()) > 5 or re.search(r"\d", text):
+    if not t or re.search(r"\d", text):
         return None
-    if t in YES:
+    words = t.split()
+    if len(words) <= 5:
+        if t in YES:
+            return "yes"
+        if t in NO:
+            return "no"
+    if "?" in text or len(words) > _MAX_CHAIN_WORDS:
+        return None
+    while words and words[0] in _SOFT:
+        words = words[1:]
+    while words and words[-1] in _SOFT:
+        words = words[:-1]
+    if not words:
+        return None
+    if _is_chain(words, _CHAIN_YES):
         return "yes"
-    if t in NO:
+    if _is_chain(words, _CHAIN_NO):
         return "no"
     return None
 
