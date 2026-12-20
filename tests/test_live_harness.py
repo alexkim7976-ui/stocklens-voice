@@ -42,6 +42,13 @@ def test_signature_matches_what_the_server_validates():
     assert v.validate("https://h/voice/incoming", params, sig)
 
 
+def test_close_reasons_are_explained():
+    from types import SimpleNamespace as N
+    assert "deploying" in live_call.describe_close(N(rcvd=N(code=1012)))
+    assert "1008" in live_call.describe_close(N(rcvd=N(code=1008)))
+    assert "connection lost" in live_call.describe_close(TimeoutError())
+
+
 def test_alert_list_checks_do_not_pass_on_an_empty_list():
     empty = ("You currently have no active price alerts. Did you still want me to save that alert for Tesla?",
              "You have 0 alerts.", "You don't have any alerts set up for Tesla yet.")

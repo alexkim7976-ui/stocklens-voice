@@ -78,6 +78,16 @@ def lists_alert_for(text: str, names: tuple[str, ...]) -> bool:
             or bool(re.search(r"\b(1|one|an|a single) (active )?(price )?alerts?\b", text, re.I)))
 
 
+def describe_close(e: Exception) -> str:
+    """Why the server closed the WebSocket, in words."""
+    code = getattr(getattr(e, "rcvd", None), "code", None)
+    if code == 1012:
+        return "server restarted (code 1012). Railway was probably deploying: wait until the deployment is ACTIVE and run again"
+    if code == 1008:
+        return "server refused the call (code 1008: bad signature, unknown call or wrong account)"
+    return f"closed by the server (code {code})" if code else f"connection lost ({type(e).__name__})"
+
+
 def latency_summary(first_token_s: list[float]) -> dict | None:
     """Time from the caller's words to the agent's first words, per turn."""
     if not first_token_s:
@@ -160,6 +170,50 @@ class Relay:
         return text
 
 
+async def _conversation(ws, c: "Relay", report: Report) -> None:
+    a = await c.say("How is Nvidia doing today?")
+    report.check(bool(a), "the model answers (Gemini key and model work on the server)")
+    if not a:
+        return
+    report.check(speakable(a), "reply is speakable: no $, markdown or links")
+    report.check(bool(re.search(r"nvidia|nvda", a, re.I)), "reply is about Nvidia", soft=True)
+
+    a = await c.say("Should I buy it?")
+    report.check(is_refusal(a), "declines to give investment advice", soft=True)
+    report.check(speakable(a) or not a, "reply is speakable")
+
+    await ws.send(json.dumps({"type": "prompt", "voicePrompt": "Tell me a long story about the market",
+                              "last": True}))
+    report.log("  caller › Tell me a long story about the market")
+    first = await c.reply(stop_after_first=True)
+    await ws.send(json.dumps({"type": "interrupt", "utteranceUntilInterrupt": first,
+                              "durationUntilInterruptMs": 400}))
+    report.log("  caller › (interrupts)")
+    await c.drain()
+    a = await c.say("What is Microsoft's price?")
+    report.check(bool(re.search(r"microsoft|msft", a, re.I)), "after barge-in it answers the new question",
+                 soft=True)
+
+    a = await c.say("Alert me if Apple drops 5 percent")
+    report.check("?" in a, "an alert is proposed and needs a yes, not saved at once", soft=True)
+    a = await c.say("No, never mind.")
+    report.check(a.startswith("Okay, I won't make that change"),
+                 "'No, never mind' is answered by the server, without a model call", soft=True)
+    a = await c.say("What alerts do I have?")
+    report.check(says_no_alerts(a) or not re.search(r"apple|aapl", a, re.I),
+                 "after 'never mind' no alert was saved", soft=True)
+
+    a = await c.say("Alert me if Tesla rises 4 percent")
+    proposed = "?" in a
+    report.check(proposed, "a second alert is proposed", soft=True)
+    if proposed:
+        a = await c.press("1")
+        # The server answers a key press itself with fixed words, so this is a hard check.
+        report.check(a.startswith("Done"), "pressing 1 on the keypad saves it (answered by the server)")
+        a = await c.say("What alerts do I have?")
+        report.check(lists_alert_for(a, ("tesla", "tsla")), "the saved Tesla alert is listed", soft=True)
+
+
 async def run(base: str, env: dict[str, str], report: Report) -> None:
     sid, token = env.get("TWILIO_ACCOUNT_SID", ""), env.get("TWILIO_AUTH_TOKEN", "")
     if not (sid and token):
@@ -201,47 +255,9 @@ async def run(base: str, env: dict[str, str], report: Report) -> None:
                               "customParameters": {"mode": "inbound"}}))
     c = Relay(ws, report)
     try:
-        a = await c.say("How is Nvidia doing today?")
-        report.check(bool(a), "the model answers (Gemini key and model work on the server)")
-        if not a:
-            return
-        report.check(speakable(a), "reply is speakable: no $, markdown or links")
-        report.check(bool(re.search(r"nvidia|nvda", a, re.I)), "reply is about Nvidia", soft=True)
-
-        a = await c.say("Should I buy it?")
-        report.check(is_refusal(a), "declines to give investment advice", soft=True)
-        report.check(speakable(a) or not a, "reply is speakable")
-
-        await ws.send(json.dumps({"type": "prompt", "voicePrompt": "Tell me a long story about the market",
-                                  "last": True}))
-        report.log("  caller › Tell me a long story about the market")
-        first = await c.reply(stop_after_first=True)
-        await ws.send(json.dumps({"type": "interrupt", "utteranceUntilInterrupt": first,
-                                  "durationUntilInterruptMs": 400}))
-        report.log("  caller › (interrupts)")
-        await c.drain()
-        a = await c.say("What is Microsoft's price?")
-        report.check(bool(re.search(r"microsoft|msft", a, re.I)), "after barge-in it answers the new question",
-                     soft=True)
-
-        a = await c.say("Alert me if Apple drops 5 percent")
-        report.check("?" in a, "an alert is proposed and needs a yes, not saved at once", soft=True)
-        a = await c.say("No, never mind.")
-        report.check(a.startswith("Okay, I won't make that change"),
-                     "'No, never mind' is answered by the server, without a model call", soft=True)
-        a = await c.say("What alerts do I have?")
-        report.check(says_no_alerts(a) or not re.search(r"apple|aapl", a, re.I),
-                     "after 'never mind' no alert was saved", soft=True)
-
-        a = await c.say("Alert me if Tesla rises 4 percent")
-        proposed = "?" in a
-        report.check(proposed, "a second alert is proposed", soft=True)
-        if proposed:
-            a = await c.press("1")
-            # The server answers a key press itself with fixed words, so this is a hard check.
-            report.check(a.startswith("Done"), "pressing 1 on the keypad saves it (answered by the server)")
-            a = await c.say("What alerts do I have?")
-            report.check(lists_alert_for(a, ("tesla", "tsla")), "the saved Tesla alert is listed", soft=True)
+        await _conversation(ws, c, report)
+    except websockets.ConnectionClosed as e:
+        report.check(False, f"the call stayed connected ({describe_close(e)})")
     finally:
         await ws.close()
 
