@@ -133,6 +133,7 @@ python scripts/ws_simulator.py  # talk to the agent in your terminal (/interrupt
 | `./test.sh e2e` | A real server with a simulated Twilio: signed webhooks, the WebSocket, keypad, alert and briefing calls |
 | `./test.sh regression` | unit + e2e, compared with `tests/regression_baseline.json`. `./test.sh baseline` accepts the current results |
 | `./test.sh live` | Talks to the **deployed** server the way Twilio does, with the real model, and prints time to first words per turn |
+| `./test.sh verify` | Checks the deployment from outside: same commit as local `HEAD`, GitHub Actions results, the settings the server really uses (`/admin/config`), dashboard numbers, Twilio's call log and errors. `--call test` or `--call briefing` also places one real call to `OWNER_PHONE` and follows it. Report in `reports/` |
 
 GitHub Actions runs `regression` on every push (`.github/workflows/tests.yml`) and `live` once a day
 (`.github/workflows/live.yml`, needs the `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` and `TWILIO_NUMBER`

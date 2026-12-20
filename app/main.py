@@ -1,5 +1,7 @@
 """StockLens Voice: FastAPI entry point."""
 import asyncio
+import os
+import time
 import contextlib
 from contextlib import asynccontextmanager
 
@@ -16,6 +18,8 @@ from app.logutil import setup_logging
 from app.voice import routes as voice_routes
 from app.voice import ws as voice_ws
 from app.worker import alert_watcher
+
+STARTED_AT = time.time()
 
 
 @asynccontextmanager
@@ -49,6 +53,11 @@ def create_app() -> FastAPI:
     @app.get("/livez")
     async def livez():
         return {"ok": True}
+
+    @app.get("/version")
+    async def version():
+        """Which commit is running (Railway sets RAILWAY_GIT_COMMIT_SHA). Not secret: the repo is public."""
+        return {"commit": os.environ.get("RAILWAY_GIT_COMMIT_SHA") or "unknown", "started_at": STARTED_AT}
 
     @app.get("/readyz")
     async def readyz():

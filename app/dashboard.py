@@ -17,7 +17,10 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import HTMLResponse, JSONResponse
 
+import phonenumbers
+
 from app import db
+from app.config import get_settings
 from app.security import require_admin
 
 router = APIRouter()
@@ -80,6 +83,36 @@ async def stats(days: int = Query(default=7, ge=1, le=30)):
     rows = await db.calls_since(now - days * DAY)
     return JSONResponse(summarize(rows, await db.alert_counts(), now, days),
                         headers={"Cache-Control": "no-store"})
+
+
+def _masked(phone: str) -> tuple[str, int | None]:
+    try:
+        num = phonenumbers.parse(phone, None)
+    except phonenumbers.NumberParseException:
+        return "•••" + phone[-4:], None
+    return f"+{num.country_code}•••{phone[-4:]}", num.country_code
+
+
+@router.get("/admin/config", dependencies=[Depends(require_admin)])
+async def config():
+    """The settings the running server actually uses, for checking Railway's variables from
+    outside. No secrets: no tokens or keys, and the owner's phone is masked."""
+    s = get_settings()
+    owner, cc = _masked(s.owner_phone)
+    return JSONResponse({
+        "env": s.env,
+        "public_base_url": s.public_base_url,
+        "twilio_number": s.twilio_number,          # the public demo number
+        "owner_phone": owner,
+        "owner_country_code": cc,
+        "owner_phone_allowed": cc in s.allowed_countries,
+        "owner_is_twilio_number": s.owner_phone == s.twilio_number,
+        "allowed_country_codes": sorted(s.allowed_countries),
+        "watcher_enabled": s.watcher_enabled,
+        "llm_warmup": s.llm_warmup,
+        "briefing": {"enabled": s.briefing_enabled, "hour": s.briefing_hour, "timezone": s.quiet_tz,
+                     "symbols": s.briefing_symbol_list},
+    }, headers={"Cache-Control": "no-store"})
 
 
 @router.get("/admin/dashboard", response_class=HTMLResponse)
