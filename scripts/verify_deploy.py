@@ -4,7 +4,9 @@
     python scripts/verify_deploy.py --call test     # also have the server call OWNER_PHONE, and follow it
     python scripts/verify_deploy.py --call briefing # the same with the morning briefing call
 
-Reads .env (PUBLIC_BASE_URL, ADMIN_TOKEN, TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_NUMBER).
+Checks https://stocklens-voice-production.up.railway.app (VERIFY_BASE overrides it; the
+PUBLIC_BASE_URL in a local .env is ignored, since it often points at localhost).
+Reads .env (ADMIN_TOKEN, TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_NUMBER).
 GITHUB_TOKEN is optional (only needed if the repository is private).
 
 Checks: the server is up and runs the same commit as your local HEAD; the GitHub Actions
@@ -215,7 +217,23 @@ def _twilio(client, demo_number, since):
     return out
 
 
-def _real_call(base, auth, client, place, post, sleep, timeout_s):
+def _server_record(base, get, auth, sid, sleep):
+    """The server's own numbers for this call (turns, first words), from /admin/stats.
+    The row is written when the WebSocket closes, a moment after Twilio reports the end."""
+    for _ in range(4):
+        try:
+            r = get(f"{base}/admin/stats", headers=auth, timeout=15, params={"days": 1})
+            rows = r.json().get("recent", []) if r.status_code == 200 else []
+        except Exception:  # noqa: BLE001
+            rows = []
+        row = next((x for x in rows if x.get("id") == "…" + sid[-6:]), None)
+        if row is not None and not row.get("live"):
+            return row
+        sleep(2)
+    return None
+
+
+def _real_call(base, auth, client, place, post, sleep, timeout_s, get=None):
     path = "/admin/briefing/call-now" if place == "briefing" else "/admin/call"
     try:
         r = post(f"{base}{path}", headers=auth, json={}, timeout=30)
@@ -245,14 +263,33 @@ def _real_call(base, auth, client, place, post, sleep, timeout_s):
     if (c.answered_by or "").startswith("machine") or c.answered_by == "fax":
         return Check("real_call", "warn", f"{place} call went to voicemail ({c.answered_by}), so it heard only "
                                           "the short goodbye", data)
-    return Check("real_call", "pass", f"{place} call answered by {c.answered_by or 'a person'}, {c.duration} s long",
-                 data)
+    detail = f"{place} call answered by {c.answered_by or 'a person'}, {c.duration} s long"
+    if get is None:
+        return Check("real_call", "pass", detail, data)
+    row = _server_record(base, get, auth, sid, sleep)
+    if row is None:
+        return Check("real_call", "warn", detail + ", but the server has no record of a conversation for it: the "
+                                                   "audio WebSocket may not have connected (see Railway logs)", data)
+    data["server"] = row
+    p50 = "–" if row.get("p50_ms") is None else f"{row['p50_ms'] / 1000:.2f} s"
+    return Check("real_call", "pass", detail + f"; server: {row.get('turns', 0)} turns, first words {p50}, "
+                                               f"{row.get('interrupts', 0)} interruptions, ended "
+                                               f"{row.get('end_reason') or '–'}", data)
+
+
+DEFAULT_BASE = "https://stocklens-voice-production.up.railway.app"
+
+
+def deployed_base(env: dict) -> str:
+    """The DEPLOYED server's address. A local .env often has PUBLIC_BASE_URL=http://localhost:8000
+    for the simulator, so it is ignored here: VERIFY_BASE (or LIVE_BASE) overrides the default."""
+    return (env.get("VERIFY_BASE") or env.get("LIVE_BASE") or DEFAULT_BASE).rstrip("/")
 
 
 def run_checks(env: dict, get, client, head: str, repo: str | None, post=None, place: str | None = None,
                sleep=time.sleep, call_timeout_s: float = 150, gh_token: str | None = None,
                now: datetime | None = None) -> list[Check]:
-    base = env.get("PUBLIC_BASE_URL", "").rstrip("/")
+    base = deployed_base(env)
     auth = {"Authorization": f"Bearer {env.get('ADMIN_TOKEN', '')}"}
     since = (now or datetime.now(timezone.utc)) - timedelta(hours=24)
     checks = [_server(base, get), _commit(base, get, head), *_ci(get, head, repo, gh_token)]
@@ -261,7 +298,10 @@ def run_checks(env: dict, get, client, head: str, repo: str | None, post=None, p
     checks.append(_dashboard(base, get, auth))
     checks += _twilio(client, env.get("TWILIO_NUMBER", ""), since)
     if place:
-        checks.append(_real_call(base, auth, client, place, post, sleep, call_timeout_s))
+        if any(c.name in ("server", "admin_token") and c.status == "fail" for c in checks):
+            checks.append(Check("real_call", "fail", "not placed: the server or the admin token check failed first"))
+        else:
+            checks.append(_real_call(base, auth, client, place, post, sleep, call_timeout_s, get))
     return checks
 
 
@@ -305,8 +345,10 @@ def main() -> None:
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     env = {**parse_env(os.path.join(root, ".env")),
            **{k: v for k, v in os.environ.items() if k in ("PUBLIC_BASE_URL", "ADMIN_TOKEN", "TWILIO_ACCOUNT_SID",
-                                                          "TWILIO_AUTH_TOKEN", "TWILIO_NUMBER", "GITHUB_TOKEN")}}
-    missing = [k for k in ("PUBLIC_BASE_URL", "ADMIN_TOKEN", "TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "TWILIO_NUMBER")
+                                                          "TWILIO_AUTH_TOKEN", "TWILIO_NUMBER", "GITHUB_TOKEN",
+                                                          "VERIFY_BASE", "LIVE_BASE")}}
+    print(f"Checking {deployed_base(env)}")
+    missing = [k for k in ("ADMIN_TOKEN", "TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "TWILIO_NUMBER")
                if not env.get(k)]
     if missing:
         sys.exit(f"Missing in .env: {', '.join(missing)}")

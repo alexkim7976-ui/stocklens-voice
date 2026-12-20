@@ -112,7 +112,7 @@ def twilio(calls=None, alerts=None, fetched=None):
 
 
 def env(**kw):
-    return {"PUBLIC_BASE_URL": BASE, "ADMIN_TOKEN": "tok", "TWILIO_NUMBER": "+15187494251", **kw}
+    return {"PUBLIC_BASE_URL": "http://localhost:8000", "VERIFY_BASE": BASE, "ADMIN_TOKEN": "tok", "TWILIO_NUMBER": "+15187494251", **kw}
 
 
 def run(get=None, client=None, head=SHA, repo="o/r", **kw):
@@ -200,7 +200,10 @@ def test_real_call_is_followed_to_the_end(monkeypatch):
     ringing, done = call(status="ringing", sid="CAreal"), call(status="completed", sid="CAreal", answered_by="human",
                                                                duration="35", direction="outbound-api")
     client = twilio(fetched=[ringing, done])
-    checks = by_name(run(client=client, post=post, place="briefing", sleep=lambda s: None, call_timeout_s=5))
+    stats = {**STATS, "recent": [{"id": "…CAreal", "mode": "briefing", "turns": 2, "interrupts": 0, "p50_ms": 900.0,
+                                  "p95_ms": 1200.0, "end_reason": "caller_hangup", "live": False, "started_at": 1.0}]}
+    checks = by_name(run(get=fake_get(stats=stats), client=client, post=post, place="briefing", sleep=lambda s: None,
+                         call_timeout_s=5))
     assert posted == [f"{BASE}/admin/briefing/call-now"]
     c = checks["real_call"]
     assert c.status == "pass" and "answered by human" in c.detail and "35 s" in c.detail
@@ -240,3 +243,38 @@ def test_repo_slug_from_git_remote():
     assert v.repo_slug("https://github.com/alexkim7976-ui/stocklens-voice.git") == "alexkim7976-ui/stocklens-voice"
     assert v.repo_slug("git@github.com:o/r.git") == "o/r"
     assert v.repo_slug("https://gitlab.com/o/r") is None
+
+
+def test_a_localhost_public_base_url_in_env_is_ignored():
+    assert v.deployed_base({"PUBLIC_BASE_URL": "http://localhost:8000"}) == v.DEFAULT_BASE
+    assert v.deployed_base({"LIVE_BASE": "https://x.test/"}) == "https://x.test"
+    assert v.deployed_base({"VERIFY_BASE": "https://y.test", "LIVE_BASE": "https://x.test"}) == "https://y.test"
+
+
+def test_no_real_call_when_the_server_is_unreachable_or_the_token_is_wrong():
+    posted = []
+    post = lambda url, **kw: posted.append(url)  # noqa: E731
+    c = by_name(run(get=fake_get(ready=503), post=post, place="test", sleep=lambda s: None))
+    assert c["real_call"].status == "fail" and posted == []
+    c = by_name(v.run_checks(env(ADMIN_TOKEN="wrong"), fake_get(), twilio(), SHA, "o/r", post=post, place="test"))
+    assert c["real_call"].status == "fail" and posted == []
+
+
+def test_after_an_answered_call_the_servers_own_numbers_for_it_are_added():
+    post = lambda url, **kw: Resp(200, {"ok": True, "call_sid": "CAx"})  # noqa: E731
+    done = call(status="completed", answered_by="human", duration="26", sid="CAreal" + "z" * 20 + "abc123")
+    stats = {**STATS, "recent": [{"id": "…abc123", "mode": "outbound_test", "turns": 3, "interrupts": 1,
+                                  "p50_ms": 1400.0, "p95_ms": 2100.0, "end_reason": "caller_hangup", "live": False,
+                                  "started_at": 1.0}, *STATS["recent"]]}
+    post2 = lambda url, **kw: Resp(200, {"ok": True, "call_sid": done.sid})  # noqa: E731
+    c = by_name(run(get=fake_get(stats=stats), client=twilio(fetched=[done]), post=post2, place="test",
+                    sleep=lambda s: None))["real_call"]
+    assert c.status == "pass" and "3 turns" in c.detail and "first words 1.40 s" in c.detail
+    assert c.data["server"]["p95_ms"] == 2100.0
+
+
+def test_an_answered_call_the_server_never_heard_from_is_flagged():
+    done = call(status="completed", answered_by="human", duration="26", sid="CA" + "q" * 26 + "zzz999")
+    post = lambda url, **kw: Resp(200, {"ok": True, "call_sid": done.sid})  # noqa: E731
+    c = by_name(run(client=twilio(fetched=[done]), post=post, place="test", sleep=lambda s: None))["real_call"]
+    assert c.status == "warn" and "no record" in c.detail
