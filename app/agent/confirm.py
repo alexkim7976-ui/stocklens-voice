@@ -100,8 +100,8 @@ def has_consent(text: str | None) -> bool:
 def describe(kind: str, payload_json: str, can_call: bool) -> str:
     p = json.loads(payload_json)
     if kind == "create_alert":
-        word = {"up": "rises", "down": "falls", "either": "moves"}[p["direction"]]
-        cond = f"{p['symbol']} {word} {p['threshold_pct']:g}% or more in a day"
+        from app.agent.tools import alert_condition   # tools imports this module
+        cond = alert_condition(p).replace("reaches", "rises to")
         if can_call:
             return f"Done. I'll call you when {cond}."
         return f"Done, saved for when {cond}. In this demo, only the owner's phone gets alert calls."
@@ -111,6 +111,9 @@ def describe(kind: str, payload_json: str, can_call: bool) -> str:
 def pending_summary(kind: str, payload_json: str) -> str:
     p = json.loads(payload_json)
     if kind == "create_alert":
+        if p.get("target_price") is not None:
+            word = "rising" if p["direction"] == "up" else "falling"
+            return f"create an alert for {p['symbol']} {word} to {p['target_price']:.2f} dollars"
         return f"create an alert for {p['symbol']} moving {p['direction']} {p['threshold_pct']:g} percent in a day"
     return f"delete alert {p['alert_id']}"
 

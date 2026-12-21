@@ -15,7 +15,7 @@ import secrets
 from dataclasses import dataclass, field
 from typing import Awaitable, Callable, Literal
 
-from pydantic import BaseModel, Field, ValidationError, field_validator
+from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
 from app import db
 from app.agent.confirm import has_consent
@@ -51,8 +51,23 @@ class SymbolIn(BaseModel):
 
 
 class AlertIn(SymbolIn):
+    """Either a daily percent move (threshold_pct) or a price level (target_price_usd)."""
     direction: Literal["up", "down", "either"]
-    threshold_pct: float = Field(ge=1, le=50)
+    threshold_pct: float | None = Field(default=None, ge=1, le=50)
+    target_price_usd: float | None = Field(default=None, gt=0, le=100_000)
+
+    @model_validator(mode="after")
+    def _one_kind(self):
+        if (self.threshold_pct is None) == (self.target_price_usd is None):
+            raise ValueError("give either threshold_pct (a daily percent move) or target_price_usd (a price level)")
+        if self.target_price_usd is not None and self.direction == "either":
+            raise ValueError("a price alert needs direction up (at or above) or down (at or below)")
+        return self
+
+    def payload(self) -> dict:
+        if self.target_price_usd is not None:
+            return {"symbol": self.symbol, "direction": self.direction, "target_price": round(self.target_price_usd, 2)}
+        return {"symbol": self.symbol, "direction": self.direction, "threshold_pct": self.threshold_pct}
 
 
 class DeleteIn(BaseModel):
@@ -109,12 +124,29 @@ async def propose_alert(ctx: ToolContext, a: AlertIn):
     current = await db.list_alerts(ctx.user_id)
     if len(current) >= MAX_ALERTS:
         return {"error": "alert_limit_reached", "max_alerts": MAX_ALERTS}
-    return await _propose(ctx, "create_alert", a.model_dump(), alert_summary(a.model_dump(), ctx.can_call))
+    p = a.payload()
+    if "target_price" in p:
+        price = market.quote(a.symbol, ctx.scenario).price
+        if (p["direction"] == "up" and price >= p["target_price"]) or \
+                (p["direction"] == "down" and price <= p["target_price"]):
+            # It would fire at once. Say where the price is, so the caller can pick another level.
+            return {"error": "already_past", "current_price_usd": price,
+                    "message": "The price is already past that level; ask for a different price."}
+    return await _propose(ctx, "create_alert", p, alert_summary(p, ctx.can_call))
+
+
+def alert_condition(p: dict) -> str:
+    """'NVDA falls 5% or more in a day' / 'NVDA reaches $150.00 or more'."""
+    if p.get("target_price") is not None:
+        if p["direction"] == "up":
+            return f"{p['symbol']} reaches ${p['target_price']:.2f} or more"
+        return f"{p['symbol']} falls to ${p['target_price']:.2f} or less"
+    word = {"up": "rises", "down": "falls", "either": "moves"}[p["direction"]]
+    return f"{p['symbol']} {word} {p['threshold_pct']:g}% or more in a day"
 
 
 def alert_summary(p: dict, can_call: bool) -> str:
-    word = {"up": "rises", "down": "falls", "either": "moves"}[p["direction"]]
-    cond = f"{p['symbol']} {word} {p['threshold_pct']:g}% or more in a day"
+    cond = alert_condition(p)
     if can_call:
         return f"Call you when {cond}"
     # Be honest with demo callers: their alert is saved, but it never dials out.
@@ -168,12 +200,18 @@ TOOLS: dict[str, tuple[type[BaseModel], Callable[..., Awaitable[dict]], str, dic
     "list_alerts": (NoArgs, list_alerts, "List this caller's active price alerts.",
                     {"type": "object", "properties": {}}),
     "propose_alert": (AlertIn, propose_alert,
-                      "Propose a new daily price-move alert. Does NOT save it until confirmed.",
+                      "Propose a new alert: a daily percent move (threshold_pct) or a price level "
+                      "(target_price_usd). Does NOT save it until confirmed.",
                       {"type": "object", "properties": {
                           "symbol": {"type": "string"},
                           "direction": {"type": "string", "enum": ["up", "down", "either"]},
-                          "threshold_pct": {"type": "number", "description": "Percent move, 1 to 50"}},
-                       "required": ["symbol", "direction", "threshold_pct"]}),
+                          "threshold_pct": {"type": "number",
+                                            "description": "Daily percent move, 1 to 50. Omit for a price alert."},
+                          "target_price_usd": {"type": "number",
+                                               "description": "Price level in dollars, for 'reaches/goes above/falls "
+                                                              "below $X'. Omit for a percent alert. Direction must be "
+                                                              "up or down."}},
+                       "required": ["symbol", "direction"]}),
     "propose_delete_alert": (DeleteIn, propose_delete_alert, "Propose deleting one of the caller's alerts.",
                              {"type": "object", "properties": {"alert_id": {"type": "integer"}},
                               "required": ["alert_id"]}),

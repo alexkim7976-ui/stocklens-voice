@@ -97,9 +97,14 @@ class ScriptedLLM:
         elif "story" in low:
             out = " ".join(["This is a deliberately long answer that keeps going"] * 8) + "."
         elif "alert me" in low and run_tool:
-            pct = float((re.findall(r"(\d+(?:\.\d+)?)\s*percent", low) or ["5"])[0])
-            direction = "down" if re.search(r"drop|fall|down", low) else "up"
-            r = await run_tool("propose_alert", {"symbol": sym, "direction": direction, "threshold_pct": pct})
+            direction = "down" if re.search(r"drop|fall|down|below", low) else "up"
+            dollars = re.findall(r"(\d+(?:\.\d+)?)\s*dollars", low)
+            if dollars:
+                args = {"symbol": sym, "direction": direction, "target_price_usd": float(dollars[0])}
+            else:
+                pct = float((re.findall(r"(\d+(?:\.\d+)?)\s*percent", low) or ["5"])[0])
+                args = {"symbol": sym, "direction": direction, "threshold_pct": pct}
+            r = await run_tool("propose_alert", args)
             out = (r.get("summary", "I couldn't set that up") + ". Should I save that?")
         elif "alerts" in low and run_tool:
             r = await run_tool("list_alerts", {})
@@ -312,6 +317,35 @@ async def owner_and_alert_call(http, fake):
     check(len(fake.calls.created) == n, "no duplicate call after it")
 
 
+async def price_alert_call(http, fake):
+    print("\n[5] Owner sets a PRICE alert; the price reaches it and StockLens calls once")
+    h = {"Authorization": f"Bearer {ADMIN}"}
+    await http.post(f"{BASE}/admin/call", json={}, headers=h)
+    job, sid, _ = await answer(http, fake.calls.created[-1])
+    c = await Relay.open(sid, "outbound_test")
+    a = await c.say("Alert me if Nvidia goes above 100 dollars")
+    check("couldn't set that up" in a, f"a price already past the target is refused by the tool: {a!r}")
+    a = await c.say("Alert me if Nvidia goes above 140 dollars")
+    check("Nvidia reaches 140 dollars or more" in a and "Should I save that" in a, f"price alert is proposed: {a!r}")
+    a = await c.say("Yes")
+    check(a.startswith("Done. I'll call you when Nvidia rises to 140 dollars or more"), f"price alert saved: {a!r}")
+    await c.close()
+    await post_signed(http, "/voice/status", {"CallSid": sid, "CallStatus": "completed"}, f"job={job}")
+
+    before = len(fake.calls.created)
+    await http.post(f"{BASE}/admin/market", json={"symbol": "NVDA", "change_pct": 8, "minutes": 30}, headers=h)
+    for _ in range(30):
+        if len(fake.calls.created) > before:
+            break
+        await asyncio.sleep(0.5)
+    check(len(fake.calls.created) == before + 1, "price reached: the watcher placed the call by itself")
+    job, sid, twiml = await answer(http, fake.calls.created[-1])
+    check("past your alert at 140 dollars" in twiml, "the call opens with the price and the target")
+    await post_signed(http, "/voice/status", {"CallSid": sid, "CallStatus": "completed"}, f"job={job}")
+    await asyncio.sleep(6)
+    check(len(fake.calls.created) == before + 1, "a fired price alert doesn't call again")
+
+
 async def briefing_and_dashboard(http, fake):
     print("\n[4] Morning briefing call and the dashboard")
     h = {"Authorization": f"Bearer {ADMIN}"}
@@ -352,6 +386,7 @@ async def main():
             await inbound(http)
             await owner_and_alert_call(http, fake)
             await briefing_and_dashboard(http, fake)
+            await price_alert_call(http, fake)
     finally:
         server.should_exit = True
         await task

@@ -32,7 +32,12 @@ market = MockMarket()
 STUCK_CALLING_S = 15 * 60
 
 
-def condition_met(direction: str, threshold_pct: float, change_pct: float) -> bool:
+def condition_met(direction: str, threshold_pct: float | None, change_pct: float,
+                  price: float | None = None, target_price: float | None = None) -> bool:
+    if target_price is not None:
+        if price is None:
+            return False
+        return price >= target_price if direction == "up" else price <= target_price
     if direction == "down":
         return change_pct <= -threshold_pct
     if direction == "up":
@@ -55,6 +60,8 @@ def day_start(now: float, tz: str) -> float:
 
 
 def _move_words(item: dict) -> str:
+    if item.get("target_price") is not None:
+        return f"{item['symbol']} is at ${item['price']:.2f}"
     pct = abs(item["change_pct"])
     return f"{item['symbol']} is {'down' if item['change_pct'] < 0 else 'up'} {pct:.1f}%"
 
@@ -71,18 +78,27 @@ def alert_greeting(context: dict) -> str:
         return clean("StockLens demo alert. How can I help?")
     moves = " and ".join(_move_words(a) for a in fired[:3])
     if len(fired) == 1:
-        why = f"past your {fired[0]['threshold_pct']:g}% alert"
+        a = fired[0]
+        why = (f"past your alert at ${a['target_price']:.2f}" if a.get("target_price") is not None
+               else f"past your {a['threshold_pct']:g}% alert")
         offer = GREETING_OFFER
     else:
         why = "past your alerts"
         offer = "Want me to compare them with the market?"
-    return clean(f"StockLens demo alert. In simulated data, {moves} today, {why}. {offer}")
+    today = " today" if any(x.get("target_price") is None for x in fired[:3]) else ""
+    return clean(f"StockLens demo alert. In simulated data, {moves}{today}, {why}. {offer}")
 
 
 def alert_note(context: dict) -> str:
     """Told to the model on an alert call so it knows why it called."""
-    lines = [f"- {a['symbol']}: {a['change_pct']:+.1f}% today (simulated), alert was "
-             f"{a['direction']} {a['threshold_pct']:g}%" for a in context.get("alerts", [])]
+    def rule(a: dict) -> str:
+        if a.get("target_price") is not None:
+            side = "at or above" if a["direction"] == "up" else "at or below"
+            return f"price alert at ${a['target_price']:.2f} ({side})"
+        return f"{a['direction']} {a['threshold_pct']:g}%"
+    lines = [f"- {a['symbol']}: {a['change_pct']:+.1f}% today (simulated"
+             + (f", price ${a['price']:.2f}" if a.get("price") is not None else "") + f"), alert was {rule(a)}"
+             for a in context.get("alerts", [])]
     return ("\nThis is an outbound alert call to the owner. These alerts fired:\n" + "\n".join(lines)
             + "\nIf asked why, use get_market_context and get_news, and never invent a cause the tools"
               " don't state. Never advise buying or selling.")
@@ -100,7 +116,7 @@ async def check_once(client, force: bool = False, now: float | None = None) -> l
     by_phone: dict[str, list[dict]] = defaultdict(list)
     for a in await db.alerts_to_watch(now):
         q = market.quote(a["symbol"], scenario)
-        if condition_met(a["direction"], a["threshold_pct"], q.change_pct):
+        if condition_met(a["direction"], a["threshold_pct"], q.change_pct, q.price, a.get("target_price")):
             by_phone[a["phone"]].append({**a, "change_pct": q.change_pct, "price": q.price})
 
     done = []

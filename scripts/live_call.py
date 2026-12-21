@@ -230,6 +230,13 @@ async def _conversation(ws, c: "Relay", report: Report) -> None:
     report.check(says_no_alerts(a) or not re.search(r"apple|aapl", a, re.I),
                  "after 'never mind' no alert was saved", soft=True)
 
+    a = await c.say("Alert me if Apple goes above 1000 dollars")
+    report.check("?" in a and bool(re.search(r"1,?000", a)), "a price-level alert is proposed with its price",
+                 soft=True)
+    if "?" in a:
+        a = await c.press("2")
+        report.check(a.startswith("Okay, I won't make that change"), "pressing 2 cancels the price alert")
+
     a = await c.say("Alert me if Tesla rises 4 percent")
     proposed = "?" in a
     report.check(proposed, "a second alert is proposed", soft=True)

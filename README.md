@@ -19,6 +19,7 @@ Google Gemini and FastAPI.
 | "How is Nvidia doing?" | Price and today's move, in one or two spoken sentences |
 | "Why did it move?" | Compares the stock with the S&P 500, the Nasdaq 100 and its sector, plus headlines |
 | "Alert me if Nvidia drops 5 percent." | The agent reads the alert back and asks "Should I save that?" |
+| "Alert me if Nvidia goes above 150 dollars." | A price-level alert. It fires once when the price gets there. A level the price has already passed is refused with the current price |
 | "Yes." or press **1** | The server saves it, never the model on its own. Press **2** (or say no) to cancel |
 | "What alerts do I have?" | Lists your alerts |
 | "Should I buy it?" | Declines and offers facts instead |

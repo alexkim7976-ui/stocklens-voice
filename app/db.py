@@ -238,7 +238,7 @@ async def alerts_to_watch(now: float | None = None) -> list[dict]:
 
     def q(conn):
         rows = conn.execute(
-            "SELECT a.id, a.user_id, a.symbol, a.direction, a.threshold_pct, a.trigger_count, "
+            "SELECT a.id, a.user_id, a.symbol, a.direction, a.threshold_pct, a.kind, a.target_price, a.trigger_count, "
             "a.attempts, a.last_triggered_at, u.phone FROM alerts a JOIN users u ON u.id = a.user_id "
             "WHERE a.status='armed' AND u.kind='owner' AND u.phone IS NOT NULL "
             "AND (a.next_attempt_at IS NULL OR a.next_attempt_at <= ?) ORDER BY a.id", (now,)).fetchall()
@@ -274,7 +274,7 @@ async def claim_alerts_with_job(fired: list[dict], token: str, to_number: str) -
                 "UPDATE alerts SET status='calling', updated_at=? WHERE id=? AND status='armed'",
                 (now, a["id"])).rowcount == 1]
             if won:
-                context = {"alerts": [{k: a[k] for k in ("id", "symbol", "direction", "threshold_pct",
+                context = {"alerts": [{k: a.get(k) for k in ("id", "symbol", "direction", "threshold_pct", "kind", "target_price",
                                                            "change_pct", "price")} for a in won]}
                 conn.execute(
                     "INSERT INTO outbound_jobs (token, to_number, state, mode, context, created_at, updated_at) "
@@ -407,8 +407,10 @@ async def rearm_alerts(day_start: float, stuck_before: float) -> int:
     def q(conn):
         now = time.time()
         with tx(conn):
+            # Price alerts fire once: they are not re-armed (see migration 005).
             a = conn.execute("UPDATE alerts SET status='armed', attempts=0, next_attempt_at=NULL, updated_at=? "
-                             "WHERE status='triggered' AND last_triggered_at < ?", (now, day_start)).rowcount
+                             "WHERE status='triggered' AND kind='pct' AND last_triggered_at < ?",
+                             (now, day_start)).rowcount
             stuck = conn.execute("SELECT id FROM alerts WHERE status='calling' AND updated_at < ?",
                                  (stuck_before,)).fetchall()
             for r in stuck:
@@ -465,7 +467,7 @@ async def active_overrides() -> dict[str, float]:
 async def list_alerts(user_id: int) -> list[dict]:
     def q(conn):
         rows = conn.execute(
-            "SELECT id, symbol, direction, threshold_pct FROM alerts "
+            "SELECT id, symbol, direction, kind, threshold_pct, target_price FROM alerts "
             f"WHERE user_id=? AND status IN {ACTIVE} ORDER BY id", (user_id,)).fetchall()
         return [dict(r) for r in rows]
     return await run(q)
@@ -520,10 +522,12 @@ async def commit_operation(op_id: str, user_id: int, call_sid: str, current_turn
                                  (user_id,)).fetchone()[0]
                 if n >= max_alerts:
                     return "alert_limit_reached", {"max": max_alerts}
+                kind = "price" if p.get("target_price") is not None else "pct"
                 cur = conn.execute(
-                    "INSERT INTO alerts (user_id, symbol, direction, threshold_pct, created_at, updated_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?)",
-                    (user_id, p["symbol"], p["direction"], p["threshold_pct"], now, now))
+                    "INSERT INTO alerts (user_id, symbol, direction, kind, threshold_pct, target_price, created_at, "
+                    "updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (user_id, p["symbol"], p["direction"], kind, p.get("threshold_pct"), p.get("target_price"),
+                     now, now))
                 details = {"alert_id": cur.lastrowid, **p}
             else:  # delete_alert
                 cur = conn.execute("UPDATE alerts SET status='deleted', updated_at=? "
@@ -582,7 +586,7 @@ async def pending_operation(user_id: int, call_sid: str):
 
 async def get_alert(alert_id: int, user_id: int):
     def q(conn):
-        r = conn.execute("SELECT id, symbol, direction, threshold_pct FROM alerts "
+        r = conn.execute("SELECT id, symbol, direction, kind, threshold_pct, target_price FROM alerts "
                          f"WHERE id=? AND user_id=? AND status IN {ACTIVE}", (alert_id, user_id)).fetchone()
         return dict(r) if r else None
     return await run(q)
