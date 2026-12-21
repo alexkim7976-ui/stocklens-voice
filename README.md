@@ -22,9 +22,15 @@ Google Gemini and FastAPI.
 | "Alert me if Nvidia goes above 150 dollars." | A price-level alert. It fires once when the price gets there. A level the price has already passed is refused with the current price |
 | "Yes." or press **1** | The server saves it, never the model on its own. Press **2** (or say no) to cancel |
 | "What alerts do I have?" | Lists your alerts |
+| "Add Tesla to my watchlist." | Same confirm-before-write as alerts (yes or press 1). The morning briefing covers the owner's watchlist first |
+| (owner) type your PIN | Calling from `OWNER_PHONE` offers a keypad PIN (`OWNER_PIN`). Caller ID can be spoofed, so only the PIN unlocks the owner's real alerts |
 | "Should I buy it?" | Declines and offers facts instead |
 
 You can interrupt the agent at any time, and it stops mid-sentence.
+
+**Korean (한국어).** Calls from Korean (+82) numbers are answered in Korean. In an English call, say "Korean
+please" to switch; in a Korean call, say "영어로" to switch back. "네" / "아니요" and keys 1 / 2 work as yes and
+no. Alert and briefing calls placed by StockLens are in English for now.
 
 Each demo call gets its own private guest account, so callers never see each other's alerts.
 In the public demo, alert *calls* go only to the project owner's verified phone (see [Safety](#security-and-safety)).

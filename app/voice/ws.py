@@ -64,7 +64,7 @@ async def ws_endpoint(ws: WebSocket):
     ACTIVE[call_sid] = ws
 
     greeting, note, symbols = None, "", []
-    if call["mode"] == "inbound":
+    if call["mode"] in ("inbound", "owner_inbound"):
         user_id = await db.guest_user(call_sid)       # throwaway user per demo call
     else:
         user_id = await db.owner_user(get_settings().owner_phone)
@@ -81,7 +81,10 @@ async def ws_endpoint(ws: WebSocket):
                 symbols = [q["symbol"] for q in sorted(job["context"].get("quotes", []),
                                                        key=lambda q: -abs(q["change_pct"]))]
     session = CallSession(ws, call_sid, call["mode"], ws.app.state.llm, user_id=user_id,
-                          can_call=call["mode"] != "inbound",   # owner calls only
+                          can_call=call["mode"] not in ("inbound", "owner_inbound"),   # owner calls only
+                          pin_entry=call["mode"] == "owner_inbound",
+                          lang="ko" if (get_settings().korean_enabled and call["mode"] in ("inbound", "owner_inbound")
+                                        and (setup.get("customParameters") or {}).get("lang") == "ko") else "en",
                           greeting=greeting, extra_note=note, recent_symbols=symbols)
     warm = getattr(ws.app.state.llm, "warm", None)
     warmer = asyncio.create_task(_warm(warm, session.system)) if warm and get_settings().llm_warmup else None
@@ -104,6 +107,14 @@ async def ws_endpoint(ws: WebSocket):
                     await session.on_prompt(msg.get("voicePrompt", ""))
             elif kind == "interrupt":
                 await session.on_interrupt(msg.get("utteranceUntilInterrupt", ""))
+            elif kind == "info":
+                # Twilio's 'info' messages (tokens played, config updates). Their format isn't fully
+                # documented yet, so only the name and size are recorded, never the text.
+                name = msg.get("name") if isinstance(msg.get("name"), str) else "unknown"
+                session.info_counts[name[:40]] = session.info_counts.get(name[:40], 0) + 1
+                if session.info_counts[name[:40]] <= 3:
+                    log_event(log, "relay_info", call=call_sid, name=name[:40],
+                              value_type=type(msg.get("value")).__name__, size=len(json.dumps(msg.get("value"))))
             elif kind == "dtmf":
                 await session.on_dtmf(str(msg.get("digit", "")))
             elif kind == "error":

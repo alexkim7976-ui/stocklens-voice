@@ -18,7 +18,8 @@ from app.market.mock import BASE, STOCKS
 
 MAX_SYMBOLS = 2
 _WORD = re.compile(r"[a-z0-9&$']+")
-_ALERT_WORDS = {"alert", "alerts", "notify", "watching", "watchlist"}
+_ALERT_WORDS = {"alert", "alerts", "notify"}
+_WATCH_WORDS = {"watchlist", "watching", "watch"}
 _WHY_WORDS = {"why", "news", "happened", "happening", "headline", "headlines", "reason"}
 _MARKET_WORDS = {"market", "markets", "s&p", "nasdaq", "compare", "compared", "sector", "why"}
 
@@ -60,6 +61,8 @@ def plan(text: str, recent: list[str] | None = None) -> list[tuple[str, dict]]:
             calls.append(("get_news", {"symbol": sym}))
     if words & _ALERT_WORDS:
         calls.append(("list_alerts", {}))
+    if words & _WATCH_WORDS:
+        calls.append(("list_watchlist", {}))
     return calls
 
 

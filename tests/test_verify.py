@@ -42,6 +42,10 @@ def test_config_shows_what_the_server_uses_and_no_secrets(client):
     assert body["briefing"] == {"enabled": False, "hour": 9, "timezone": "America/New_York",
                                 "symbols": ["NVDA", "AAPL", "MSFT"]}
     assert set(body) >= {"env", "public_base_url", "watcher_enabled", "llm_warmup", "allowed_country_codes"}
+    assert body["owner_pin_set"] is False
+    assert body["korean"] == {"enabled": True, "voice": "ko-KR-Chirp3-HD-Aoede"}
+    assert body["barge_in"] == {"ignore_backchannel": True, "echo_prompt_filtering": True,
+                                "report_tokens_played": True, "interrupt_sensitivity": "high"}
     for secret in ("test_auth_token_123", "a" * 32, "+12025550123", "GEMINI", "test-model"):
         assert secret not in r.text, secret
 
@@ -296,3 +300,24 @@ def test_recent_calls_are_listed_one_by_one_with_interruptions():
 def test_recent_calls_are_capped_at_five():
     rows = [{**STATS["recent"][0], "id": f"…{i:06d}"} for i in range(9)]
     assert len(by_name(run(get=fake_get(stats={**STATS, "recent": rows})))["recent_calls"].data["calls"]) == 5
+
+
+def test_barge_in_settings_are_reported():
+    cfg = {**CONFIG, "barge_in": {"ignore_backchannel": True, "echo_prompt_filtering": False,
+                                  "report_tokens_played": True, "interrupt_sensitivity": "medium"}}
+    c = by_name(run(get=fake_get(config=cfg)))["barge_in"]
+    assert c.status == "info" and "backchannel ignored" in c.detail and "echo filter off" in c.detail
+    assert "sensitivity medium" in c.detail
+
+
+def test_an_older_server_without_barge_in_settings_says_so():
+    c = by_name(run())["barge_in"]
+    assert c.status == "warn" and "older" in c.detail
+
+
+def test_korean_setting_is_reported():
+    cfg = {**CONFIG, "korean": {"enabled": True, "voice": "ko-KR-Chirp3-HD-Aoede"}}
+    c = by_name(run(get=fake_get(config=cfg)))["korean"]
+    assert c.status == "info" and "ko-KR-Chirp3-HD-Aoede" in c.detail and "+82" in c.detail
+    off = by_name(run(get=fake_get(config={**CONFIG, "korean": {"enabled": False, "voice": "x"}})))["korean"]
+    assert "off" in off.detail

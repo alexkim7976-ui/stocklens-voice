@@ -23,6 +23,7 @@ from app.market.mock import BASE, NAMES, STOCKS, MockMarket
 
 log = logging.getLogger("tools")
 MAX_ALERTS = 5
+MAX_WATCHLIST = 10
 TOOL_TIMEOUT_S = 3.0
 market = MockMarket()
 
@@ -68,6 +69,17 @@ class AlertIn(SymbolIn):
         if self.target_price_usd is not None:
             return {"symbol": self.symbol, "direction": self.direction, "target_price": round(self.target_price_usd, 2)}
         return {"symbol": self.symbol, "direction": self.direction, "threshold_pct": self.threshold_pct}
+
+
+class WatchIn(SymbolIn):
+    action: Literal["add", "remove"]
+
+    @field_validator("symbol")
+    @classmethod
+    def _stock_only(cls, v: str) -> str:
+        if v not in STOCKS:
+            raise ValueError(f"watchlist holds stocks only: {', '.join(STOCKS)}")
+        return v
 
 
 class DeleteIn(BaseModel):
@@ -153,6 +165,23 @@ def alert_summary(p: dict, can_call: bool) -> str:
     return f"Save a demo alert for when {cond}. In this public demo, alert calls only go to the owner's phone"
 
 
+async def list_watchlist(ctx: ToolContext, a: NoArgs):
+    return {"symbols": await db.list_watchlist(ctx.user_id), "max_symbols": MAX_WATCHLIST}
+
+
+async def propose_watchlist_change(ctx: ToolContext, a: WatchIn):
+    current = await db.list_watchlist(ctx.user_id)
+    if a.action == "add":
+        if a.symbol in current:
+            return {"error": "already_watching", "symbols": current}
+        if len(current) >= MAX_WATCHLIST:
+            return {"error": "watch_limit_reached", "max_symbols": MAX_WATCHLIST}
+        return await _propose(ctx, "watch_add", {"symbol": a.symbol}, f"Add {a.symbol} to your watchlist")
+    if a.symbol not in current:
+        return {"error": "not_on_watchlist", "symbols": current}
+    return await _propose(ctx, "watch_remove", {"symbol": a.symbol}, f"Remove {a.symbol} from your watchlist")
+
+
 async def propose_delete_alert(ctx: ToolContext, a: DeleteIn):
     alert = await db.get_alert(a.alert_id, ctx.user_id)
     if alert is None:
@@ -173,7 +202,7 @@ async def confirm_pending(ctx: ToolContext, a: NoArgs):
         return {"status": "needs_caller_confirmation",
                 "message": "The caller has not clearly said yes. Read the change again and ask."}
     status, details = await db.commit_operation(op["id"], ctx.user_id, ctx.call_sid,
-                                                ctx.current_turn(), MAX_ALERTS)
+                                                ctx.current_turn(), MAX_ALERTS, MAX_WATCHLIST)
     if status == "stale":
         return {"status": "stale", "message": "That proposal was not answered right away and was dropped. "
                                               "If the caller still wants it, propose it again and ask."}
@@ -212,6 +241,14 @@ TOOLS: dict[str, tuple[type[BaseModel], Callable[..., Awaitable[dict]], str, dic
                                                               "below $X'. Omit for a percent alert. Direction must be "
                                                               "up or down."}},
                        "required": ["symbol", "direction"]}),
+    "list_watchlist": (NoArgs, list_watchlist, "List the stocks on this caller's watchlist.", _NONE),
+    "propose_watchlist_change": (WatchIn, propose_watchlist_change,
+                                 "Propose adding a stock to, or removing it from, the caller's watchlist. Does NOT "
+                                 "save until the caller confirms.",
+                                 {"type": "object", "properties": {
+                                     "symbol": {"type": "string"},
+                                     "action": {"type": "string", "enum": ["add", "remove"]}},
+                                  "required": ["symbol", "action"]}),
     "propose_delete_alert": (DeleteIn, propose_delete_alert, "Propose deleting one of the caller's alerts.",
                              {"type": "object", "properties": {"alert_id": {"type": "integer"}},
                               "required": ["alert_id"]}),
@@ -226,7 +263,8 @@ def declarations() -> list[dict]:
 
 
 # Tools that change data. A reply that was interrupted must not run these afterwards.
-WRITE_TOOLS = {"propose_alert", "propose_delete_alert", "confirm_pending", "cancel_pending"}
+WRITE_TOOLS = {"propose_alert", "propose_delete_alert", "propose_watchlist_change", "confirm_pending",
+               "cancel_pending"}
 
 
 async def run_tool(ctx: ToolContext, name: str, args: dict) -> dict:

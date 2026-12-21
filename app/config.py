@@ -32,6 +32,7 @@ class Settings(BaseSettings):
 
     # Week-1 outbound test: calls may only go to this number
     owner_phone: str
+    owner_pin: str = ""   # 4-8 digits; a call from OWNER_PHONE becomes the owner's only after this PIN
     admin_token: str  # long random string; protects POST /admin/call
 
     db_path: str = "./data/app.db"
@@ -57,6 +58,18 @@ class Settings(BaseSettings):
     briefing_enabled: bool = False
     briefing_hour: int = 9               # the call goes out from this hour, retries within two hours
     briefing_symbols: str = "NVDA,AAPL,MSFT"   # used after the owner's own alert stocks, three in total
+
+    # Barge-in (ConversationRelay). Defaults: "uh-huh" doesn't cut the agent off, the agent's own
+    # words echoed by a speakerphone are ignored, and Twilio reports what it played.
+    ignore_backchannel: bool = True
+    echo_prompt_filtering: bool = True
+    report_tokens_played: bool = True
+    interrupt_sensitivity: str = "high"   # high | medium | low (Twilio's default is high)
+
+    # Korean calls: callers from +82 numbers are answered in Korean; "Korean please" switches.
+    korean_enabled: bool = True
+    korean_voice: str = "ko-KR-Chirp3-HD-Aoede"           # Google Chirp 3 HD
+    english_voice_for_korean_calls: str = "en-US-Chirp3-HD-Aoede"   # used if a Korean call switches to English
 
     # Local simulator only. Never allowed in prod.
     skip_twilio_signature: bool = False
@@ -99,6 +112,10 @@ class Settings(BaseSettings):
             quiet = (hour >= start or hour < end) if start > end else (start <= hour < end)
             if quiet:
                 raise ValueError("BRIEFING_HOUR is inside the quiet hours; pick an hour outside them")
+        if self.owner_pin and not (self.owner_pin.isdigit() and 4 <= len(self.owner_pin) <= 8):
+            raise ValueError("OWNER_PIN must be 4 to 8 digits")
+        if self.interrupt_sensitivity not in ("high", "medium", "low"):
+            raise ValueError("INTERRUPT_SENSITIVITY must be high, medium or low")
         if self.machine_detection not in ("Enable", "off"):
             raise ValueError("MACHINE_DETECTION must be 'Enable' or 'off'")
         return self

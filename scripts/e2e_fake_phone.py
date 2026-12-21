@@ -29,7 +29,7 @@ OWNER = "+12025550123"
 os.environ.update({
     "ENV": "dev", "PUBLIC_BASE_URL": BASE, "TWILIO_ACCOUNT_SID": ACCOUNT, "TWILIO_AUTH_TOKEN": AUTH_TOKEN,
     "TWILIO_NUMBER": "+12025550100", "OWNER_PHONE": OWNER, "GEMINI_API_KEY": "unused", "GEMINI_MODEL": "unused",
-    "ADMIN_TOKEN": ADMIN, "DB_PATH": os.path.join(tempfile.mkdtemp(), "e2e.db"), "SKIP_TWILIO_SIGNATURE": "false",
+    "ADMIN_TOKEN": ADMIN, "OWNER_PIN": "4826", "DB_PATH": os.path.join(tempfile.mkdtemp(), "e2e.db"), "SKIP_TWILIO_SIGNATURE": "false",
     "WATCHER_ENABLED": "true", "WATCH_INTERVAL_S": "5", "QUIET_START_HOUR": "0", "QUIET_END_HOUR": "0",
 })
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -106,6 +106,13 @@ class ScriptedLLM:
                 args = {"symbol": sym, "direction": direction, "threshold_pct": pct}
             r = await run_tool("propose_alert", args)
             out = (r.get("summary", "I couldn't set that up") + ". Should I save that?")
+        elif "watchlist" in low and run_tool:
+            if re.search(r"\b(add|put)\b", low):
+                r = await run_tool("propose_watchlist_change", {"symbol": sym, "action": "add"})
+                out = r.get("summary", r.get("error", "I couldn't")) + ". Should I save that?"
+            else:
+                r = await run_tool("list_watchlist", {})
+                out = "Your watchlist: " + (", ".join(r.get("symbols", [])) or "empty") + "."
         elif "alerts" in low and run_tool:
             r = await run_tool("list_alerts", {})
             out = f"You have {len(r.get('alerts', []))} alerts."
@@ -346,6 +353,62 @@ async def price_alert_call(http, fake):
     check(len(fake.calls.created) == before + 1, "a fired price alert doesn't call again")
 
 
+async def owner_pin_call(http):
+    print("\n[6] The owner calls in and types the PIN; a spoofed caller ID alone gets nothing")
+    sid = "CA" + secrets.token_hex(16)
+    twiml = (await post_signed(http, "/voice/incoming", {"CallSid": sid, "AccountSid": ACCOUNT, "From": OWNER})).text
+    check("type your PIN" in twiml, "a call from OWNER_PHONE is offered the PIN")
+    c = await Relay.open(sid, "owner_inbound")
+    for d in "1111":
+        await c.ws.send(json.dumps({"type": "dtmf", "digit": d}))
+    a = await c.reply()
+    check("didn't match" in a, f"a wrong PIN is refused: {a!r}")
+    for d in "4826":
+        await c.ws.send(json.dumps({"type": "dtmf", "digit": d}))
+    a = await c.reply()
+    check(a.startswith("PIN accepted"), f"the right PIN is accepted: {a!r}")
+    a = await c.say("Alert me if Tesla drops 7 percent")
+    check(a.startswith("Call you when Tesla falls 7 percent"), f"after the PIN, alerts are the owner's: {a!r}")
+    await c.say("No")
+    a = await c.say("Add Meta to my watchlist")
+    check("Add Meta to your watchlist" in a, f"watchlist change is proposed: {a!r}")
+    await c.ws.send(json.dumps({"type": "dtmf", "digit": "1"}))
+    a = await c.reply()
+    check(a == "Done. Meta is on your watchlist.", f"pressing 1 saves it: {a!r}")
+    a = await c.say("What's on my watchlist?")
+    check("Meta" in a, f"the watchlist lists it: {a!r}")
+    await c.close()
+
+    sid = "CA" + secrets.token_hex(16)
+    await post_signed(http, "/voice/incoming", {"CallSid": sid, "AccountSid": ACCOUNT, "From": OWNER})
+    c = await Relay.open(sid, "owner_inbound")
+    a = await c.say("Alert me if Tesla drops 7 percent")
+    check("public demo" in a, f"without the PIN, the owner's number is just a guest: {a!r}")
+    await c.close()
+
+
+async def korean_call(http):
+    print("\n[7] Korean: a +82 caller is greeted in Korean; 'Korean please' switches; '네' saves")
+    sid = "CA" + secrets.token_hex(16)
+    twiml = (await post_signed(http, "/voice/incoming", {"CallSid": sid, "AccountSid": ACCOUNT,
+                                                         "From": "+821055501234"})).text
+    check('language="ko-KR"' in twiml and "안녕하세요" in twiml, "a +82 caller gets a Korean call")
+
+    sid = "CA" + secrets.token_hex(16)
+    await post_signed(http, "/voice/incoming", {"CallSid": sid, "AccountSid": ACCOUNT, "From": "+12025550166"})
+    c = await Relay.open(sid, "inbound")
+    await c.ws.send(json.dumps({"type": "prompt", "voicePrompt": "Korean please", "last": True}))
+    first = json.loads(await asyncio.wait_for(c.ws.recv(), 5))
+    check(first == {"type": "language", "ttsLanguage": "ko-KR", "transcriptionLanguage": "ko-KR"},
+          f"'Korean please' sends Twilio the language switch: {first}")
+    a = await c.reply()
+    check("한국어" in a, f"and confirms in Korean: {a!r}")
+    await c.say("Alert me if Nvidia drops 5 percent")
+    a = await c.say("네")
+    check(a.startswith("저장했어요. 엔비디아가 하루에 5퍼센트 이상 떨어지면"), f"a Korean yes saves it: {a!r}")
+    await c.close()
+
+
 async def briefing_and_dashboard(http, fake):
     print("\n[4] Morning briefing call and the dashboard")
     h = {"Authorization": f"Bearer {ADMIN}"}
@@ -354,6 +417,7 @@ async def briefing_and_dashboard(http, fake):
     check(r.status_code == 200 and len(fake.calls.created) == before + 1 and fake.calls.created[-1]["to"] == OWNER,
           "briefing call goes to OWNER_PHONE")
     job, sid, twiml = await answer(http, fake.calls.created[-1])
+    check("Meta is" in twiml, "the briefing covers the owner's watchlist first")
     check("StockLens demo briefing" in twiml and "simulated" in twiml and 'welcomeGreetingInterruptible="none"' in twiml,
           "briefing opens with the day's moves and can't be cut off")
     c = await Relay.open(sid, "briefing")
@@ -385,8 +449,10 @@ async def main():
             check((await http.get(f"{BASE}/readyz")).status_code == 200, "server is up (/readyz)")
             await inbound(http)
             await owner_and_alert_call(http, fake)
-            await briefing_and_dashboard(http, fake)
             await price_alert_call(http, fake)
+            await owner_pin_call(http)
+            await korean_call(http)
+            await briefing_and_dashboard(http, fake)
     finally:
         server.should_exit = True
         await task

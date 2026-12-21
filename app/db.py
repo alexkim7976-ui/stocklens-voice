@@ -190,6 +190,20 @@ async def rate_allow(key: str, limit: int, window_s: int) -> bool:
     return await run(q)
 
 
+async def rate_count(key: str, window_s: int) -> int:
+    def q(conn):
+        return conn.execute("SELECT COUNT(*) FROM rate_events WHERE key=? AND created_at>?",
+                            (key, time.time() - window_s)).fetchone()[0]
+    return await run(q)
+
+
+async def rate_record(key: str) -> None:
+    def q(conn):
+        with tx(conn):
+            conn.execute("INSERT INTO rate_events (key, created_at) VALUES (?, ?)", (key, time.time()))
+    await run(q)
+
+
 async def ping() -> bool:
     return await run(lambda c: c.execute("SELECT 1").fetchone()[0] == 1)
 
@@ -280,6 +294,21 @@ async def claim_alerts_with_job(fired: list[dict], token: str, to_number: str) -
                     "INSERT INTO outbound_jobs (token, to_number, state, mode, context, created_at, updated_at) "
                     "VALUES (?, ?, 'queued', 'alert', ?, ?, ?)", (token, to_number, json.dumps(context), now, now))
             return won
+    return await run(q)
+
+
+async def list_watchlist(user_id: int) -> list[str]:
+    def q(conn):
+        return [r["symbol"] for r in conn.execute("SELECT symbol FROM watchlist WHERE user_id=? ORDER BY created_at, id",
+                                                  (user_id,))]
+    return await run(q)
+
+
+async def owner_watchlist_symbols(owner_phone: str) -> list[str]:
+    def q(conn):
+        return [r["symbol"] for r in conn.execute(
+            "SELECT w.symbol FROM watchlist w JOIN users u ON u.id = w.user_id WHERE u.kind='owner' AND u.phone=? "
+            "ORDER BY w.created_at, w.id", (owner_phone,))]
     return await run(q)
 
 
@@ -489,7 +518,8 @@ async def create_operation(op_id, user_id, call_sid, kind, payload_json, turn, t
     await run(q)
 
 
-async def commit_operation(op_id: str, user_id: int, call_sid: str, current_turn: int, max_alerts: int):
+async def commit_operation(op_id: str, user_id: int, call_sid: str, current_turn: int, max_alerts: int,
+                           max_watchlist: int = 10):
     """Atomically apply a proposed operation. Returns (status, details).
 
     The proposal must belong to this user and call, be unexpired, and have been
@@ -529,6 +559,16 @@ async def commit_operation(op_id: str, user_id: int, call_sid: str, current_turn
                     (user_id, p["symbol"], p["direction"], kind, p.get("threshold_pct"), p.get("target_price"),
                      now, now))
                 details = {"alert_id": cur.lastrowid, **p}
+            elif op["kind"] == "watch_add":
+                n = conn.execute("SELECT COUNT(*) FROM watchlist WHERE user_id=?", (user_id,)).fetchone()[0]
+                if n >= max_watchlist:
+                    return "watch_limit_reached", {"max": max_watchlist}
+                conn.execute("INSERT OR IGNORE INTO watchlist (user_id, symbol, created_at) VALUES (?, ?, ?)",
+                             (user_id, p["symbol"], now))
+                details = {"symbol": p["symbol"]}
+            elif op["kind"] == "watch_remove":
+                conn.execute("DELETE FROM watchlist WHERE user_id=? AND symbol=?", (user_id, p["symbol"]))
+                details = {"symbol": p["symbol"]}
             else:  # delete_alert
                 cur = conn.execute("UPDATE alerts SET status='deleted', updated_at=? "
                                    f"WHERE id=? AND user_id=? AND status IN {ACTIVE}",

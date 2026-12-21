@@ -159,7 +159,23 @@ def _server_config(base, get, auth, env):
         out.append(Check("owner_phone", "fail", f"OWNER_PHONE {cfg.get('owner_phone')} is outside ALLOWED_COUNTRY_CODES "
                                                 f"{cfg.get('allowed_country_codes')}: the server will refuse to call it"))
     else:
-        out.append(Check("owner_phone", "pass", f"OWNER_PHONE {cfg.get('owner_phone')} can be called"))
+        out.append(Check("owner_phone", "pass", f"OWNER_PHONE {cfg.get('owner_phone')} can be called"
+                         + ("; owner PIN is set, so calls from it can unlock the owner's alerts"
+                            if cfg.get("owner_pin_set") else "; no OWNER_PIN, so calls from it are guests")))
+    bi = cfg.get("barge_in")
+    if bi is None:
+        out.append(Check("barge_in", "warn", "the server is older than the barge-in settings (push and deploy)"))
+    else:
+        out.append(Check("barge_in", "info", ", ".join([
+            "backchannel ignored" if bi.get("ignore_backchannel") else "backchannel interrupts",
+            "echo filter on" if bi.get("echo_prompt_filtering") else "echo filter off",
+            "tokens-played on" if bi.get("report_tokens_played") else "tokens-played off",
+            f"sensitivity {bi.get('interrupt_sensitivity')}"]), {"barge_in": bi}))
+    ko = cfg.get("korean")
+    if ko is not None:
+        out.append(Check("korean", "info",
+                         f"Korean calls on (+82 callers, or say 'Korean please'), voice {ko.get('voice')}"
+                         if ko.get("enabled") else "Korean calls off (KOREAN_ENABLED=false)", {"korean": ko}))
     b = cfg.get("briefing", {})
     out.append(Check("briefing", "info",
                      (f"morning briefing ON, weekdays at {b.get('hour')}:00 {b.get('timezone')}" if b.get("enabled")

@@ -107,8 +107,13 @@ async def config():
         "owner_country_code": cc,
         "owner_phone_allowed": cc in s.allowed_countries,
         "owner_is_twilio_number": s.owner_phone == s.twilio_number,
+        "owner_pin_set": bool(s.owner_pin),          # whether, never the PIN
         "allowed_country_codes": sorted(s.allowed_countries),
         "watcher_enabled": s.watcher_enabled,
+        "korean": {"enabled": s.korean_enabled, "voice": s.korean_voice},
+        "barge_in": {"ignore_backchannel": s.ignore_backchannel, "echo_prompt_filtering": s.echo_prompt_filtering,
+                     "report_tokens_played": s.report_tokens_played,
+                     "interrupt_sensitivity": s.interrupt_sensitivity},
         "llm_warmup": s.llm_warmup,
         "briefing": {"enabled": s.briefing_enabled, "hour": s.briefing_hour, "timezone": s.quiet_tz,
                      "symbols": s.briefing_symbol_list},

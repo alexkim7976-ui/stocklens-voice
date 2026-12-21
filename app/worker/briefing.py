@@ -79,7 +79,9 @@ def briefing_note(context: dict) -> str:
 
 async def build_context(now: float) -> dict:
     s = get_settings()
-    symbols = list(dict.fromkeys(await db.owner_alert_symbols(s.owner_phone) + s.briefing_symbol_list))[:MAX_STOCKS]
+    # The owner's watchlist first, then their alert stocks, then BRIEFING_SYMBOLS.
+    symbols = list(dict.fromkeys(await db.owner_watchlist_symbols(s.owner_phone)
+                                 + await db.owner_alert_symbols(s.owner_phone) + s.briefing_symbol_list))[:MAX_STOCKS]
     scenario = await db.active_overrides()
     quotes = []
     for sym in symbols:

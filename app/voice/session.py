@@ -11,6 +11,8 @@ Design (V2 plan, section 05/07):
 import asyncio
 import contextlib
 import dataclasses
+import re
+import hmac
 import json
 import logging
 import statistics
@@ -20,11 +22,12 @@ from fastapi import WebSocket
 
 from app.agent.llm import LLM, Turn
 from app.agent.prompt import build_system_prompt
+from app.agent.i18n import KO_SYSTEM_NOTE, line
 from app.agent.speech import SpeechFilter, clean
 from app import db
 from app.agent import confirm
 from app.agent.router import plan, prefetch
-from app.agent.tools import MAX_ALERTS, WRITE_TOOLS, ToolContext, run_tool
+from app.agent.tools import MAX_ALERTS, MAX_WATCHLIST, WRITE_TOOLS, ToolContext, run_tool
 from app.config import get_settings
 from app.logutil import log_event
 
@@ -38,7 +41,40 @@ GOODBYE = "I need to wrap up this call now. Thanks for trying StockLens Voice. G
 
 DTMF_WORDS = {"1": "Yes", "2": "No"}
 
+PIN_MAX_FAILURES_PER_CALL = 3
+PIN_MAX_FAILURES_PER_DAY = 5
+DAY = 86_400
+
+GREETINGS_KO = {
+    "inbound": "안녕하세요, StockLens Voice예요. 시뮬레이션 데이터를 쓰는 데모 시장 도우미예요. 정보만 드리고 투자 조언은 "
+               "하지 않아요. 어떤 종목이 궁금하세요?",
+    "owner_inbound": "안녕하세요, StockLens Voice예요. 시뮬레이션 데이터를 쓰는 데모 시장 도우미예요. 정보만 드리고 투자 "
+                     "조언은 하지 않아요. 본인 알림을 관리하시려면 키패드로 PIN을 눌러 주세요. 아니면 종목을 물어보세요.",
+}
+
+_TO_KOREAN = re.compile(r"^(please |can you |could you )?((speak|talk|answer|reply|switch|change)( to| in)? |in |use )?"
+                        r"korean( please)?$|한국어")
+_TO_ENGLISH = re.compile(r"영어로|잉글리시|^(please )?(speak |in |switch to )?english( please)?$")
+
+
+def language_request(text: str, lang: str) -> str | None:
+    """'Korean please' in an English call -> 'ko'; '영어로 해 주세요' in a Korean call -> 'en'.
+    Only short requests count, so 'How is the Korean market doing?' is a normal question."""
+    t = re.sub(r"[^a-z가-힣 ]", " ", (text or "").lower())
+    t = re.sub(r"\s+", " ", t).strip()
+    if not t or len(t.split()) > 5:
+        return None
+    if lang == "en" and _TO_KOREAN.search(t):
+        return "ko"
+    if lang == "ko" and _TO_ENGLISH.search(t):
+        return "en"
+    return None
+
+
 GREETINGS = {
+    "owner_inbound": ("Hi, this is StockLens Voice, a demo market assistant using simulated data. "
+                      "I share information, not investment advice. To manage your own alerts, type your PIN "
+                      "on the keypad. Or just ask about a stock."),
     "inbound": ("Hi, this is StockLens Voice, a demo market assistant using simulated data. "
                 "I share information, not investment advice. Which stock are you curious about?"),
     "outbound_test": ("Hi, this is StockLens Voice calling for a quick test. "
@@ -50,8 +86,9 @@ class CallSession:
     def __init__(self, ws: WebSocket, call_sid: str, mode: str, llm: LLM,
                  user_id: int | None = None, can_call: bool = False,
                  greeting: str | None = None, extra_note: str = "",
-                 recent_symbols: list[str] | None = None) -> None:
+                 recent_symbols: list[str] | None = None, pin_entry: bool = False, lang: str = "en") -> None:
         self.ws = ws
+        self.lang = lang
         self.user_id = user_id
         self.call_sid = call_sid
         self.mode = mode
@@ -76,6 +113,8 @@ class CallSession:
         self.end_reason = "caller_hangup"
         self.last_user_text = ""
         self.interrupted_turns: set[int] = set()
+        self.info_counts: dict[str, int] = {}
+        self.pin_entry, self.pin_digits, self.pin_failures, self.verified_owner = pin_entry, "", 0, False   # Twilio 'info' messages by name (see ws.py)
         self.recent_symbols: list[str] = list(recent_symbols or [])   # alert calls start with the alerted stocks
         self.tool_ctx = (ToolContext(user_id=user_id, call_sid=call_sid, current_turn=lambda: self.turns,
                                      can_call=can_call, current_text=lambda: self.last_user_text)
@@ -154,6 +193,14 @@ class CallSession:
             return
         self._add("user", text)
         self.last_user_text = text
+        target = language_request(text, self.lang) if get_settings().korean_enabled else None
+        if target is not None:
+            self.lang = target
+            code = "ko-KR" if target == "ko" else "en-US"
+            self.out.put_nowait((None, {"type": "language", "ttsLanguage": code, "transcriptionLanguage": code}))
+            log_event(log, "language_switch", call=self.call_sid, lang=target)
+            await self._say(line("to_korean" if target == "ko" else "to_english", target))
+            return
         gen = self.generation
         self.task = asyncio.create_task(self._respond(gen, text, self.turns))
 
@@ -162,11 +209,70 @@ class CallSession:
         every rule for a spoken answer applies unchanged (very next turn only, read-back not
         cut off, nothing waiting = nothing saved). Other keys are ignored and do not use up
         the turn, so a slip of the finger doesn't make an open question go stale."""
+        if self._pin_open():
+            await self._pin_key((digit or "").strip())
+            return
         word = DTMF_WORDS.get((digit or "").strip())
         if word is None or self.ending:
             return
         log_event(log, "dtmf", call=self.call_sid, answer=word.lower())
         await self.on_prompt(word)
+
+    # ---------------- owner PIN ----------------
+
+    def _pin_open(self) -> bool:
+        """PIN keys are read only on a call from OWNER_PHONE, before the caller's first spoken
+        words, until it succeeds or fails PIN_MAX_FAILURES_PER_CALL times."""
+        return (self.pin_entry and not self.verified_owner and self.turns == 0 and not self.ending
+                and self.pin_failures < PIN_MAX_FAILURES_PER_CALL and bool(get_settings().owner_pin))
+
+    async def _pin_key(self, key: str) -> None:
+        if key == "*":
+            self.pin_digits = ""
+        elif key == "#":
+            if self.pin_digits:
+                await self._pin_submit()
+        elif len(key) == 1 and key.isdigit():
+            self.pin_digits = (self.pin_digits + key)[:8]
+            if len(self.pin_digits) >= len(get_settings().owner_pin):
+                await self._pin_submit()
+
+    async def _pin_submit(self) -> None:
+        """Never logs the digits. Constant-time comparison."""
+        s = get_settings()
+        typed, self.pin_digits = self.pin_digits, ""
+        if await db.rate_count("pin:fail", DAY) >= PIN_MAX_FAILURES_PER_DAY:
+            self.pin_failures = PIN_MAX_FAILURES_PER_CALL
+            log_event(log, "pin_locked", call=self.call_sid)
+            await self._say(line("pin_locked", self.lang))
+            return
+        if hmac.compare_digest(typed.encode(), s.owner_pin.encode()):
+            self.verified_owner = True
+            self._become_owner(await db.owner_user(s.owner_phone))
+            log_event(log, "pin_ok", call=self.call_sid)
+            await self._say(line("pin_ok", self.lang))
+            return
+        await db.rate_record("pin:fail")
+        self.pin_failures += 1
+        log_event(log, "pin_failed", call=self.call_sid, failures=self.pin_failures)
+        if self.pin_failures >= PIN_MAX_FAILURES_PER_CALL:
+            await self._say(line("pin_closed", self.lang))
+        else:
+            await self._say(line("pin_wrong", self.lang))
+
+    def _become_owner(self, user_id: int) -> None:
+        self.user_id = user_id
+        self.tool_ctx = ToolContext(user_id=user_id, call_sid=self.call_sid, current_turn=lambda: self.turns,
+                                    can_call=True, current_text=lambda: self.last_user_text)
+        self.system += ("\nThe caller typed the owner's PIN: this is the owner. Their alerts are real and "
+                        "will place calls to their phone.")
+
+    async def _say(self, text: str) -> None:
+        """A fixed line from the server (not the model)."""
+        gen, spoken = self.generation, clean(text, lang=self.lang)
+        self._emit(gen, spoken, False)
+        self._emit(gen, "", True)
+        self._add("assistant", spoken)
 
     def _late_interrupt(self) -> bool:
         """Twilio doesn't promise that the 'interrupt' for the agent's old reply arrives before
@@ -243,16 +349,16 @@ class CallSession:
             status = "cancelled"
         else:
             status, _ = await db.commit_operation(op["id"], self.tool_ctx.user_id, self.call_sid,
-                                                  turn, MAX_ALERTS)
+                                                  turn, MAX_ALERTS, MAX_WATCHLIST)
         log_event(log, "confirmation", call=self.call_sid, answer=answer, status=status)
         if status == "committed":
-            return confirm.describe(op["kind"], op["payload"], self.tool_ctx.can_call)
-        return confirm.REPLIES.get(status, "Sorry, I couldn't make that change.")
+            return confirm.describe(op["kind"], op["payload"], self.tool_ctx.can_call, self.lang)
+        return confirm.reply(status, self.lang)
 
     async def _respond(self, gen: int, text: str = "", turn: int | None = None) -> None:
         turn = self.turns if turn is None else turn
         t0 = time.perf_counter()
-        filt = SpeechFilter()
+        filt = SpeechFilter(self.lang)
         sent: list[str] = []
         self.streamed[gen] = ""
 
@@ -272,12 +378,12 @@ class CallSession:
             if direct is not None:
                 if gen != self.generation:
                     return
-                spoken = clean(direct)
+                spoken = clean(direct, lang=self.lang)
                 emit(spoken)
                 self._emit(gen, "", True)
                 self.reply_turn[gen] = self._add("assistant", spoken)
                 return
-            system = self.system
+            system = self.system + (KO_SYSTEM_NOTE if self.lang == "ko" else "")
             if self.tool_ctx is not None:
                 op = await db.pending_operation(self.tool_ctx.user_id, self.call_sid)
                 if op is not None:
@@ -319,7 +425,7 @@ class CallSession:
                     emit(filt.feed(chunk))
                 emit(filt.flush())
             if not sent:
-                emit(FALLBACK, measured=False)
+                emit(line("fallback", self.lang), measured=False)
             self._emit(gen, "", True)
             self.reply_turn[gen] = self._add("assistant", "".join(sent).strip())
         except asyncio.CancelledError:
@@ -328,9 +434,9 @@ class CallSession:
             log.warning("reply failed call=%s gen=%s err=%s", self.call_sid, gen, str(e)[:200])
             if gen == self.generation:
                 if not sent:
-                    emit(FALLBACK, measured=False)
+                    emit(line("fallback", self.lang), measured=False)
                 self._emit(gen, "", True)
-                self.reply_turn[gen] = self._add("assistant", "".join(sent).strip() or FALLBACK)
+                self.reply_turn[gen] = self._add("assistant", "".join(sent).strip() or line("fallback", self.lang))
 
     # ---------------- limits & shutdown ----------------
 
@@ -345,7 +451,7 @@ class CallSession:
         self.end_reason = reason
         self.generation += 1
         await self._stop_current()
-        self._emit(None, GOODBYE, True)
+        self._emit(None, line("goodbye", self.lang), True)
         self.out.put_nowait((None, {"type": "end", "handoffData": json.dumps({"reason": reason})}))
 
     def metrics(self) -> dict:
@@ -355,7 +461,7 @@ class CallSession:
         return {"turns": self.turns, "interrupts": self.interrupts,
                 "p50": round(p50, 1) if p50 is not None else None,
                 "p95": round(p95, 1) if p95 is not None else None,
-                "end_reason": self.end_reason}
+                "end_reason": self.end_reason, "info_messages": dict(self.info_counts)}
 
     async def close(self) -> None:
         self.generation += 1

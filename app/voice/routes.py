@@ -10,7 +10,7 @@ from app.logutil import log_event, mask_phone
 from app.market.mock import BASE
 from app.security import require_admin, require_twilio_form
 from app.voice.outbound import OutboundError, place_call
-from app.voice.session import GREETINGS
+from app.voice.session import GREETINGS, GREETINGS_KO
 from app.voice.twiml import hangup, relay_twiml, say_and_hangup
 from app.worker import briefing
 from app.worker.alert_watcher import alert_greeting, check_once
@@ -36,9 +36,14 @@ async def incoming(form: dict = Depends(require_twilio_form)):
             and await db.rate_allow("inbound:global", s.inbound_global_per_day, DAY)):
         log_event(log, "inbound_limited", caller=mask_phone(caller))
         return xml(say_and_hangup("The daily demo limit has been reached. Please try again tomorrow."))
-    await db.register_call(call_sid, "inbound", "inbound")
-    log_event(log, "inbound_call", call=call_sid, caller=mask_phone(caller))
-    return xml(relay_twiml(GREETINGS["inbound"], {"mode": "inbound"}))
+    # Caller ID can be spoofed, so the owner's number only OFFERS the PIN; the call stays a
+    # guest call until the PIN is typed (CallSession.on_dtmf).
+    mode = "owner_inbound" if s.owner_pin and caller == s.owner_phone else "inbound"
+    lang = "ko" if s.korean_enabled and caller.startswith("+82") else "en"
+    await db.register_call(call_sid, "inbound", mode)
+    log_event(log, "inbound_call", call=call_sid, caller=mask_phone(caller), mode=mode, lang=lang)
+    greeting = (GREETINGS_KO if lang == "ko" else GREETINGS)[mode]
+    return xml(relay_twiml(greeting, {"mode": mode, "lang": lang}, lang=lang))
 
 
 # ---------------- outbound ----------------
