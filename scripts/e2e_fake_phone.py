@@ -202,6 +202,25 @@ async def inbound(http):
     check("investment advice" in a and "deliberately long" not in a,
           f"after barge-in, no leftover words from the old reply: {a!r}")
 
+    await c.ws.send(json.dumps({"type": "prompt", "voicePrompt": "Tell me a long story", "last": True}))
+    first = json.loads(await c.ws.recv())
+    await asyncio.sleep(0.5)                                   # the story keeps coming
+    await c.ws.send(json.dumps({"type": "prompt", "voicePrompt": "How about Apple?", "last": True}))
+    await c.ws.send(json.dumps({"type": "interrupt", "utteranceUntilInterrupt": first.get("token", ""),
+                                "durationUntilInterruptMs": 300}))   # Twilio's interrupt arrives late
+    out = []
+    try:
+        while True:
+            msg = json.loads(await asyncio.wait_for(c.ws.recv(), 4))
+            out.append(msg.get("token", ""))
+            if msg.get("last") and "Apple" in "".join(out):
+                break
+    except asyncio.TimeoutError:
+        pass                                                   # no Apple answer: the check below fails
+    a = "".join(out)
+    check("Apple" in a.split("deliberately long")[-1],
+          f"interrupt that arrives after the new words: the new question is still answered: {a[-90:]!r}")
+
     a = await c.say("Alert me if Nvidia drops 5 percent")
     check("Should I save that" in a, f"alert is proposed, not saved: {a!r}")
     a = await c.say("Sure, tell me about Apple.")

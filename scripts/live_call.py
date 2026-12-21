@@ -127,6 +127,18 @@ class Relay:
         await self.ws.send(json.dumps({"type": "dtmf", "digit": digit}))
         return await self.reply(timeout)
 
+    async def reply_until(self, done, timeout: float = 25.0) -> str:
+        """Read replies until one satisfies `done` (leftovers of the cut-off reply may come
+        first and are skipped), or the time runs out. Returns the matching reply, or ''."""
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            text = await self.reply(end - time.monotonic())
+            if done(text):
+                return text
+            if not text:
+                break
+        return ""
+
     async def drain(self, quiet: float = 0.8) -> str:
         """After an interrupt, the server may already have sent the rest of the cut-off reply
         (a fast model sends a whole sentence in one chunk). Twilio drops those words; so do we,
@@ -193,6 +205,21 @@ async def _conversation(ws, c: "Relay", report: Report) -> None:
     a = await c.say("What is Microsoft's price?")
     report.check(bool(re.search(r"microsoft|msft", a, re.I)), "after barge-in it answers the new question",
                  soft=True)
+
+    # Twilio doesn't promise the order of 'interrupt' and the next 'prompt'. Send them the
+    # other way round: the new question must still be answered.
+    await ws.send(json.dumps({"type": "prompt", "voicePrompt": "Tell me about the history of the Nasdaq",
+                              "last": True}))
+    report.log("  caller › Tell me about the history of the Nasdaq")
+    first = await c.reply(stop_after_first=True)
+    report.log("  caller › How about Tesla?   (sent before Twilio's interrupt message)")
+    await ws.send(json.dumps({"type": "prompt", "voicePrompt": "How about Tesla?", "last": True}))
+    await ws.send(json.dumps({"type": "interrupt", "utteranceUntilInterrupt": first,
+                              "durationUntilInterruptMs": 400}))
+    a = await c.reply_until(lambda text: bool(re.search(r"tesla|tsla", text, re.I)))
+    report.check(bool(re.search(r"tesla|tsla", a, re.I)),
+                 "interrupt that arrives after the new words: the new question is still answered")
+    await c.drain()
 
     a = await c.say("Alert me if Apple drops 5 percent")
     report.check("?" in a, "an alert is proposed and needs a yes, not saved at once", soft=True)

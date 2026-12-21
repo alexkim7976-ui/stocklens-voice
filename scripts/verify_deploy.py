@@ -32,6 +32,7 @@ from datetime import datetime, timedelta, timezone
 import phonenumbers
 
 FINAL = {"completed", "busy", "no-answer", "failed", "canceled"}
+RECENT_CALLS = 5
 _PHONE = re.compile(r"(?:\+|%2B)?\d{8,15}")
 
 
@@ -185,7 +186,20 @@ def _dashboard(base, get, auth):
         detail += f", {not_closed} not closed"
     slow = lat["median_p50_ms"] is not None and lat["median_p50_ms"] > lat["target_ms"]
     return Check("dashboard", "warn" if slow else "pass", detail,
-                 {"totals": t, "latency": lat, "end_reasons": d.get("end_reasons", {}), "modes": d.get("modes", {})})
+                 {"totals": t, "latency": lat, "end_reasons": d.get("end_reasons", {}), "modes": d.get("modes", {}),
+                  "recent": d.get("recent", [])[:RECENT_CALLS]})
+
+
+def _recent_calls(dashboard: Check) -> Check:
+    """The last few calls one by one, as the server recorded them (turns, interruptions the
+    caller made that Twilio reported, time to first words, how it ended)."""
+    rows = dashboard.data.get("recent", [])
+    secs = lambda ms: "–" if ms is None else f"{ms / 1000:.2f} s"  # noqa: E731
+    lines = [f"{r.get('id')} {r.get('mode')}: {r.get('turns', 0)} turns, {r.get('interrupts', 0)} interruptions, "
+             f"first words {secs(r.get('p50_ms'))}, {'live' if r.get('live') else (r.get('end_reason') or '–')}"
+             for r in rows]
+    return Check("recent_calls", "info", ("last calls, newest first: " + " | ".join(lines)) if lines else "no calls yet",
+                 {"calls": rows})
 
 
 def _twilio(client, demo_number, since):
@@ -295,7 +309,8 @@ def run_checks(env: dict, get, client, head: str, repo: str | None, post=None, p
     checks = [_server(base, get), _commit(base, get, head), *_ci(get, head, repo, gh_token)]
     cfg_checks, _ = _server_config(base, get, auth, env)
     checks += cfg_checks
-    checks.append(_dashboard(base, get, auth))
+    dash = _dashboard(base, get, auth)
+    checks += [dash, _recent_calls(dash)]
     checks += _twilio(client, env.get("TWILIO_NUMBER", ""), since)
     if place:
         if any(c.name in ("server", "admin_token") and c.status == "fail" for c in checks):

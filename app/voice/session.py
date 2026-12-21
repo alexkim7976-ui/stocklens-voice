@@ -168,8 +168,19 @@ class CallSession:
         log_event(log, "dtmf", call=self.call_sid, answer=word.lower())
         await self.on_prompt(word)
 
+    def _late_interrupt(self) -> bool:
+        """Twilio doesn't promise that the 'interrupt' for the agent's old reply arrives before
+        the 'prompt' with the caller's new words. If the current reply hasn't said a word yet,
+        the caller can't be talking over it: the interrupt is about the reply before."""
+        return (not self.streamed.get(self.generation)
+                and len(self.history) >= 2 and self.history[-1].role == "user"
+                and self.history[-2].role == "assistant")
+
     async def on_interrupt(self, heard: str) -> None:
         heard = (heard or "").strip()
+        if self._late_interrupt():
+            await self._interrupt_previous_reply(heard)
+            return
         prev_gen = self.generation
         self.generation += 1                      # writer now drops prev_gen tokens
         self.interrupts += 1
@@ -194,6 +205,23 @@ class CallSession:
             return False
         prev = self.history[-2]
         return prev.role == "assistant" and prev.text.rstrip().endswith("?")
+
+    async def _interrupt_previous_reply(self, heard: str) -> None:
+        """A late interrupt: keep only what the caller heard of the previous reply, then answer
+        the current words again with that history. Restarting (instead of letting the reply
+        that already started go on) keeps the consent rules exact: a change the previous reply
+        proposed was cut off, so this turn's "yes" must not save it."""
+        self.interrupts += 1
+        self.interrupted_turns.add(self.turns - 1)
+        note = " (interrupted by caller)"
+        self.history[-2].text = (heard + note) if heard else "(caller interrupted right away)"
+        log_event(log, "late_interrupt", call=self.call_sid, gen=self.generation)
+        if self.ending:
+            return
+        self.generation += 1
+        await self._stop_current()
+        gen = self.generation
+        self.task = asyncio.create_task(self._respond(gen, self.last_user_text, self.turns))
 
     async def _answer_pending(self, text: str, turn: int) -> str | None:
         """If a change is waiting and the caller gave a clear yes/no, apply it here."""

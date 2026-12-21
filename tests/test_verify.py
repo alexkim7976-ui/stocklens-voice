@@ -278,3 +278,21 @@ def test_an_answered_call_the_server_never_heard_from_is_flagged():
     post = lambda url, **kw: Resp(200, {"ok": True, "call_sid": done.sid})  # noqa: E731
     c = by_name(run(client=twilio(fetched=[done]), post=post, place="test", sleep=lambda s: None))["real_call"]
     assert c.status == "warn" and "no record" in c.detail
+
+
+def test_recent_calls_are_listed_one_by_one_with_interruptions():
+    rows = [{"id": "…aaa111", "direction": "outbound", "mode": "outbound_test", "turns": 3, "interrupts": 0,
+             "p50_ms": 1500.0, "p95_ms": 2000.0, "end_reason": "caller_hangup", "live": False, "started_at": 1.0,
+             "duration_s": 40},
+            {"id": "…bbb222", "direction": "inbound", "mode": "inbound", "turns": 0, "interrupts": 0,
+             "p50_ms": None, "p95_ms": None, "end_reason": "not_closed", "live": False, "started_at": 0.5,
+             "duration_s": None}]
+    c = by_name(run(get=fake_get(stats={**STATS, "recent": rows})))["recent_calls"]
+    assert c.status == "info" and len(c.data["calls"]) == 2
+    assert "…aaa111 outbound_test: 3 turns, 0 interruptions, first words 1.50 s, caller_hangup" in c.detail
+    assert "…bbb222 inbound: 0 turns" in c.detail
+
+
+def test_recent_calls_are_capped_at_five():
+    rows = [{**STATS["recent"][0], "id": f"…{i:06d}"} for i in range(9)]
+    assert len(by_name(run(get=fake_get(stats={**STATS, "recent": rows})))["recent_calls"].data["calls"]) == 5
