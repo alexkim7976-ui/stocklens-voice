@@ -66,11 +66,6 @@ class Settings(BaseSettings):
     report_tokens_played: bool = True
     interrupt_sensitivity: str = "high"   # high | medium | low (Twilio's default is high)
 
-    # Korean calls: callers from +82 numbers are answered in Korean; "Korean please" switches.
-    korean_enabled: bool = True
-    korean_voice: str = "ko-KR-Chirp3-HD-Aoede"           # Google Chirp 3 HD
-    english_voice_for_korean_calls: str = "en-US-Chirp3-HD-Aoede"   # used if a Korean call switches to English
-
     # Local simulator only. Never allowed in prod.
     skip_twilio_signature: bool = False
 

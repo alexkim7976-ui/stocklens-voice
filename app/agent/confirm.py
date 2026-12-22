@@ -37,38 +37,6 @@ def _is_chain(words: list[str], phrases: set[tuple[str, ...]]) -> bool:
     return len(words) in reach
 
 
-_HANGUL = re.compile(r"[가-힣]")
-KO_YES = {"네", "예", "응", "좋아", "좋아요", "저장", "저장해", "저장해요", "저장해줘", "저장해 주세요", "맞아", "맞아요",
-          "그래", "그래요", "부탁해요", "그렇게 해 주세요", "그렇게 해줘", "해 주세요", "네네"}
-KO_NO = {"아니", "아니요", "아니오", "아뇨", "취소", "취소해", "취소해요", "취소해줘", "취소해 주세요", "됐어", "됐어요",
-         "하지 마", "하지 마세요", "하지마", "싫어요"}
-_KO_SOFT = {"음", "어", "저", "그럼", "감사합니다", "고마워요"}
-_KO_AFFIRM = {"네", "예", "응", "좋아", "좋아요", "저장", "저장해", "저장해요", "저장해줘", "맞아", "맞아요", "그래", "그래요",
-              "부탁해요", "네네"}
-_KO_FILLER = {"주세요", "해", "해줘", "해요", "그렇게", "음", "어", "저", "그럼", "감사합니다", "고마워요"}
-
-
-def _ko_words(text: str) -> list[str]:
-    return re.sub(r"[^가-힣a-z0-9 ]", " ", text.lower()).split()
-
-
-def _classify_ko(text: str) -> str | None:
-    if re.search(r"\d", text):
-        return None
-    words = _ko_words(text)
-    while words and words[0] in _KO_SOFT:
-        words = words[1:]
-    while words and words[-1] in _KO_SOFT:
-        words = words[:-1]
-    if not words or len(words) > _MAX_CHAIN_WORDS:
-        return None
-    if _is_chain(words, {tuple(p.split()) for p in KO_YES}):
-        return "yes"
-    if _is_chain(words, {tuple(p.split()) for p in KO_NO}):
-        return "no"
-    return None
-
-
 def classify(text: str) -> str | None:
     """A clear yes or no the server can act on without the model, else None.
 
@@ -76,8 +44,6 @@ def classify(text: str) -> str | None:
     mean the same thing ("No, never mind", "Yes please, save it"), with soft words like "um"
     or "thanks" around it. Anything with a number, another request, or mixed yes and no goes
     to the model, which can only confirm through the stricter has_consent check."""
-    if _HANGUL.search(text or ""):
-        return _classify_ko(text)
     t = re.sub(r"[^a-z' ]", " ", text.lower())
     t = re.sub(r"\s+", " ", t).strip()
     if not t or re.search(r"\d", text):
@@ -122,10 +88,6 @@ def has_consent(text: str | None) -> bool:
     asks the caller again."""
     if not text or "?" in text or re.search(r"\d", text):
         return False
-    if _HANGUL.search(text):
-        words = _ko_words(text)
-        return (0 < len(words) <= 8 and all(w in _KO_AFFIRM or w in _KO_FILLER for w in words)
-                and any(w in _KO_AFFIRM for w in words))
     words = re.sub(r"[^a-z' ]", " ", text.lower()).split()
     if not words or len(words) > 8:
         return False
@@ -135,30 +97,8 @@ def has_consent(text: str | None) -> bool:
     return bool(set(words) & _AFFIRM_WORDS) or any(p in joined for p in _AFFIRM_PHRASES)
 
 
-def _describe_ko(kind: str, p: dict, can_call: bool) -> str:
-    from app.agent.i18n import KO_NAMES, josa
-    name = KO_NAMES.get(p.get("symbol", ""), p.get("symbol", ""))
-    if kind == "create_alert":
-        if p.get("target_price") is not None:
-            side = "이상" if p["direction"] == "up" else "이하"
-            cond = f"{name} 가격이 {p['target_price']:g}달러 {josa(side, '이/가')} 되면"
-        else:
-            verb = {"up": "오르면", "down": "떨어지면", "either": "움직이면"}[p["direction"]]
-            cond = f"{josa(name, '이/가')} 하루에 {p['threshold_pct']:g}퍼센트 이상 {verb}"
-        if can_call:
-            return f"저장했어요. {cond} 전화드릴게요."
-        return f"저장했어요. {cond} 알려 드리는 데모 알림이에요. 이 데모에서는 주인 휴대폰으로만 알림 전화가 가요."
-    if kind == "watch_add":
-        return f"{josa(name, '을/를')} 관심 종목에 추가했어요."
-    if kind == "watch_remove":
-        return f"{josa(name, '을/를')} 관심 종목에서 뺐어요."
-    return "그 알림을 지웠어요."
-
-
-def describe(kind: str, payload_json: str, can_call: bool, lang: str = "en") -> str:
+def describe(kind: str, payload_json: str, can_call: bool) -> str:
     p = json.loads(payload_json)
-    if lang == "ko":
-        return _describe_ko(kind, p, can_call)
     if kind == "create_alert":
         from app.agent.tools import alert_condition   # tools imports this module
         cond = alert_condition(p).replace("reaches", "rises to")
@@ -188,9 +128,9 @@ def pending_summary(kind: str, payload_json: str) -> str:
     return f"delete alert {p['alert_id']}"
 
 
-def reply(status: str, lang: str = "en") -> str:
+def reply(status: str) -> str:
     from app.agent.i18n import LINES, line
-    return line(status if status in LINES else "change_failed", lang)
+    return line(status if status in LINES else "change_failed")
 
 
 REPLIES = {

@@ -28,9 +28,6 @@ Google Gemini and FastAPI.
 
 You can interrupt the agent at any time, and it stops mid-sentence.
 
-**Korean (한국어).** Calls from Korean (+82) numbers are answered in Korean. In an English call, say "Korean
-please" to switch; in a Korean call, say "영어로" to switch back. "네" / "아니요" and keys 1 / 2 work as yes and
-no. Alert and briefing calls placed by StockLens are in English for now.
 
 Each demo call gets its own private guest account, so callers never see each other's alerts.
 In the public demo, alert *calls* go only to the project owner's verified phone (see [Safety](#security-and-safety)).

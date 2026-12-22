@@ -83,8 +83,6 @@ async def ws_endpoint(ws: WebSocket):
     session = CallSession(ws, call_sid, call["mode"], ws.app.state.llm, user_id=user_id,
                           can_call=call["mode"] not in ("inbound", "owner_inbound"),   # owner calls only
                           pin_entry=call["mode"] == "owner_inbound",
-                          lang="ko" if (get_settings().korean_enabled and call["mode"] in ("inbound", "owner_inbound")
-                                        and (setup.get("customParameters") or {}).get("lang") == "ko") else "en",
                           greeting=greeting, extra_note=note, recent_symbols=symbols)
     warm = getattr(ws.app.state.llm, "warm", None)
     warmer = asyncio.create_task(_warm(warm, session.system)) if warm and get_settings().llm_warmup else None

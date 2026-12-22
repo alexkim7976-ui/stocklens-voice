@@ -11,7 +11,6 @@ Normalization lives here, not in the prompt, so speech is the same every time:
 """
 import re
 
-from app.agent.i18n import KO_NAMES
 from app.market.mock import NAMES, STOCKS
 
 _URL = re.compile(r"(https?://|www\.)\S+", re.IGNORECASE)
@@ -23,10 +22,6 @@ _PERCENT = re.compile(r"(?<![\w.])([+\-−])?(\d+(?:\.\d+)?)\s?%")
 # Stock tickers plus the two market ETFs; sector ETFs are rarely said aloud.
 _SPOKEN_NAMES = {t: NAMES[t] for t in (*STOCKS, "SPY", "QQQ") if NAMES[t] != t}
 _SPOKEN_NAMES.update({"SPY": "the S and P 500", "QQQ": "the Nasdaq 100"})
-# Korean text glues particles to words ("NVDA는", "$134.49예요"), and \b treats Hangul as a word
-# character, so these patterns look only at Latin letters and digits around the match.
-_TICKER_KO = re.compile(r"(?<![A-Za-z])(" + "|".join(sorted(KO_NAMES, key=len, reverse=True)) + r")(?![A-Za-z])")
-_DOLLARS_KO = re.compile(r"\$(\d{1,3}(?:,\d{3})*|\d+)(?:\.(\d{1,2}))?(?!\d)")
 _TICKER = re.compile(r"\b(" + "|".join(sorted(_SPOKEN_NAMES, key=len, reverse=True)) + r")\b")
 
 
@@ -54,38 +49,20 @@ def normalize(text: str, before: str = "") -> str:
     return _TICKER.sub(lambda m: _SPOKEN_NAMES[m.group(1)], text)
 
 
-def normalize_ko(text: str) -> str:
-    """Korean calls: "$134.49" -> "134.49달러", "-6.2%" -> "6.2퍼센트 하락", NVDA -> 엔비디아.
-    Korean TTS reads digits well, so numbers stay digits."""
-    def dollars(m: re.Match) -> str:
-        cents = (m.group(2) or "").ljust(2, "0") if m.group(2) else ""
-        return f"{m.group(1)}{'.' + cents if cents and cents != '00' else ''}달러"
-
-    def percent(m: re.Match) -> str:
-        value = f"{float(m.group(2)):.1f}".rstrip("0").rstrip(".")
-        word = {"+": " 상승", "-": " 하락", "−": " 하락"}.get(m.group(1) or "", "")
-        return f"{value}퍼센트{word}"
-
-    text = _DOLLARS_KO.sub(dollars, text)
-    text = _PERCENT.sub(percent, text)
-    return _TICKER_KO.sub(lambda m: KO_NAMES[m.group(1)], text)
-
-
-def clean(text: str, before: str = "", lang: str = "en") -> str:
+def clean(text: str, before: str = "") -> str:
     text = _URL.sub("", text)
     text = _MD.sub("", text)
     text = text.replace("\n", " ")
-    return _SPACES.sub(" ", normalize_ko(text) if lang == "ko" else normalize(text, before))
+    return _SPACES.sub(" ", normalize(text, before))
 
 
 class SpeechFilter:
-    def __init__(self, lang: str = "en") -> None:
-        self.lang = lang
+    def __init__(self) -> None:
         self._buf = ""
         self._said = ""   # tail of what was already released, for context
 
     def _release(self, text: str) -> str:
-        out = clean(text, self._said, self.lang)
+        out = clean(text, self._said)
         self._said = (self._said + out)[-40:]
         return out
 

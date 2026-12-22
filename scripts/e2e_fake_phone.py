@@ -387,28 +387,6 @@ async def owner_pin_call(http):
     await c.close()
 
 
-async def korean_call(http):
-    print("\n[7] Korean: a +82 caller is greeted in Korean; 'Korean please' switches; '네' saves")
-    sid = "CA" + secrets.token_hex(16)
-    twiml = (await post_signed(http, "/voice/incoming", {"CallSid": sid, "AccountSid": ACCOUNT,
-                                                         "From": "+821055501234"})).text
-    check('language="ko-KR"' in twiml and "안녕하세요" in twiml, "a +82 caller gets a Korean call")
-
-    sid = "CA" + secrets.token_hex(16)
-    await post_signed(http, "/voice/incoming", {"CallSid": sid, "AccountSid": ACCOUNT, "From": "+12025550166"})
-    c = await Relay.open(sid, "inbound")
-    await c.ws.send(json.dumps({"type": "prompt", "voicePrompt": "Korean please", "last": True}))
-    first = json.loads(await asyncio.wait_for(c.ws.recv(), 5))
-    check(first == {"type": "language", "ttsLanguage": "ko-KR", "transcriptionLanguage": "ko-KR"},
-          f"'Korean please' sends Twilio the language switch: {first}")
-    a = await c.reply()
-    check("한국어" in a, f"and confirms in Korean: {a!r}")
-    await c.say("Alert me if Nvidia drops 5 percent")
-    a = await c.say("네")
-    check(a.startswith("저장했어요. 엔비디아가 하루에 5퍼센트 이상 떨어지면"), f"a Korean yes saves it: {a!r}")
-    await c.close()
-
-
 async def briefing_and_dashboard(http, fake):
     print("\n[4] Morning briefing call and the dashboard")
     h = {"Authorization": f"Bearer {ADMIN}"}
@@ -451,7 +429,6 @@ async def main():
             await owner_and_alert_call(http, fake)
             await price_alert_call(http, fake)
             await owner_pin_call(http)
-            await korean_call(http)
             await briefing_and_dashboard(http, fake)
     finally:
         server.should_exit = True

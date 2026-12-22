@@ -110,7 +110,6 @@ async def config():
         "owner_pin_set": bool(s.owner_pin),          # whether, never the PIN
         "allowed_country_codes": sorted(s.allowed_countries),
         "watcher_enabled": s.watcher_enabled,
-        "korean": {"enabled": s.korean_enabled, "voice": s.korean_voice},
         "barge_in": {"ignore_backchannel": s.ignore_backchannel, "echo_prompt_filtering": s.echo_prompt_filtering,
                      "report_tokens_played": s.report_tokens_played,
                      "interrupt_sensitivity": s.interrupt_sensitivity},

@@ -171,11 +171,6 @@ def _server_config(base, get, auth, env):
             "echo filter on" if bi.get("echo_prompt_filtering") else "echo filter off",
             "tokens-played on" if bi.get("report_tokens_played") else "tokens-played off",
             f"sensitivity {bi.get('interrupt_sensitivity')}"]), {"barge_in": bi}))
-    ko = cfg.get("korean")
-    if ko is not None:
-        out.append(Check("korean", "info",
-                         f"Korean calls on (+82 callers, or say 'Korean please'), voice {ko.get('voice')}"
-                         if ko.get("enabled") else "Korean calls off (KOREAN_ENABLED=false)", {"korean": ko}))
     b = cfg.get("briefing", {})
     out.append(Check("briefing", "info",
                      (f"morning briefing ON, weekdays at {b.get('hour')}:00 {b.get('timezone')}" if b.get("enabled")
