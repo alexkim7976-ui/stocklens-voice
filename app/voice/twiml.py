@@ -26,6 +26,8 @@ def relay_twiml(greeting: str, params: dict[str, str], greeting_interruptible: s
         extra["ignoreBackchannel"] = True       # "uh-huh", "yeah" don't cut the agent off
     if s.echo_prompt_filtering:
         extra["echo_prompt_filtering"] = True   # the agent's own voice via a speakerphone isn't the caller
+    if s.partial_prompts:
+        extra["partial_prompts"] = True         # words while the caller talks: lookups start early
     if s.report_tokens_played:
         extra["events"] = "tokens-played"       # Twilio reports what it played (see ws.py: info messages)
     relay = connect.conversation_relay(

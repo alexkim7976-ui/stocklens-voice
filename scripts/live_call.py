@@ -263,6 +263,22 @@ async def _conversation_steps(ws, c: "Relay", report: Report) -> None:
         a = await c.say("What alerts do I have?")
         report.check(lists_alert_for(a, ("tesla", "tsla")), "the saved Tesla alert is listed", soft=True)
 
+    # New tools with the real model: comparison, the week, demo holdings (cancelled with 2).
+    await c.ws.send(json.dumps({"type": "prompt", "voicePrompt": "Compare Nvidia", "last": False}))  # partial words
+    a = await c.say("Compare Nvidia and AMD")
+    report.check(bool(re.search(r"nvidia|nvda", a, re.I)) and bool(re.search(r"\bamd\b", a, re.I)),
+                 "a comparison names both stocks", soft=True)
+    report.check(speakable(a), "comparison reply is speakable")
+    a = await c.say("How did Tesla do this week?")
+    report.check(bool(re.search(r"week", a, re.I)) and bool(re.search(r"\d", a)), "the week's move is given",
+                 soft=True)
+    a = await c.say("I have 10 shares of Nvidia")
+    proposed = "?" in a and bool(re.search(r"\b10\b|ten", a, re.I))
+    report.check(proposed, "a demo holding is proposed and needs a yes", soft=True)
+    if proposed:
+        a = await c.press("2")
+        report.check(a.startswith("Okay, I won't make that change"), "pressing 2 cancels the holding")
+
 
 async def run(base: str, env: dict[str, str], report: Report) -> None:
     sid, token = env.get("TWILIO_ACCOUNT_SID", ""), env.get("TWILIO_AUTH_TOKEN", "")

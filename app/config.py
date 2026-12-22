@@ -66,6 +66,15 @@ class Settings(BaseSettings):
     report_tokens_played: bool = True
     interrupt_sensitivity: str = "high"   # high | medium | low (Twilio's default is high)
 
+    # Faster first words: Twilio sends the caller's words while they are still talking, and the
+    # server starts the market lookups early (CallSession.on_partial).
+    partial_prompts: bool = True
+
+    # Call summary email after owner calls (Twilio SendGrid). Off unless all three are set.
+    sendgrid_api_key: str = ""
+    summary_email_to: str = ""
+    summary_email_from: str = ""
+
     # Local simulator only. Never allowed in prod.
     skip_twilio_signature: bool = False
 
@@ -111,6 +120,9 @@ class Settings(BaseSettings):
             raise ValueError("OWNER_PIN must be 4 to 8 digits")
         if self.interrupt_sensitivity not in ("high", "medium", "low"):
             raise ValueError("INTERRUPT_SENSITIVITY must be high, medium or low")
+        for addr in (self.summary_email_to, self.summary_email_from):
+            if addr and ("@" not in addr or " " in addr or len(addr) > 254):
+                raise ValueError("SUMMARY_EMAIL_TO and SUMMARY_EMAIL_FROM must be email addresses")
         if self.machine_detection not in ("Enable", "off"):
             raise ValueError("MACHINE_DETECTION must be 'Enable' or 'off'")
         return self

@@ -7,7 +7,7 @@ from app import db
 from app.agent.tools import normalize_symbol
 from app.config import get_settings
 from app.logutil import log_event, mask_phone
-from app.market.mock import BASE
+from app.market.mock import BASE, STOCKS
 from app.security import require_admin, require_twilio_form
 from app.voice.outbound import OutboundError, place_call
 from app.voice.session import GREETINGS
@@ -101,6 +101,10 @@ async def status(job: str = "", form: dict = Depends(require_twilio_form)):
             ids = [a["id"] for a in info["context"].get("alerts", [])]
             await db.finish_alert_call(ids, answered, s.alert_max_attempts, s.alert_retry_minutes * 60,
                                        job_token=job)
+            if answered:
+                await db.alerts_heard(ids)          # anything missed earlier was just heard
+            else:
+                await db.record_missed(job)         # read to the owner after their PIN
             log_event(log, "alert_call_closed", alerts=ids, answered=answered, status=final)
     log_event(log, "call_status", call=form.get("CallSid", ""), status=final,
               duration=form.get("CallDuration"))
@@ -156,6 +160,29 @@ async def briefing_call_now(request: Request):
     if result["briefing"] == "failed":
         raise HTTPException(status_code=502, detail=result["error"])
     return {"ok": True, **result}
+
+
+@router.post("/admin/demo/alert", dependencies=[Depends(require_admin)])
+async def demo_alert(request: Request, symbol: str = Body(...), change_pct: float = Body(...),
+                     minutes: int = Body(30)):
+    """The whole alert demo in one press (the dashboard's button): a market event for the stock,
+    an owner alert for it if there is none, re-arm it if it already fired, then one watcher pass
+    that ignores quiet hours. Still only calls OWNER_PHONE, under the daily outbound limit."""
+    sym = normalize_symbol(symbol)
+    if sym not in STOCKS:
+        raise HTTPException(status_code=400, detail="pick one of the demo stocks")
+    if not (1 <= abs(change_pct) <= 30) or not (1 <= minutes <= 240):
+        raise HTTPException(status_code=400, detail="change_pct must be 1..30 either way and minutes 1..240")
+    s = get_settings()
+    uid = await db.owner_user(s.owner_phone)
+    created = await db.ensure_demo_alert(uid, sym, "down" if change_pct < 0 else "up",
+                                         float(max(1, min(5, int(abs(change_pct))))))
+    await db.set_override(sym, change_pct, minutes)
+    reset = await db.reset_demo_alerts(s.owner_phone, sym)
+    results = await check_once(_twilio_client(request), force=True)
+    log_event(log, "demo_alert", symbol=sym, change_pct=change_pct, alert_created=created)
+    return {"ok": True, "symbol": sym, "change_pct": change_pct, "alert_created": created, "reset": reset,
+            "results": results}
 
 
 @router.post("/voice/ended")

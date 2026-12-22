@@ -59,6 +59,18 @@
   #tip { position: fixed; pointer-events: none; background: var(--text); color: var(--surface); border-radius: 8px;
          padding: 6px 9px; font-size: 12px; line-height: 1.35; z-index: 5; max-width: 240px; white-space: pre-line; }
   #msg { min-height: 1.4em; }
+  .demo { margin-bottom: 12px; }
+  .demo .bar { margin: 0 0 8px; }
+  .demo input { min-width: 0; width: 90px; }
+  .demo button.primary { background: var(--series); color: #fff; border-color: var(--series); }
+  #demo-out { min-height: 1.4em; }
+  button.link { border: 0; background: none; padding: 0; font-weight: 400; color: var(--series);
+                text-decoration: underline; font-variant-numeric: tabular-nums; }
+  .ev { display: grid; grid-template-columns: 80px 140px 1fr; gap: 8px; padding: 4px 0;
+        border-bottom: 1px solid var(--line); font-size: 13px; }
+  .ev:last-child { border-bottom: 0; }
+  .ev .t { text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .ev.warn .k { color: var(--critical); font-weight: 600; }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -83,6 +95,27 @@
   <div id="msg" class="small muted" role="status">The token stays in this tab's memory only. It is never stored or put in the address.</div>
 
   <div id="content" hidden>
+    <section class="card demo" aria-label="Demo controls">
+      <h2>Demo controls <span class="muted">(simulated market; calls go only to the owner's phone)</span></h2>
+      <div class="bar">
+        <label class="small muted" for="demo-symbol">Stock</label>
+        <select id="demo-symbol">
+          <option>NVDA</option><option>AAPL</option><option>MSFT</option><option>GOOGL</option><option>AMZN</option>
+          <option>META</option><option>TSLA</option><option>NFLX</option><option>AMD</option><option>JPM</option>
+        </select>
+        <label class="small muted" for="demo-move">Move today (%)</label>
+        <input id="demo-move" type="number" step="0.1" min="-30" max="30" value="-6.2">
+        <button id="demo-alert" class="primary" type="button">Run alert demo</button>
+      </div>
+      <div class="bar">
+        <button id="demo-briefing" type="button">Briefing call now</button>
+        <button id="demo-test-call" type="button">Test call</button>
+        <button id="demo-clear" type="button">Clear market events</button>
+      </div>
+      <div id="demo-out" class="small muted" role="status">“Run alert demo” sets the move, creates or re-arms the
+        owner's alert for that stock, and runs the alert check once.</div>
+    </section>
+
     <section class="tiles" aria-label="Summary">
       <div class="card tile hero"><div class="label">Time to first words, typical call</div>
         <div class="value" id="t-p50">–</div><div class="note" id="t-p50-note"></div></div>
@@ -119,6 +152,13 @@
           <tbody id="rows"></tbody>
         </table>
       </div>
+      <div class="small muted">Select a call id to see its timeline.</div>
+    </section>
+
+    <section class="card" id="timeline-card" hidden>
+      <h2 id="timeline-h">Call timeline</h2>
+      <div id="timeline" class="small"></div>
+      <div class="small muted">Times from when the call connected. Only timings and labels are kept, never what was said.</div>
     </section>
   </div>
 </main>
@@ -248,10 +288,18 @@
     }
     for (const c of d.recent) {
       const tr = el("tr");
-      const cells = [[when(c.started_at)], [c.id], [c.mode === c.direction ? c.mode : `${c.direction} · ${c.mode.replace(/_/g, " ")}`], [dur(c.duration_s), 1], [c.turns, 1],
+      const cells = [[when(c.started_at)], [null], [c.mode === c.direction ? c.mode : `${c.direction} · ${c.mode.replace(/_/g, " ")}`], [dur(c.duration_s), 1], [c.turns, 1],
         [c.interrupts, 1], [ms(c.p50_ms) + (c.p50_ms != null && c.p50_ms > lat.target_ms ? " ▲" : ""), 1],
         [ms(c.p95_ms), 1], [c.live ? "Live now" : (c.end_reason ? label(c.end_reason) : "–")]];
-      for (const [text, num] of cells) tr.appendChild(el("td", num ? "num" : "", String(text)));
+      for (const [text, num] of cells) {
+        if (text === null) {
+          const td = el("td"), b = el("button", "link", c.id);
+          b.type = "button";
+          b.setAttribute("aria-label", "Show the timeline of call " + c.id);
+          b.addEventListener("click", () => showTimeline(c.id));
+          td.appendChild(b); tr.appendChild(td);
+        } else tr.appendChild(el("td", num ? "num" : "", String(text)));
+      }
       rows.appendChild(tr);
     }
     $("updated").textContent = `Last ${d.window_days} day${d.window_days > 1 ? "s" : ""} · updated `
@@ -276,6 +324,71 @@
       $("msg").textContent = "Could not load the numbers (" + e.message + "). Retrying on the next refresh.";
     }
   }
+
+  const EVENTS = { connected: "Connected", caller_spoke: "Caller spoke", first_words: "First words out",
+                   reply_done: "Reply finished", interrupt: "Caller interrupted", late_interrupt: "Interrupted (late)",
+                   keypad: "Keypad", pin: "PIN", confirmation: "Change answered", prefetch_hit: "Early lookup used",
+                   ended: "Ended" };
+  function detailText(e) {
+    const d = e.detail || {};
+    if (e.kind === "first_words") return ms(d.ms) + " after the caller" + (d.over ? " ▲ over target" : "");
+    return Object.keys(d).map((k) => k.replace(/_/g, " ") + " " + d[k]).join(" · ");
+  }
+  async function showTimeline(id) {
+    const card = $("timeline-card"), box = $("timeline");
+    card.hidden = false; clear(box);
+    $("timeline-h").textContent = "Call timeline " + id;
+    box.appendChild(el("div", "muted", "Loading…"));
+    try {
+      const r = await fetch("/admin/calls/" + encodeURIComponent(id.replace(/^…/, "")) + "/timeline",
+        { headers: { Authorization: "Bearer " + token }, cache: "no-store", credentials: "omit" });
+      clear(box);
+      if (r.status === 404) { box.appendChild(el("div", "muted", "No timeline for this call (older than this feature, or still live).")); return; }
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      const d = await r.json();
+      if (!d.events.length) box.appendChild(el("div", "muted", "No events recorded."));
+      for (const e of d.events) {
+        const row = el("div", "ev" + (e.kind.includes("interrupt") || (e.detail && e.detail.over) ? " warn" : ""));
+        row.appendChild(el("span", "t", "+" + (e.t_ms / 1000).toFixed(2) + " s"));
+        row.appendChild(el("span", "k", EVENTS[e.kind] || label(e.kind)));
+        row.appendChild(el("span", "", detailText(e)));
+        box.appendChild(row);
+      }
+    } catch (err) { clear(box); box.appendChild(el("div", "muted", "Could not load the timeline (" + err.message + ").")); }
+  }
+
+  async function demo(path, body, method, ask) {
+    if (!token) { $("demo-out").textContent = "Paste the admin token and press Show first."; return; }
+    if (ask && !window.confirm(ask)) return;
+    $("demo-out").textContent = "Working…";
+    try {
+      const r = await fetch(path, { method: method || "POST", credentials: "omit", cache: "no-store",
+        headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+        body: body ? JSON.stringify(body) : undefined });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) { $("demo-out").textContent = "Refused (HTTP " + r.status + "): " + (d.detail || "error"); return; }
+      $("demo-out").textContent = summarizeDemo(d);
+      setTimeout(() => load(true), 1500);
+    } catch (e) { $("demo-out").textContent = "Request failed: " + e.message; }
+  }
+  function summarizeDemo(d) {
+    if (d.results) {
+      const placed = d.results.filter((x) => x.call).length, err = d.results.find((x) => x.error);
+      return `${d.symbol} ${d.change_pct > 0 ? "+" : ""}${d.change_pct}% set` + (d.alert_created ? ", owner alert created" : "")
+        + (placed ? ". Calling the owner's phone now." : err ? ". No call: " + err.error : ". No alert fired (check its direction and size).");
+    }
+    if (d.call_sid || d.call) return "Calling the owner's phone now.";
+    return "Done.";
+  }
+  const CALL = "This places a real phone call to the owner's phone. Continue?";
+  $("demo-alert").addEventListener("click", () => {
+    const move = parseFloat($("demo-move").value);
+    if (!(Math.abs(move) >= 1 && Math.abs(move) <= 30)) { $("demo-out").textContent = "Pick a move between 1% and 30%, up or down."; return; }
+    demo("/admin/demo/alert", { symbol: $("demo-symbol").value, change_pct: move }, "POST", CALL);
+  });
+  $("demo-briefing").addEventListener("click", () => demo("/admin/briefing/call-now", null, "POST", CALL));
+  $("demo-test-call").addEventListener("click", () => demo("/admin/call", {}, "POST", CALL));
+  $("demo-clear").addEventListener("click", () => demo("/admin/market", null, "DELETE"));
 
   function start() {
     const typed = $("token").value.trim();

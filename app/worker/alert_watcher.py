@@ -89,6 +89,21 @@ def alert_greeting(context: dict) -> str:
     return clean(f"StockLens demo alert. In simulated data, {moves}{today}, {why}. {offer}")
 
 
+def missed_summary(items: list[dict]) -> str:
+    """Alerts whose call nobody answered, for the owner's next PIN call (three at most)."""
+    if not items:
+        return ""
+    parts = []
+    for a in items[:3]:
+        if a.get("target_price") is not None:
+            parts.append(f"{a['symbol']} was at ${a['price']:.2f}, past your alert at ${a['target_price']:.2f}")
+        else:
+            word = "down" if a["change_pct"] < 0 else "up"
+            parts.append(f"{a['symbol']} was {word} {abs(a['change_pct']):.1f}%, past your {a['threshold_pct']:g}% alert")
+    calls = "an alert call" if len(items) == 1 else "alert calls"
+    return (f"While you were away, {calls} didn't reach you: in simulated data, " + ", and ".join(parts) + ".")
+
+
 def alert_note(context: dict) -> str:
     """Told to the model on an alert call so it knows why it called."""
     def rule(a: dict) -> str:

@@ -177,6 +177,17 @@ def _server_config(base, get, auth, env):
                       else "morning briefing is OFF (BRIEFING_ENABLED=false)") + f", stocks {b.get('symbols')}",
                      {"briefing": b, "watcher_enabled": cfg.get("watcher_enabled"), "llm_warmup": cfg.get("llm_warmup"),
                       "env": cfg.get("env")}))
+    if "partial_prompts" not in cfg:
+        out.append(Check("features", "warn", "the server is older than partial prompts and the summary email "
+                                             "(push and deploy)"))
+    else:
+        mail = cfg.get("email_summary") or {}
+        out.append(Check("features", "info", ", ".join([
+            "partial prompts ON (lookups start while the caller talks)" if cfg["partial_prompts"]
+            else "partial prompts OFF",
+            f"call summary email ON to {mail.get('to')}" if mail.get("enabled")
+            else "call summary email OFF (set SENDGRID_API_KEY, SUMMARY_EMAIL_TO, SUMMARY_EMAIL_FROM)"]),
+            {"partial_prompts": cfg["partial_prompts"], "email_summary": mail}))
     return out, cfg
 
 

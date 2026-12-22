@@ -24,18 +24,27 @@ _WHY_WORDS = {"why", "news", "happened", "happening", "headline", "headlines", "
 _MARKET_WORDS = {"market", "markets", "s&p", "nasdaq", "compare", "compared", "sector", "why"}
 
 
+_COMPARE_WORDS = {"compare", "compared", "comparing", "versus", "vs", "against", "better", "stronger", "weaker",
+                  "worse"}
+_WEEK_WORDS = {"week", "weekly", "week's"}
+_FEW_DAYS = re.compile(r"\b(five|5|few|last) (trading )?days\b")
+_PORTFOLIO_WORDS = {"portfolio", "holdings", "holding", "positions", "position", "shares", "profit", "pnl", "p&l",
+                    "loss", "losses"}
+
+
 def find_symbols(text: str) -> list[str]:
-    """Stocks mentioned by ticker ("NVDA", "$aapl") or name ("Nvidia"), in order."""
+    """Stocks mentioned by ticker ("NVDA", "$aapl") or name ("Nvidia"), in the order spoken."""
     low = text.lower()
-    found: list[str] = []
-    for word in _WORD.findall(low):
-        sym = word.lstrip("$").upper()
-        if sym in STOCKS and sym not in found:
-            found.append(sym)
+    hits: dict[str, int] = {}
+    for m in _WORD.finditer(low):
+        sym = m.group().lstrip("$").upper()
+        if sym in STOCKS:
+            hits.setdefault(sym, m.start())
     for name, sym in _NAME_TO_SYMBOL.items():
-        if sym in STOCKS and sym not in found and re.search(rf"\b{re.escape(name)}\b", low):
-            found.append(sym)
-    return [s for s in found if s in BASE][:MAX_SYMBOLS]
+        m = re.search(rf"\b{re.escape(name)}\b", low)
+        if sym in STOCKS and m:
+            hits[sym] = min(hits.get(sym, m.start()), m.start())
+    return [s for s in sorted(hits, key=hits.get) if s in BASE][:MAX_SYMBOLS]
 
 
 _TOPIC_WORDS = _MARKET_WORDS | _WHY_WORDS | {"price"}
@@ -45,34 +54,52 @@ _FOLLOW_UP = {"it", "its", "it's", "that", "they", "them", "this"}
 def plan(text: str, recent: list[str] | None = None) -> list[tuple[str, dict]]:
     """Which read-only tool calls the caller's words make obvious. `recent` is the
     stock talked about last, so "Why did it move?" still pre-fetches."""
-    words = set(_WORD.findall(text.lower()))
+    low = text.lower()
+    words = set(_WORD.findall(low))
+    week = bool(words & _WEEK_WORDS or _FEW_DAYS.search(low))
     calls: list[tuple[str, dict]] = []
     symbols = find_symbols(text)
     if not symbols and recent:
         # "Why did it move?" (a pronoun plus a loose topic word) or "Any news?" / "And the
         # price?" (a clear topic word alone) are about the stock talked about last.
-        if (words & _FOLLOW_UP and words & (_TOPIC_WORDS | {"doing", "move", "moved"})) or words & _TOPIC_WORDS:
+        if (words & _FOLLOW_UP and words & (_TOPIC_WORDS | {"doing", "move", "moved"})) or words & _TOPIC_WORDS \
+                or week:
             symbols = recent[:MAX_SYMBOLS]
+    if len(symbols) == 2 and words & _COMPARE_WORDS:
+        # "Compare Nvidia and AMD": one tool answers it, so the model needs one round trip.
+        calls.append(("compare_stocks", {"symbol_a": symbols[0], "symbol_b": symbols[1]}))
+        symbols = []
     for sym in symbols:
         calls.append(("get_quote", {"symbol": sym}))
         if words & _MARKET_WORDS:
             calls.append(("get_market_context", {"symbol": sym}))
         if words & _WHY_WORDS:
             calls.append(("get_news", {"symbol": sym}))
+        if week:
+            calls.append(("get_week", {"symbol": sym}))
     if words & _ALERT_WORDS:
         calls.append(("list_alerts", {}))
     if words & _WATCH_WORDS:
         calls.append(("list_watchlist", {}))
+    if words & _PORTFOLIO_WORDS:
+        calls.append(("get_portfolio", {}))
     return calls
 
 
-async def prefetch(ctx: ToolContext, calls: list[tuple[str, dict]], speculative: bool = False) -> str:
+async def prefetch(ctx: ToolContext, calls: list[tuple[str, dict]], speculative: bool = False,
+                   ready: dict | None = None) -> str:
     """Run the planned calls and return a note for the system prompt ('' if none).
     `speculative` marks data fetched on a guess (a bare "yes" to an offer), so the model
-    is told it may ignore it."""
+    is told it may ignore it. `ready` holds lookups already started from partial words
+    (keyed like CallSession._key); those are awaited instead of run again."""
     if not calls:
         return ""
-    results = await asyncio.gather(*(run_tool(ctx, name, args) for name, args in calls))
+    ready = ready or {}
+
+    async def one(name, args):
+        task = ready.get(name + json.dumps(args, sort_keys=True))
+        return await task if task is not None else await run_tool(ctx, name, args)
+    results = await asyncio.gather(*(one(name, args) for name, args in calls))
     lines = [f"- {name}({json.dumps(args)}) -> {json.dumps(res)}" for (name, args), res in zip(calls, results)]
     if speculative:
         return ("\nPossibly useful data (simulated demo data), fetched because the caller just said yes to your "

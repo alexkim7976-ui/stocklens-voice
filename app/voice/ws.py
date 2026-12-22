@@ -6,7 +6,9 @@ import logging
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
-from app import db
+import time
+
+from app import db, mailer
 from app.config import get_settings
 from app.logutil import log_event
 from app.security import websocket_signature_ok
@@ -20,6 +22,7 @@ log = logging.getLogger("ws")
 SETUP_TIMEOUT_S = 5
 WARM_TIMEOUT_S = 8
 MAX_MESSAGE_BYTES = 64_000
+OWNER_MODES = ("alert", "briefing", "outbound_test")   # calls placed to OWNER_PHONE
 ACTIVE: dict[str, WebSocket] = {}  # call_sid -> live socket (one lease per call)
 
 
@@ -103,6 +106,8 @@ async def ws_endpoint(ws: WebSocket):
             if kind == "prompt":
                 if msg.get("last", True):
                     await session.on_prompt(msg.get("voicePrompt", ""))
+                else:   # partialPrompts: the caller is still talking (lookups only, see on_partial)
+                    await session.on_partial(str(msg.get("voicePrompt", ""))[:2000])
             elif kind == "interrupt":
                 await session.on_interrupt(msg.get("utteranceUntilInterrupt", ""))
             elif kind == "info":
@@ -131,4 +136,13 @@ async def ws_endpoint(ws: WebSocket):
         if ACTIVE.get(call_sid) is ws:  # a replaced (reconnected) socket doesn't close the call
             ACTIVE.pop(call_sid, None)
             await db.finish_call(call_sid, m["turns"], m["interrupts"], m["p50"], m["p95"], m["end_reason"])
+            with contextlib.suppress(Exception):
+                await db.save_events(call_sid, session.events)
+            if mailer.enabled() and (session.verified_owner or call["mode"] in OWNER_MODES):
+                changes = [mailer.change_line(o["kind"], o["payload"])
+                           for o in await db.committed_operations(call_sid)]
+                await mailer.send_call_summary({
+                    "mode": call["mode"], "seconds": time.time() - call["created_at"], "turns": m["turns"],
+                    "interrupts": m["interrupts"], "p50": m["p50"], "symbols": session.discussed,
+                    "changes": changes})
         log_event(log, "call_finished", call=call_sid, **m)

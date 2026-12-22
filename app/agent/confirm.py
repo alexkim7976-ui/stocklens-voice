@@ -105,6 +105,24 @@ def describe(kind: str, payload_json: str, can_call: bool) -> str:
         if can_call:
             return f"Done. I'll call you when {cond}."
         return f"Done, saved for when {cond}. In this demo, only the owner's phone gets alert calls."
+    if kind == "update_alert":
+        from app.agent.tools import alert_condition
+        cond = alert_condition(p).replace("reaches", "rises to")
+        if can_call:
+            return f"Done. I'll now call you when {cond}."
+        return f"Done, the alert is now for when {cond}. In this demo, only the owner's phone gets alert calls."
+    if kind == "pause_alerts":
+        what = f"{p['symbol']} alert calls" if p.get("symbol") else "alert or briefing calls"
+        if p["action"] == "resume":
+            back = f"{p['symbol']} alert calls are" if p.get("symbol") else "Alert and briefing calls are"
+            return f"Done. {back} back on."
+        return f"Done. No {what} {p['label']}."
+    if kind in ("holding_set", "holding_remove"):
+        from app.market.mock import NAMES
+        name = NAMES.get(p["symbol"], p["symbol"])
+        if kind == "holding_set":
+            return f"Done. I recorded {p['shares']:g} shares of {name}."
+        return f"Done. I removed {name} from your demo holdings."
     if kind in ("watch_add", "watch_remove"):
         from app.market.mock import NAMES
         name = NAMES.get(p["symbol"], p["symbol"])
@@ -121,6 +139,16 @@ def pending_summary(kind: str, payload_json: str) -> str:
             word = "rising" if p["direction"] == "up" else "falling"
             return f"create an alert for {p['symbol']} {word} to {p['target_price']:.2f} dollars"
         return f"create an alert for {p['symbol']} moving {p['direction']} {p['threshold_pct']:g} percent in a day"
+    if kind == "update_alert":
+        from app.agent.tools import alert_condition
+        return f"change the {p['symbol']} alert to {alert_condition(p)}"
+    if kind == "pause_alerts":
+        what = f"{p['symbol']} alert calls" if p.get("symbol") else "all alert and briefing calls"
+        return f"resume {what}" if p["action"] == "resume" else f"pause {what} {p['label']}"
+    if kind == "holding_set":
+        return f"record {p['shares']:g} shares of {p['symbol']} in the demo holdings"
+    if kind == "holding_remove":
+        return f"remove {p['symbol']} from the demo holdings"
     if kind == "watch_add":
         return f"add {p['symbol']} to the watchlist"
     if kind == "watch_remove":
@@ -137,6 +165,7 @@ REPLIES = {
     "expired": "Sorry, that request timed out. Want me to set it up again?",
     "alert_limit_reached": "You already have five alerts. Want to delete one first?",
     "watch_limit_reached": "Your watchlist already has ten stocks. Want to remove one first?",
+    "holding_limit_reached": "You already have ten demo holdings. Want to remove one first?",
     "not_found": "That alert is already gone.",
     "cancelled": "Okay, I won't make that change. Anything else?",
 }

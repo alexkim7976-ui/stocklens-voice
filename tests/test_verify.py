@@ -312,3 +312,13 @@ def test_barge_in_settings_are_reported():
 def test_an_older_server_without_barge_in_settings_says_so():
     c = by_name(run())["barge_in"]
     assert c.status == "warn" and "older" in c.detail
+
+
+def test_features_line_reports_partial_prompts_and_email():
+    assert by_name(run())["features"].status == "warn"                       # an older server
+    cfg = {**CONFIG, "partial_prompts": True, "email_summary": {"enabled": True, "to": "o•••@example.com"}}
+    c = by_name(run(get=fake_get(config=cfg)))["features"]
+    assert c.status == "info" and "partial prompts ON" in c.detail and "email ON to o•••@example.com" in c.detail
+    off = {**CONFIG, "partial_prompts": False, "email_summary": {"enabled": False, "to": None}}
+    c = by_name(run(get=fake_get(config=off)))["features"]
+    assert "partial prompts OFF" in c.detail and "SENDGRID_API_KEY" in c.detail

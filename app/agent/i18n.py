@@ -6,12 +6,14 @@ LINES = {
     "expired": "Sorry, that request timed out. Want me to set it up again?",
     "alert_limit_reached": "You already have five alerts. Want to delete one first?",
     "watch_limit_reached": "Your watchlist already has ten stocks. Want to remove one first?",
+    "holding_limit_reached": "You already have ten demo holdings. Want to remove one first?",
     "not_found": "That alert is already gone.",
     "cancelled": "Okay, I won't make that change. Anything else?",
     "change_failed": "Sorry, I couldn't make that change.",
     "pin_locked": "PIN entry is locked for today. You can still ask about any stock.",
     "pin_ok": ("PIN accepted. You're managing your own alerts now, and alerts you save will call your phone. "
                "Which stock are you curious about?"),
+    "pin_ok_missed": "PIN accepted. {missed} Want the market comparison?",
     "pin_wrong": "That PIN didn't match. Try again, or just ask about a stock.",
     "pin_closed": ("That PIN didn't match. PIN entry is closed for this call, but you can still ask about any "
                    "stock."),

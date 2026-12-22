@@ -25,10 +25,12 @@ from app.agent.i18n import line
 from app.agent.speech import SpeechFilter, clean
 from app import db
 from app.agent import confirm
+from app.agent import router as router_mod
 from app.agent.router import plan, prefetch
-from app.agent.tools import MAX_ALERTS, MAX_WATCHLIST, WRITE_TOOLS, ToolContext, run_tool
+from app.agent.tools import MAX_ALERTS, MAX_HOLDINGS, MAX_WATCHLIST, WRITE_TOOLS, ToolContext, run_tool
 from app.config import get_settings
 from app.logutil import log_event
+from app.worker.alert_watcher import missed_summary
 
 log = logging.getLogger("session")
 
@@ -39,6 +41,15 @@ FALLBACK = "Sorry, I'm having trouble right now. Could you say that again?"
 GOODBYE = "I need to wrap up this call now. Thanks for trying StockLens Voice. Goodbye!"
 
 DTMF_WORDS = {"1": "Yes", "2": "No"}
+
+# Call timeline (F8): timings and labels only, never words or digits. Capped per call.
+MAX_EVENTS = 300
+FIRST_WORDS_TARGET_MS = 3000
+
+# Partial prompts (F9): lookups started while the caller is still talking, reused by the final
+# prompt if it asks for the same thing soon after. Market data only (no per-caller data).
+PARTIAL_TTL_S = 10.0
+EARLY_TOOLS = {"get_quote", "get_market_context", "get_news", "get_week", "compare_stocks"}
 
 PIN_MAX_FAILURES_PER_CALL = 3
 PIN_MAX_FAILURES_PER_DAY = 5
@@ -88,6 +99,11 @@ class CallSession:
         self.info_counts: dict[str, int] = {}
         self.pin_entry, self.pin_digits, self.pin_failures, self.verified_owner = pin_entry, "", 0, False   # Twilio 'info' messages by name (see ws.py)
         self.recent_symbols: list[str] = list(recent_symbols or [])   # alert calls start with the alerted stocks
+        self.discussed: list[str] = list(self.recent_symbols)            # for the call summary email
+        self.events: list[dict] = []
+        self.early: dict[str, tuple[float, asyncio.Task]] = {}
+        self.prefetch_hits = 0
+        self.event("connected", mode=mode)
         self.tool_ctx = (ToolContext(user_id=user_id, call_sid=call_sid, current_turn=lambda: self.turns,
                                      can_call=can_call, current_text=lambda: self.last_user_text)
                          if user_id is not None else None)
@@ -105,6 +121,15 @@ class CallSession:
         caller spoke again (slow cancel after an interrupt) keeps its own turn number and
         words, so it can never treat the newer words as consent."""
         return dataclasses.replace(self.tool_ctx, current_turn=lambda: turn, current_text=lambda: text)
+
+    # ---------------- timeline ----------------
+
+    def event(self, kind: str, **detail) -> None:
+        """One timeline entry: milliseconds since the call connected, a label and small numbers.
+        Never the caller's words, the model's words or keypad digits."""
+        if len(self.events) < MAX_EVENTS:
+            self.events.append({"t_ms": round((time.monotonic() - self.started) * 1000), "kind": kind,
+                                "detail": detail})
 
     # ---------------- writer ----------------
 
@@ -165,6 +190,7 @@ class CallSession:
             return
         self._add("user", text)
         self.last_user_text = text
+        self.event("caller_spoke", words=len(text.split()), turn=self.turns)
         gen = self.generation
         self.task = asyncio.create_task(self._respond(gen, text, self.turns))
 
@@ -180,6 +206,7 @@ class CallSession:
         if word is None or self.ending:
             return
         log_event(log, "dtmf", call=self.call_sid, answer=word.lower())
+        self.event("keypad", answer=word.lower())
         await self.on_prompt(word)
 
     # ---------------- owner PIN ----------------
@@ -208,21 +235,38 @@ class CallSession:
         if await db.rate_count("pin:fail", DAY) >= PIN_MAX_FAILURES_PER_DAY:
             self.pin_failures = PIN_MAX_FAILURES_PER_CALL
             log_event(log, "pin_locked", call=self.call_sid)
+            self.event("pin", result="locked")
             await self._say(line("pin_locked"))
             return
         if hmac.compare_digest(typed.encode(), s.owner_pin.encode()):
             self.verified_owner = True
-            self._become_owner(await db.owner_user(s.owner_phone))
+            uid = await db.owner_user(s.owner_phone)
+            self._become_owner(uid)
             log_event(log, "pin_ok", call=self.call_sid)
-            await self._say(line("pin_ok"))
+            self.event("pin", result="ok")
+            await self._say(await self._with_missed(uid))
             return
         await db.rate_record("pin:fail")
         self.pin_failures += 1
         log_event(log, "pin_failed", call=self.call_sid, failures=self.pin_failures)
+        self.event("pin", result="wrong")
         if self.pin_failures >= PIN_MAX_FAILURES_PER_CALL:
             await self._say(line("pin_closed"))
         else:
             await self._say(line("pin_wrong"))
+
+    async def _with_missed(self, user_id: int) -> str:
+        """The PIN line, led by any alert call the owner missed in the last day (said once)."""
+        missed = await db.unheard_missed(user_id, time.time() - DAY)
+        if not missed:
+            return line("pin_ok")
+        await db.mark_missed_heard([m["id"] for m in missed])
+        self.recent_symbols = list(dict.fromkeys(m["symbol"] for m in missed))
+        self.discussed += self.recent_symbols
+        self.system += ("\nRight after the PIN, the owner heard about alert calls they missed earlier today: "
+                        + missed_summary([m["detail"] for m in missed]))
+        log_event(log, "missed_alerts_read", call=self.call_sid, count=len(missed))
+        return line("pin_ok_missed").format(missed=missed_summary([m["detail"] for m in missed]))
 
     def _become_owner(self, user_id: int) -> None:
         self.user_id = user_id
@@ -254,6 +298,7 @@ class CallSession:
         prev_gen = self.generation
         self.generation += 1                      # writer now drops prev_gen tokens
         self.interrupts += 1
+        self.event("interrupt", heard_words=len(heard.split()), turn=self.turns)
         # The caller cut this turn's reply short, so any change it proposed was not heard in
         # full. Its proposals are cancelled when the next turn starts (by then a DB write that
         # was already running in a worker thread has landed, so it is cancelled too).
@@ -286,12 +331,51 @@ class CallSession:
         note = " (interrupted by caller)"
         self.history[-2].text = (heard + note) if heard else "(caller interrupted right away)"
         log_event(log, "late_interrupt", call=self.call_sid, gen=self.generation)
+        self.event("late_interrupt", heard_words=len(heard.split()), turn=self.turns - 1)
         if self.ending:
             return
         self.generation += 1
         await self._stop_current()
         gen = self.generation
         self.task = asyncio.create_task(self._respond(gen, self.last_user_text, self.turns))
+
+    # ---------------- partial prompts ----------------
+
+    @staticmethod
+    def _key(name: str, args: dict) -> str:
+        return name + json.dumps(args, sort_keys=True)
+
+    async def on_partial(self, text: str) -> None:
+        """Words while the caller is still talking. Start the market lookups they make obvious;
+        never a turn, never an interrupt, never a write."""
+        if self.ending or self.tool_ctx is None:
+            return
+        calls = [(n, a) for n, a in plan(text or "", self.recent_symbols) if n in EARLY_TOOLS]
+        now = time.monotonic()
+        calls = [(n, a) for n, a in calls
+                 if not (self._key(n, a) in self.early and now - self.early[self._key(n, a)][0] < PARTIAL_TTL_S)]
+        if not calls:
+            return
+        ctx = dataclasses.replace(self.tool_ctx, scenario=await db.active_overrides())
+        for n, a in calls:
+            self.early[self._key(n, a)] = (now, asyncio.create_task(router_mod.run_tool(ctx, n, a)))
+
+    def _take_early(self, calls: list[tuple[str, dict]]) -> dict[str, asyncio.Task]:
+        now = time.monotonic()
+        ready = {}
+        for n, a in calls:
+            hit = self.early.pop(self._key(n, a), None)
+            if hit is not None and now - hit[0] < PARTIAL_TTL_S:
+                ready[self._key(n, a)] = hit[1]
+        self.prefetch_hits += len(ready)
+        return ready
+
+    def _drop_early(self) -> None:
+        """Guesses are for one turn: whatever the final words didn't use is dropped."""
+        for _, task in self.early.values():
+            if not task.done():
+                task.cancel()
+        self.early.clear()
 
     async def _answer_pending(self, text: str, turn: int) -> str | None:
         """If a change is waiting and the caller gave a clear yes/no, apply it here."""
@@ -313,8 +397,9 @@ class CallSession:
             status = "cancelled"
         else:
             status, _ = await db.commit_operation(op["id"], self.tool_ctx.user_id, self.call_sid,
-                                                  turn, MAX_ALERTS, MAX_WATCHLIST)
+                                                  turn, MAX_ALERTS, MAX_WATCHLIST, MAX_HOLDINGS)
         log_event(log, "confirmation", call=self.call_sid, answer=answer, status=status)
+        self.event("confirmation", answer=answer, status=status)
         if status == "committed":
             return confirm.describe(op["kind"], op["payload"], self.tool_ctx.can_call)
         return confirm.reply(status)
@@ -333,6 +418,7 @@ class CallSession:
                 ms = (time.perf_counter() - t0) * 1000
                 self.first_token_ms.append(ms)
                 log_event(log, "first_token", call=self.call_sid, gen=gen, ms=round(ms))
+                self.event("first_words", ms=round(ms), turn=turn, **({"over": True} if ms > FIRST_WORDS_TARGET_MS else {}))
             sent.append(text)
             self.streamed[gen] = "".join(sent)
             self._emit(gen, text, False)
@@ -377,10 +463,16 @@ class CallSession:
                         calls = [("get_market_context", {"symbol": sym}), ("get_news", {"symbol": sym})]
                         speculative = True
                     if calls:
-                        system += await prefetch(turn_ctx, calls, speculative)
-                        self.recent_symbols = list(dict.fromkeys(
-                            a["symbol"] for _, a in calls if "symbol" in a)) or self.recent_symbols
-                        log_event(log, "prefetch", call=self.call_sid, gen=gen, tools=[n for n, _ in calls])
+                        ready = self._take_early(calls)
+                        system += await prefetch(turn_ctx, calls, speculative, ready)
+                        syms = [v for _, a in calls for k, v in a.items() if k.startswith("symbol")]
+                        self.recent_symbols = list(dict.fromkeys(syms)) or self.recent_symbols
+                        self.discussed += syms
+                        log_event(log, "prefetch", call=self.call_sid, gen=gen, tools=[n for n, _ in calls],
+                                  early=len(ready))
+                        if ready:
+                            self.event("prefetch_hit", tools=len(ready), turn=turn)
+                    self._drop_early()
                 tools = (lambda name, args, c=turn_ctx, g=gen: self._guarded_tool(c, g, name, args)) \
                     if self.tool_ctx else None
                 async for chunk in self.llm.stream(system, self._window(), tools):
@@ -392,6 +484,7 @@ class CallSession:
                 emit(line("fallback"), measured=False)
             self._emit(gen, "", True)
             self.reply_turn[gen] = self._add("assistant", "".join(sent).strip())
+            self.event("reply_done", turn=turn)
         except asyncio.CancelledError:
             raise
         except Exception as e:  # timeout or model error: say something, keep the call alive
@@ -425,9 +518,13 @@ class CallSession:
         return {"turns": self.turns, "interrupts": self.interrupts,
                 "p50": round(p50, 1) if p50 is not None else None,
                 "p95": round(p95, 1) if p95 is not None else None,
-                "end_reason": self.end_reason, "info_messages": dict(self.info_counts)}
+                "end_reason": self.end_reason, "info_messages": dict(self.info_counts),
+                "prefetch_hits": self.prefetch_hits}
 
     async def close(self) -> None:
         self.generation += 1
         await self._stop_current()
+        self._drop_early()
+        if not self.events or self.events[-1]["kind"] != "ended":
+            self.event("ended", reason=self.end_reason, turns=self.turns)
         self.out.put_nowait((None, None))

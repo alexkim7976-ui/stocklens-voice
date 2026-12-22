@@ -22,6 +22,11 @@ Google Gemini and FastAPI.
 | "Alert me if Nvidia goes above 150 dollars." | A price-level alert. It fires once when the price gets there. A level the price has already passed is refused with the current price |
 | "Yes." or press **1** | The server saves it, never the model on its own. Press **2** (or say no) to cancel |
 | "What alerts do I have?" | Lists your alerts |
+| "Compare Nvidia and AMD." | Both moves today next to each other and the S&P 500, in one answer |
+| "How did Tesla do this week?" | The last five sessions: the week's change and the best and worst day |
+| "Change my Nvidia alert to 7 percent." | Edits the alert (percent, price level or direction), with the same yes or press 1 |
+| "Don't call me today." / "Pause my Nvidia alert for 2 hours." | Pauses alert calls (and the morning briefing) until then, after a yes. "Resume my alerts" turns them back on |
+| "I have 10 shares of Nvidia." then "How's my portfolio?" | Demo holdings: today's simulated value and profit or loss. Arithmetic only, never advice |
 | "Add Tesla to my watchlist." | Same confirm-before-write as alerts (yes or press 1). The morning briefing covers the owner's watchlist first |
 | (owner) type your PIN | Calling from `OWNER_PHONE` offers a keypad PIN (`OWNER_PIN`). Caller ID can be spoofed, so only the PIN unlocks the owner's real alerts |
 | "Should I buy it?" | Declines and offers facts instead |
@@ -51,6 +56,21 @@ In the public demo, alert *calls* go only to the project owner's verified phone 
   the market comparison?"* It uses the alert call's path, so it has the same limits, voicemail rule and retries.
 - **Call dashboard.** `/admin/dashboard` shows what every call already records: time to first words
   (p50 and p95), turns, interruptions and why calls ended. It needs the admin token and shows no phone numbers.
+- **Demo buttons.** The dashboard's *Run alert demo* sets a simulated move, gives the owner an alert for
+  that stock if there is none, re-arms it, and runs the alert check: the owner's phone rings in seconds.
+  *Briefing call now*, *Test call* and *Clear market events* are next to it. Buttons that dial ask first.
+- **Missed alerts.** If nobody answers an alert call (no answer, busy, voicemail), the owner hears it first
+  the next time they call in and type the PIN: *"While you were away, an alert call didn't reach you: in
+  simulated data, AMD was down 7.5 percent, past your 5 percent alert."* Said once, and only for the last day.
+- **Call timeline.** Select a call on the dashboard to see when the caller spoke, when the first words went
+  out, interruptions, keypad answers and PIN results, in milliseconds from the start. Only timings and
+  labels are stored, never words or keypad digits.
+- **Call summary email (optional).** With `SENDGRID_API_KEY`, `SUMMARY_EMAIL_TO` and `SUMMARY_EMAIL_FROM`
+  set, each owner call ends with a short Twilio SendGrid email: call kind, length, turns, stocks discussed
+  and the changes saved. Never what was said.
+- **Faster first words.** ConversationRelay's `partialPrompts` sends the caller's words while they are
+  still talking. The server starts the market lookups those words make obvious, and the final question
+  reuses them if it asks the same thing. Only read-only market lookups start early.
 - **Alert calls.** A background watcher checks alerts every 30 seconds. When one fires, StockLens calls the
   owner and opens with the reason: *"StockLens demo alert. In simulated data, Nvidia is down 6.2 percent
   today, past your 5 percent alert. Want me to compare it with the market?"*
@@ -174,7 +194,9 @@ app/
   main.py               FastAPI app, startup checks, starts the alert watcher
   config.py             settings (fail fast on unsafe config)
   security.py           Twilio signature checks, admin token
-  db.py                 SQLite (WAL): calls, users, alerts, operations, jobs, rate limits
+  db.py                 SQLite (WAL): calls, users, alerts, operations, jobs, rate limits, watchlist,
+                        holdings, missed alerts, call timelines
+  mailer.py             call summary email (Twilio SendGrid, optional)
   voice/                webhooks, TwiML, WebSocket session, outbound calls
   agent/                Gemini adapter, prompt, tools, pre-fetch router, yes/no handling, speech filter
   market/mock.py        simulated market data

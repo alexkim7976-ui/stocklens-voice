@@ -99,3 +99,14 @@ def owner_alert(client, app):
                                     "updated_at) VALUES (?, 'NVDA', 'down', 5, 1, 1)", (uid,)).lastrowid
         return await db.run(ins)
     return asyncio.run(go())
+
+
+def hang_up(ws, done=lambda: False, timeout_s: float = 2.0):
+    """End a test call the way Twilio does: close the socket, then wait (still inside the
+    websocket block) until `done()` or the timeout, so the server's normal call-end path runs.
+    Leaving the block without this cancels the server task instead."""
+    import time
+    ws.close()
+    end = time.monotonic() + timeout_s
+    while time.monotonic() < end and not done():
+        time.sleep(0.02)

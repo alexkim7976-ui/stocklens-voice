@@ -46,7 +46,8 @@ def test_plan_finds_stocks_topics_and_follow_ups():
     assert plan("Why did it move?", ["NVDA"])[0] == ("get_quote", {"symbol": "NVDA"})
     assert plan("yes", ["NVDA"]) == []
     assert plan("tell me a joke") == []
-    assert len({a["symbol"] for _, a in plan("compare aapl, microsoft and tesla")}) == 2   # capped
+    # Capped at two stocks; two stocks plus "compare" is one comparison lookup (F4).
+    assert plan("compare aapl, microsoft and tesla") == [("compare_stocks", {"symbol_a": "AAPL", "symbol_b": "MSFT"})]
 
 
 def test_prefetch_goes_into_the_prompt_and_skips_a_round_trip(client, app):

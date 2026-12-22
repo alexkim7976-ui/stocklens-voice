@@ -8,7 +8,7 @@ replays the same way, and a caller-specific `scenario` can override moves
 """
 import hashlib
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 DATA_MODE = "simulated"
 
@@ -100,3 +100,30 @@ class MockMarket:
         lead = HEADLINES["down"] if q.change_pct <= -1 else HEADLINES["up"] if q.change_pct >= 1 else []
         items = [t.format(name=q.name, sector_name=sector_name) for t in lead + HEADLINES["default"]]
         return [{"title": t, "source": "StockLens demo feed (simulated)"} for t in items[:limit]]
+
+    def sessions(self, n: int = 5) -> list[str]:
+        """Today plus the weekdays before it (weekends have no session), oldest first."""
+        d = self._now().date()
+        days = [d]
+        while len(days) < n:
+            d -= timedelta(days=1)
+            if d.weekday() < 5:
+                days.append(d)
+        return [x.isoformat() for x in reversed(days)]
+
+    def week(self, symbol: str, scenario: dict[str, float] | None = None) -> dict:
+        """The last five sessions. Today's close and move are exactly quote(); earlier closes are
+        worked back from it with each day's deterministic move, so the numbers add up."""
+        days = self.sessions(5)
+        q = self.quote(symbol, scenario)
+        moves = [_daily_move(symbol, d) for d in days[:-1]] + [q.change_pct]
+        closes = [q.price]
+        for m in reversed(moves[1:]):
+            closes.insert(0, round(closes[0] / (1 + m / 100), 2))
+        start = closes[0] / (1 + moves[0] / 100)
+        out = [{"date": d, "change_pct": m, "close": c} for d, m, c in zip(days, moves, closes)]
+        return {"symbol": symbol, "name": NAMES[symbol], "days": out,
+                "week_change_pct": round((closes[-1] / start - 1) * 100, 2),
+                "best_day": max(out, key=lambda x: x["change_pct"]),
+                "worst_day": min(out, key=lambda x: x["change_pct"]),
+                "data_mode": DATA_MODE}

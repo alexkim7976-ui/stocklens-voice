@@ -8,18 +8,19 @@ time to first words, why it ended), summarized for a demo or a health check.
 Nothing personal is exposed: the calls table stores no phone numbers, and call ids are
 shown as their last six characters.
 """
+import re
 import secrets
 import statistics
 import time
 from collections import Counter
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import HTMLResponse, JSONResponse
 
 import phonenumbers
 
-from app import db
+from app import db, mailer
 from app.config import get_settings
 from app.security import require_admin
 
@@ -114,9 +115,26 @@ async def config():
                      "report_tokens_played": s.report_tokens_played,
                      "interrupt_sensitivity": s.interrupt_sensitivity},
         "llm_warmup": s.llm_warmup,
+        "partial_prompts": s.partial_prompts,
+        "email_summary": {"enabled": mailer.enabled(), "to": mailer.masked_address(s.summary_email_to)},
         "briefing": {"enabled": s.briefing_enabled, "hour": s.briefing_hour, "timezone": s.quiet_tz,
                      "symbols": s.briefing_symbol_list},
     }, headers={"Cache-Control": "no-store"})
+
+
+@router.get("/admin/calls/{suffix}/timeline", dependencies=[Depends(require_admin)])
+async def timeline(suffix: str):
+    """One call's timeline: timings and labels only (see CallSession.event). `suffix` is the end of
+    the call id as the dashboard shows it (at least six letters or digits)."""
+    if not re.fullmatch(r"[A-Za-z0-9]{6,34}", suffix):
+        raise HTTPException(status_code=400, detail="give the end of a call id: 6 to 34 letters or digits")
+    call = await db.find_call(suffix)
+    events = await db.call_events(call["call_sid"]) if call else []
+    if call is None or not events:
+        raise HTTPException(status_code=404, detail="no timeline for that call")
+    return JSONResponse({"id": "…" + call["call_sid"][-6:], "mode": call["mode"], "direction": call["direction"],
+                         "started_at": call["created_at"], "events": events},
+                        headers={"Cache-Control": "no-store"})
 
 
 @router.get("/admin/dashboard", response_class=HTMLResponse)

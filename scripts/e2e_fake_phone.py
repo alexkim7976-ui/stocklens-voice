@@ -92,7 +92,37 @@ class ScriptedLLM:
                 async for t in say("Saved."):
                     yield t
                 return
-        if "buy" in low or "sell" in low:
+        syms = find_symbols(text)
+        if run_tool and len(syms) == 2 and re.search(r"compare|versus|\bvs\b|better", low):
+            r = await run_tool("compare_stocks", {"symbol_a": syms[0], "symbol_b": syms[1]})
+            a, b = r["stocks"]
+            out = (f"In simulated data {a['symbol']} is {a['change_pct_today']}% and {b['symbol']} is "
+                   f"{b['change_pct_today']}% today.")
+        elif run_tool and "week" in low:
+            r = await run_tool("get_week", {"symbol": sym})
+            out = f"In simulated data {sym} is {r['week_change_pct']}% this week."
+        elif run_tool and re.search(r"change my .* alert to (\d+)", low):
+            alerts = (await run_tool("list_alerts", {}))["alerts"]
+            mine = [x for x in alerts if x["symbol"] == sym] or alerts
+            pct = float(re.search(r"alert to (\d+)", low).group(1))
+            r = await run_tool("propose_update_alert", {"alert_id": mine[0]["id"], "threshold_pct": pct}) if mine \
+                else {"error": "no alerts"}
+            out = r.get("summary", r.get("error", "I couldn't")) + ". Should I save that?"
+        elif run_tool and re.search(r"don't call me|pause", low):
+            r = await run_tool("propose_pause_alerts", {"action": "pause"})
+            out = r.get("summary", r.get("error", "I couldn't")) + ". Should I do that?"
+        elif run_tool and re.search(r"resume", low):
+            r = await run_tool("propose_pause_alerts", {"action": "resume"})
+            out = r.get("summary", r.get("error", "I couldn't")) + ". Should I do that?"
+        elif run_tool and re.search(r"(\d+) shares", low):
+            n = float(re.search(r"(\d+) shares", low).group(1))
+            r = await run_tool("propose_holding_change", {"symbol": sym, "action": "set", "shares": n})
+            out = r.get("summary", r.get("error", "I couldn't")) + ". Should I save that?"
+        elif run_tool and "portfolio" in low:
+            r = await run_tool("get_portfolio", {})
+            out = (f"Your demo holdings are worth ${r['total_value_usd']} in simulated data, "
+                   f"{r['total_pnl_today_usd']} dollars today.")
+        elif "buy" in low or "sell" in low:
             out = "I can't give investment advice, but I can share price, news or a market comparison."
         elif "story" in low:
             out = " ".join(["This is a deliberately long answer that keeps going"] * 8) + "."
@@ -415,6 +445,71 @@ async def briefing_and_dashboard(http, fake):
           "dashboard page loads with no secrets in it")
 
 
+async def new_features(http, fake):
+    print("\n[7] Demo button, missed alert, compare, week, edit, holdings, pause, partial words, timeline")
+    h = {"Authorization": f"Bearer {ADMIN}"}
+    await http.delete(f"{BASE}/admin/market", headers=h)
+    before = len(fake.calls.created)
+    r = await http.post(f"{BASE}/admin/demo/alert", json={"symbol": "AMD", "change_pct": -7.5}, headers=h)
+    d = r.json()
+    check(r.status_code == 200 and d["alert_created"] and len(fake.calls.created) == before + 1,
+          f"one demo button press creates the owner's AMD alert and calls: {d.get('results')}")
+    r = await http.post(f"{BASE}/admin/demo/alert", json={"symbol": "SPY", "change_pct": -7.5}, headers=h)
+    check(r.status_code == 400, "the demo button only takes demo stocks")
+    job = fake.calls.created[-1]["url"].split("job=")[1]
+    await post_signed(http, "/voice/status", {"CallSid": "CA" + secrets.token_hex(16), "CallStatus": "no-answer"},
+                      f"job={job}")
+
+    sid = "CA" + secrets.token_hex(16)
+    await post_signed(http, "/voice/incoming", {"CallSid": sid, "AccountSid": ACCOUNT, "From": OWNER})
+    c = await Relay.open(sid, "owner_inbound")
+    for d_ in "4826":
+        await c.ws.send(json.dumps({"type": "dtmf", "digit": d_}))
+    a = await c.reply()
+    check(a.startswith("PIN accepted") and "didn't reach you" in a and "AMD was down 7.5 percent" in a,
+          f"after the PIN, the owner hears the alert call they missed: {a!r}")
+    a = await c.say("Compare Nvidia and AMD")
+    check("Nvidia is" in a and "AMD is" in a, f"two stocks compared in one answer: {a!r}")
+    a = await c.say("How did Tesla do this week?")
+    check("this week" in a and "percent" in a, f"this week's change: {a!r}")
+    a = await c.say("Change my AMD alert to 9 percent")
+    check("Change the AMD alert to: AMD falls 9 percent" in a, f"alert edit is proposed: {a!r}")
+    a = await c.say("Yes")
+    check(a == "Done. I'll now call you when AMD falls 9 percent or more in a day.", f"'yes' saves the edit: {a!r}")
+    a = await c.say("I have 10 shares of Nvidia")
+    check("Record 10 shares of Nvidia" in a, f"holding is proposed: {a!r}")
+    await c.ws.send(json.dumps({"type": "dtmf", "digit": "1"}))
+    a = await c.reply()
+    check(a == "Done. I recorded 10 shares of Nvidia.", f"pressing 1 saves it: {a!r}")
+    a = await c.say("How is my portfolio doing?")
+    check("demo holdings are worth" in a, f"portfolio value and today's profit or loss: {a!r}")
+    a = await c.say("Don't call me today")
+    check("Pause all alert and briefing calls for the rest of today" in a, f"pause is proposed: {a!r}")
+    a = await c.say("Yes")
+    check(a.startswith("Done. No alert or briefing calls"), f"'yes' pauses calls: {a!r}")
+    await c.ws.send(json.dumps({"type": "prompt", "voicePrompt": "How is Apple", "last": False}))
+    await asyncio.sleep(0.2)
+    a = await c.say("How is Apple doing?")
+    check("Apple" in a, f"an answer after partial words: {a!r}")
+    await c.close()
+
+    before = len(fake.calls.created)
+    await http.post(f"{BASE}/admin/market", json={"symbol": "AMD", "change_pct": -12, "minutes": 30}, headers=h)
+    await http.post(f"{BASE}/admin/alerts/reset", json={"symbol": "AMD"}, headers=h)
+    await http.post(f"{BASE}/admin/alerts/check-now?force=true", headers=h)
+    check(len(fake.calls.created) == before, "while calls are paused, a fired alert doesn't ring")
+
+    await asyncio.sleep(0.3)                                    # let the call's timeline land
+    r = await http.get(f"{BASE}/admin/calls/{sid[-6:]}/timeline", headers=h)
+    ev = r.json().get("events", []) if r.status_code == 200 else []
+    kinds = {e["kind"] for e in ev}
+    check({"pin", "caller_spoke", "first_words", "keypad", "prefetch_hit", "ended"} <= kinds,
+          f"the call's timeline has its events: {sorted(kinds)}")
+    check("Tesla" not in r.text and "4826" not in r.text and "portfolio" not in r.text,
+          "the timeline holds no words and no PIN")
+    check((await http.get(f"{BASE}/admin/calls/{sid[-6:]}/timeline")).status_code == 401, "the timeline needs the token")
+
+
 async def main():
     fake = FakeTwilio()
     app.state.llm, app.state.twilio = ScriptedLLM(), fake
@@ -430,6 +525,7 @@ async def main():
             await price_alert_call(http, fake)
             await owner_pin_call(http)
             await briefing_and_dashboard(http, fake)
+            await new_features(http, fake)
     finally:
         server.should_exit = True
         await task

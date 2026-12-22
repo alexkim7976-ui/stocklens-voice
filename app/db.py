@@ -247,7 +247,7 @@ async def alerts_to_watch(now: float | None = None) -> list[dict]:
     """Armed alerts that may place a phone call. Policy: only the owner's alerts.
     Guests have no stored phone number, and the demo never calls numbers it
     hasn't verified, so guest alerts are saved and listed but never dial out.
-    Alerts waiting out a retry delay are skipped."""
+    Alerts waiting out a retry delay, or paused by the owner, are skipped."""
     now = time.time() if now is None else now
 
     def q(conn):
@@ -255,7 +255,10 @@ async def alerts_to_watch(now: float | None = None) -> list[dict]:
             "SELECT a.id, a.user_id, a.symbol, a.direction, a.threshold_pct, a.kind, a.target_price, a.trigger_count, "
             "a.attempts, a.last_triggered_at, u.phone FROM alerts a JOIN users u ON u.id = a.user_id "
             "WHERE a.status='armed' AND u.kind='owner' AND u.phone IS NOT NULL "
-            "AND (a.next_attempt_at IS NULL OR a.next_attempt_at <= ?) ORDER BY a.id", (now,)).fetchall()
+            "AND (a.next_attempt_at IS NULL OR a.next_attempt_at <= ?) "
+            "AND (a.paused_until IS NULL OR a.paused_until <= ?) "
+            "AND (u.calls_paused_until IS NULL OR u.calls_paused_until <= ?) ORDER BY a.id",
+            (now, now, now)).fetchall()
         return [dict(r) for r in rows]
     return await run(q)
 
@@ -519,7 +522,7 @@ async def create_operation(op_id, user_id, call_sid, kind, payload_json, turn, t
 
 
 async def commit_operation(op_id: str, user_id: int, call_sid: str, current_turn: int, max_alerts: int,
-                           max_watchlist: int = 10):
+                           max_watchlist: int = 10, max_holdings: int = 10):
     """Atomically apply a proposed operation. Returns (status, details).
 
     The proposal must belong to this user and call, be unexpired, and have been
@@ -565,6 +568,42 @@ async def commit_operation(op_id: str, user_id: int, call_sid: str, current_turn
                     return "watch_limit_reached", {"max": max_watchlist}
                 conn.execute("INSERT OR IGNORE INTO watchlist (user_id, symbol, created_at) VALUES (?, ?, ?)",
                              (user_id, p["symbol"], now))
+                details = {"symbol": p["symbol"]}
+            elif op["kind"] == "update_alert":
+                kind = "price" if p.get("target_price") is not None else "pct"
+                # An edited alert watches again from scratch, even if the old one fired today.
+                cur = conn.execute(
+                    "UPDATE alerts SET direction=?, kind=?, threshold_pct=?, target_price=?, status='armed', "
+                    "attempts=0, next_attempt_at=NULL, updated_at=? "
+                    "WHERE id=? AND user_id=? AND status IN ('armed', 'triggered')",
+                    (p["direction"], kind, p.get("threshold_pct"), p.get("target_price"), now, p["alert_id"],
+                     user_id))
+                if cur.rowcount != 1:
+                    return "not_found", None
+                details = dict(p)
+            elif op["kind"] == "pause_alerts":
+                until = p["until"] if p["action"] == "pause" else None
+                if p.get("symbol"):
+                    conn.execute(f"UPDATE alerts SET paused_until=?, updated_at=? WHERE user_id=? AND symbol=? "
+                                 f"AND status IN {ACTIVE}", (until, now, user_id, p["symbol"]))
+                else:
+                    conn.execute("UPDATE users SET calls_paused_until=? WHERE id=?", (until, user_id))
+                    if until is None:
+                        conn.execute("UPDATE alerts SET paused_until=NULL WHERE user_id=?", (user_id,))
+                details = {"action": p["action"], "symbol": p.get("symbol"), "until": until}
+            elif op["kind"] == "holding_set":
+                exists = conn.execute("SELECT 1 FROM holdings WHERE user_id=? AND symbol=?",
+                                      (user_id, p["symbol"])).fetchone()
+                n = conn.execute("SELECT COUNT(*) FROM holdings WHERE user_id=?", (user_id,)).fetchone()[0]
+                if not exists and n >= max_holdings:
+                    return "holding_limit_reached", {"max": max_holdings}
+                conn.execute("INSERT INTO holdings (user_id, symbol, shares, created_at, updated_at) "
+                             "VALUES (?, ?, ?, ?, ?) ON CONFLICT(user_id, symbol) DO UPDATE SET "
+                             "shares=excluded.shares, updated_at=excluded.updated_at",
+                             (user_id, p["symbol"], p["shares"], now, now))
+                details = {"symbol": p["symbol"], "shares": p["shares"]}
+            elif op["kind"] == "holding_remove":
+                conn.execute("DELETE FROM holdings WHERE user_id=? AND symbol=?", (user_id, p["symbol"]))
                 details = {"symbol": p["symbol"]}
             elif op["kind"] == "watch_remove":
                 conn.execute("DELETE FROM watchlist WHERE user_id=? AND symbol=?", (user_id, p["symbol"]))
@@ -629,4 +668,129 @@ async def get_alert(alert_id: int, user_id: int):
         r = conn.execute("SELECT id, symbol, direction, kind, threshold_pct, target_price FROM alerts "
                          f"WHERE id=? AND user_id=? AND status IN {ACTIVE}", (alert_id, user_id)).fetchone()
         return dict(r) if r else None
+    return await run(q)
+
+
+# ---------- pauses ----------
+
+async def calls_paused(owner_phone: str, now: float) -> bool:
+    """Has the owner paused every outbound call (alerts and the briefing) until after `now`?"""
+    def q(conn):
+        r = conn.execute("SELECT calls_paused_until FROM users WHERE kind='owner' AND phone=?",
+                         (owner_phone,)).fetchone()
+        return bool(r and r["calls_paused_until"] and r["calls_paused_until"] > now)
+    return await run(q)
+
+
+# ---------- missed alert calls ----------
+
+async def record_missed(job_token: str) -> int:
+    """An alert call that nobody answered: remember each alert it was about (once per call)."""
+    def q(conn):
+        r = conn.execute("SELECT context FROM outbound_jobs WHERE token=? AND mode='alert'", (job_token,)).fetchone()
+        if r is None or not r["context"]:
+            return 0
+        n, now = 0, time.time()
+        with tx(conn):
+            for a in json.loads(r["context"]).get("alerts", []):
+                owner = conn.execute("SELECT user_id FROM alerts WHERE id=?", (a["id"],)).fetchone()
+                if owner is None:
+                    continue
+                n += conn.execute("INSERT OR IGNORE INTO missed_alerts (user_id, alert_id, job_token, symbol, detail, "
+                                  "created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                                  (owner["user_id"], a["id"], job_token, a["symbol"], json.dumps(a), now)).rowcount
+        return n
+    return await run(q)
+
+
+async def alerts_heard(alert_ids: list[int]) -> None:
+    """An alert call for these alerts was answered: what was missed before is now heard."""
+    if not alert_ids:
+        return
+
+    def q(conn):
+        marks = ",".join("?" * len(alert_ids))
+        with tx(conn):
+            conn.execute(f"UPDATE missed_alerts SET heard_at=? WHERE heard_at IS NULL AND alert_id IN ({marks})",
+                         (time.time(), *alert_ids))
+    await run(q)
+
+
+async def unheard_missed(user_id: int, since: float) -> list[dict]:
+    def q(conn):
+        rows = conn.execute("SELECT id, alert_id, symbol, detail, created_at FROM missed_alerts WHERE user_id=? "
+                            "AND heard_at IS NULL AND created_at >= ? ORDER BY id", (user_id, since)).fetchall()
+        return [{**dict(r), "detail": json.loads(r["detail"])} for r in rows]
+    return await run(q)
+
+
+async def mark_missed_heard(ids: list[int]) -> None:
+    if not ids:
+        return
+
+    def q(conn):
+        marks = ",".join("?" * len(ids))
+        with tx(conn):
+            conn.execute(f"UPDATE missed_alerts SET heard_at=? WHERE id IN ({marks})", (time.time(), *ids))
+    await run(q)
+
+
+# ---------- call timeline ----------
+
+async def save_events(call_sid: str, events: list[dict]) -> None:
+    def q(conn):
+        with tx(conn):
+            conn.executemany("INSERT INTO call_events (call_sid, t_ms, kind, detail) VALUES (?, ?, ?, ?)",
+                             [(call_sid, e["t_ms"], e["kind"], json.dumps(e["detail"]) if e["detail"] else None)
+                              for e in events])
+    await run(q)
+
+
+async def find_call(suffix: str) -> dict | None:
+    """The newest call whose id ends with `suffix` (the dashboard shows the last six characters)."""
+    def q(conn):
+        r = conn.execute("SELECT call_sid, direction, mode, created_at, ended_at FROM calls WHERE call_sid LIKE ? "
+                         "ORDER BY created_at DESC LIMIT 1", ("%" + suffix,)).fetchone()
+        return dict(r) if r else None
+    return await run(q)
+
+
+async def call_events(call_sid: str) -> list[dict]:
+    def q(conn):
+        rows = conn.execute("SELECT t_ms, kind, detail FROM call_events WHERE call_sid=? ORDER BY id",
+                            (call_sid,)).fetchall()
+        return [{"t_ms": r["t_ms"], "kind": r["kind"], "detail": json.loads(r["detail"]) if r["detail"] else {}}
+                for r in rows]
+    return await run(q)
+
+
+# ---------- demo holdings ----------
+
+async def list_holdings(user_id: int) -> list[dict]:
+    def q(conn):
+        return [dict(r) for r in conn.execute("SELECT symbol, shares FROM holdings WHERE user_id=? "
+                                              "ORDER BY created_at, id", (user_id,))]
+    return await run(q)
+
+
+async def committed_operations(call_sid: str) -> list[dict]:
+    """Changes saved during one call, oldest first (for the call summary email)."""
+    def q(conn):
+        return [dict(r) for r in conn.execute("SELECT kind, payload FROM operations WHERE call_sid=? "
+                                              "AND state='committed' ORDER BY created_at", (call_sid,))]
+    return await run(q)
+
+
+async def ensure_demo_alert(user_id: int, symbol: str, direction: str, threshold_pct: float) -> bool:
+    """For the admin demo button: give the owner an alert on `symbol` if they have none.
+    Returns True if one was created."""
+    def q(conn):
+        now = time.time()
+        with tx(conn):
+            if conn.execute(f"SELECT 1 FROM alerts WHERE user_id=? AND symbol=? AND status IN {ACTIVE}",
+                            (user_id, symbol)).fetchone():
+                return False
+            conn.execute("INSERT INTO alerts (user_id, symbol, direction, kind, threshold_pct, created_at, updated_at) "
+                         "VALUES (?, ?, ?, 'pct', ?, ?, ?)", (user_id, symbol, direction, threshold_pct, now, now))
+            return True
     return await run(q)

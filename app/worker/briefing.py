@@ -6,7 +6,7 @@ It rides on the alert call's rails, so the same protections apply without new co
 - voicemail hears nothing about the owner's stocks,
 - an unanswered call is retried after ALERT_RETRY_MINUTES, up to ALERT_MAX_ATTEMPTS, and
   only inside the two-hour window after BRIEFING_HOUR,
-- it never rings during an alert call, and never in quiet hours (the settings reject a
+- it never rings during an alert call or while the owner paused calls, and never in quiet hours (the settings reject a
   BRIEFING_HOUR inside them).
 
 Off unless BRIEFING_ENABLED=true. The stocks are the owner's alert stocks first, then
@@ -111,6 +111,8 @@ async def maybe_call(client, now: float | None = None) -> dict | None:
     now = time.time() if now is None else now
     if not s.briefing_enabled or not in_briefing_window(now, s.quiet_tz, s.briefing_hour):
         return None
+    if await db.calls_paused(s.owner_phone, now):
+        return {"briefing": "paused"}          # "Don't call me today" (propose_pause_alerts)
     context = await build_context(now)
     token = secrets.token_urlsafe(24)
     # Decide and create the job in one transaction, so two passes can never both call.
