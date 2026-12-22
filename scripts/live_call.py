@@ -121,6 +121,7 @@ class Report:
 class Relay:
     def __init__(self, ws, report: Report):
         self.ws, self.report, self.first_token_s = ws, report, []
+        self.closed: Exception | None = None      # set if the server closed the call while we waited
 
     async def press(self, digit: str, timeout: float = 25.0) -> str:
         self.report.log(f"  caller › (presses {digit})")
@@ -158,15 +159,23 @@ class Relay:
 
     async def say(self, text: str, timeout: float = 25.0) -> str:
         self.report.log(f"  caller › {text}")
+        if self.closed is not None:
+            raise self.closed
         await self.ws.send(json.dumps({"type": "prompt", "voicePrompt": text, "last": True}))
-        return await self.reply(timeout)
+        text = await self.reply(timeout)
+        if not text and self.closed is not None:
+            raise self.closed                      # the call was dropped; that's not "the model didn't answer"
+        return text
 
     async def reply(self, timeout: float = 25.0, stop_after_first=False) -> str:
         out, start, end = [], time.monotonic(), time.monotonic() + timeout
         while time.monotonic() < end:
             try:
                 msg = json.loads(await asyncio.wait_for(self.ws.recv(), end - time.monotonic()))
-            except (asyncio.TimeoutError, websockets.ConnectionClosed):
+            except asyncio.TimeoutError:
+                break
+            except websockets.ConnectionClosed as e:
+                self.closed = e
                 break
             if msg.get("type") == "text":
                 if not out:
@@ -183,6 +192,13 @@ class Relay:
 
 
 async def _conversation(ws, c: "Relay", report: Report) -> None:
+    try:
+        await _conversation_steps(ws, c, report)
+    except websockets.ConnectionClosed as e:
+        report.check(False, f"the call stayed connected ({describe_close(e)})")
+
+
+async def _conversation_steps(ws, c: "Relay", report: Report) -> None:
     a = await c.say("How is Nvidia doing today?")
     report.check(bool(a), "the model answers (Gemini key and model work on the server)")
     if not a:

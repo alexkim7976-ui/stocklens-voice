@@ -78,3 +78,28 @@ def test_drain_drops_the_rest_of_a_cut_off_reply_and_stops_when_quiet():
     c = live_call.Relay(WS(leftovers), live_call.Report())
     assert asyncio.run(c.drain(quiet=0.05)) == "am designed to help."
     assert c.first_token_s == []                  # leftovers never count as a reply's timing
+
+
+def test_a_connection_closed_while_waiting_is_reported_not_hidden():
+    import asyncio
+    from types import SimpleNamespace as N
+
+    import websockets
+
+    class WS:
+        async def recv(self):
+            raise websockets.ConnectionClosed(N(code=1012, reason="service restart"), None)
+
+        async def send(self, msg):
+            pass
+
+    report = live_call.Report()
+    c = live_call.Relay(WS(), report)
+    import pytest
+    with pytest.raises(websockets.ConnectionClosed):
+        asyncio.run(c.say("How is Nvidia doing today?"))     # an empty reply from a closed call isn't "no answer"
+    assert c.closed is not None and "deploying" in live_call.describe_close(c.closed)
+    c = live_call.Relay(WS(), report)
+    asyncio.run(live_call._conversation(None, c, report))
+    fails = [what for level, what in report.rows if level == "FAIL"]
+    assert len(fails) == 1 and "the call stayed connected" in fails[0] and "1012" in fails[0]

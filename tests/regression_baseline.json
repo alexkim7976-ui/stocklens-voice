@@ -166,6 +166,7 @@
   "tests.test_latency::test_warm_up_runs_once_per_call_with_the_real_system_prompt",
   "tests.test_latency::test_yes_after_a_statement_fetches_nothing",
   "tests.test_latency::test_yes_to_an_offer_prefetches_read_only_data",
+  "tests.test_live_harness::test_a_connection_closed_while_waiting_is_reported_not_hidden",
   "tests.test_live_harness::test_alert_list_checks_do_not_pass_on_an_empty_list",
   "tests.test_live_harness::test_close_reasons_are_explained",
   "tests.test_live_harness::test_drain_drops_the_rest_of_a_cut_off_reply_and_stops_when_quiet",
