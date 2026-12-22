@@ -103,3 +103,13 @@ def test_a_connection_closed_while_waiting_is_reported_not_hidden():
     asyncio.run(live_call._conversation(None, c, report))
     fails = [what for level, what in report.rows if level == "FAIL"]
     assert len(fails) == 1 and "the call stayed connected" in fails[0] and "1012" in fails[0]
+
+
+def test_week_move_detection_accepts_five_sessions():
+    real = ("Tesla is up 1.4 percent over the last five sessions in simulated demo data, with its best day today, "
+            "up 2.4 percent, and its worst day on December 21, down 1.9 percent.")
+    assert live_call.gives_week_move(real)
+    assert live_call.gives_week_move("This week Tesla is down 3 percent.")
+    assert live_call.gives_week_move("Over the past 5 days Tesla gained 2.1 percent.")
+    assert not live_call.gives_week_move("Tesla is up 2.4 percent today.")              # today only
+    assert not live_call.gives_week_move("I couldn't get this week's data.")           # no number

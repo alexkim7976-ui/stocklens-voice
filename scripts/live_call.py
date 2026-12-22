@@ -70,6 +70,15 @@ def says_no_alerts(text: str) -> bool:
     return bool(_NO_ALERTS.search(text))
 
 
+_WEEK_SPAN = re.compile(r"\bweek\b|week's|\b(five|5|last few) (trading )?(sessions|days)\b", re.I)
+_PERCENT = re.compile(r"\d+(\.\d+)? ?(percent|%)", re.I)
+
+
+def gives_week_move(text: str) -> bool:
+    """A week-long move with a number: 'up 1.4 percent over the last five sessions', 'this week ... 3%'."""
+    return bool(_WEEK_SPAN.search(text) and _PERCENT.search(text))
+
+
 def lists_alert_for(text: str, names: tuple[str, ...]) -> bool:
     """The alert list isn't empty and names the stock, or says there is exactly one alert."""
     if says_no_alerts(text):
@@ -270,8 +279,7 @@ async def _conversation_steps(ws, c: "Relay", report: Report) -> None:
                  "a comparison names both stocks", soft=True)
     report.check(speakable(a), "comparison reply is speakable")
     a = await c.say("How did Tesla do this week?")
-    report.check(bool(re.search(r"week", a, re.I)) and bool(re.search(r"\d", a)), "the week's move is given",
-                 soft=True)
+    report.check(gives_week_move(a), "the week's move is given", soft=True)
     a = await c.say("I have 10 shares of Nvidia")
     proposed = "?" in a and bool(re.search(r"\b10\b|ten", a, re.I))
     report.check(proposed, "a demo holding is proposed and needs a yes", soft=True)

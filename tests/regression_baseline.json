@@ -188,6 +188,7 @@
   "tests.test_live_harness::test_relay_url_reads_the_websocket_url_from_real_twiml",
   "tests.test_live_harness::test_signature_matches_what_the_server_validates",
   "tests.test_live_harness::test_speakable_rejects_symbols_markdown_and_links",
+  "tests.test_live_harness::test_week_move_detection_accepts_five_sessions",
   "tests.test_llm::test_tool_loop_is_bounded",
   "tests.test_llm::test_tool_loop_runs_tool_and_preserves_parts",
   "tests.test_missed_alerts::test_missed_summary_words",
