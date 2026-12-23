@@ -1,0 +1,23 @@
+"""The thinking comparison reports honestly: refused settings, empty replies and slow ones all show."""
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+from thinking_check import summary  # noqa: E402
+
+
+def row(first=1.0, thoughts=0, empty=False, error=""):
+    return {"first": first, "thoughts": thoughts, "empty": empty, "error": error}
+
+
+def test_speed_reasoning_and_empty_replies_are_counted():
+    s = summary([row(1.0, 50), row(2.0, 250), row(None, 1024, empty=True)])
+    assert "p50 1.50 s, slowest 2.00 s" in s and "most 1024" in s and "empty 1 of 3" in s
+
+
+def test_a_refused_setting_says_so():
+    assert summary([row(None, error="ClientError 400")] * 2) == "refused: ClientError 400"
+
+
+def test_a_partial_failure_is_not_hidden():
+    assert summary([row(), row(None, error="Timeout")]).endswith("1 failed")

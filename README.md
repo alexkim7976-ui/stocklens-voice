@@ -208,6 +208,7 @@ repository secrets).
 | `scripts/e2e_fake_phone.py` | Starts the real server and plays Twilio's part end to end: signed webhooks, the WebSocket, barge-in, consent, an alert call placed by the background watcher, lost-reply handling. No keys or network needed |
 | `scripts/ws_simulator.py` | Acts like Twilio ConversationRelay, so you can test conversations without a phone |
 | `scripts/gemini_smoke.py` | Checks your Gemini key and model, and prints the time to first token |
+| `scripts/thinking_check.py` | Used by `./test.sh thinking`. Compares Gemini thinking settings: time to first words, hidden reasoning, empty replies |
 | `scripts/call_me.py` | Asks the deployed server to call `OWNER_PHONE` |
 | `scripts/demo_alert.py NVDA -6.2` | Sets a market event and runs the watcher now, so the alert call arrives immediately |
 | `scripts/demo_alert.py NVDA -6.2 --reset` | Re-arms the owner's fired NVDA alert first, to run the demo again |

@@ -10,6 +10,7 @@
 #   ./test.sh live                 talk to the DEPLOYED server as Twilio would (real Gemini)
 #   ./test.sh accept               one numbered test case per feature on the DEPLOYED server; report in reports/
 #   ./test.sh quality              ask the DEPLOYED server 30 questions and score the answers
+#   ./test.sh thinking             compare Gemini thinking settings for speed and empty replies (key from .env)
 #   ./test.sh verify [--call test|briefing]   check the deployment from outside; report in reports/
 #   (live, quality and verify first wait for Railway to deploy your pushed commit; NO_WAIT=1 skips that)
 #   ./test.sh all                  regression, then live
@@ -80,6 +81,9 @@ PYEOF
     "$PY" scripts/wait_deploy.py
     exec "$PY" scripts/quality_eval.py "$@" ;;
 
+  thinking)
+    exec "$PY" scripts/thinking_check.py ;;
+
   verify)
     "$PY" scripts/wait_deploy.py
     exec "$PY" scripts/verify_deploy.py "$@" ;;
@@ -90,5 +94,5 @@ PYEOF
     exec "$PY" scripts/live_call.py ;;
 
   *)
-    sed -n '2,17p' "$0"; exit 2 ;;
+    sed -n '2,16p' "$0"; exit 2 ;;
 esac

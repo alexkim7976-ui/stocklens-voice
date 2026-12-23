@@ -765,6 +765,10 @@ class CallSession:
             self.streamed[gen] = "".join(sent)
             self._emit(gen, text, False)
 
+        def nothing_said() -> bool:
+            """"One sec." on its own is a promise, not an answer."""
+            return "".join(sent).strip() in ("", FILLER.strip())
+
         nudger = asyncio.create_task(nudge())
         try:
             direct = await self._answer_pending(text, turn)
@@ -829,7 +833,7 @@ class CallSession:
                         continue                      # "One moment. One sec." is one too many
                     emit(filt.feed(chunk))
                 emit(filt.flush())
-            if not sent:
+            if nothing_said():
                 emit(line("fallback"), measured=False)
             self._emit(gen, "", True)
             self.reply_turn[gen] = self._add("assistant", "".join(sent).strip())
@@ -840,7 +844,7 @@ class CallSession:
         except Exception as e:  # timeout or model error: say something, keep the call alive
             log.warning("reply failed call=%s gen=%s err=%s", self.call_sid, gen, str(e)[:200])
             if gen == self.generation:
-                if not sent:
+                if nothing_said():
                     emit(line("fallback"), measured=False)
                 self._emit(gen, "", True)
                 self.reply_turn[gen] = self._add("assistant", "".join(sent).strip() or line("fallback"))

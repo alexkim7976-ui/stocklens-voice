@@ -87,3 +87,16 @@ def test_nothing_is_said_after_the_caller_interrupts():
         await asyncio.sleep(0.5)
         assert sock.said() == "One moment. "
     run(Slow(2, ["late"]), script)
+
+
+def test_one_sec_and_then_nothing_is_not_left_as_silence():
+    s, sock = run(Slow(0, [FILLER]))
+    assert sock.said().startswith("One sec.") and "Sorry, I'm having trouble" in sock.said()
+
+
+def test_a_failure_right_after_one_sec_apologizes_too():
+    class Dies(Slow):
+        async def stream(self, system, history, run_tool=None):
+            yield FILLER
+            raise RuntimeError("down")
+    assert "Sorry, I'm having trouble" in run(Dies(0, []))[1].said()
