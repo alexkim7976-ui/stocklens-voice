@@ -122,6 +122,24 @@ async def maybe_call(client, now: float | None = None) -> dict | None:
     return await _dial(client, token)
 
 
+async def place_scheduled(client, now: float | None = None) -> list[dict]:
+    """Voice-scheduled one-off briefings ("Call me tomorrow at 8"), placed when due. While the
+    owner has paused calls, due rows stay pending and ring once calls are resumed."""
+    s = get_settings()
+    now = time.time() if now is None else now
+    if await db.calls_paused(s.owner_phone, now):
+        return []
+    out = []
+    for row in await db.claim_due_scheduled(now):
+        token = secrets.token_urlsafe(24)
+        await db.create_job(token, s.owner_phone, "briefing", await build_context(now))
+        result = await _dial(client, token)
+        log_event(log, "scheduled_briefing", label=row["label"], **{k: v for k, v in result.items() if k != "briefing"})
+        out.append({"scheduled_briefing": "placed" if result.get("briefing") == "placed" else "failed",
+                    "label": row["label"], **({"call": result["call"]} if "call" in result else {})})
+    return out
+
+
 async def call_now(client) -> dict:
     """Admin demo trigger: a briefing call right now, whatever the time or switch. Still
     only to OWNER_PHONE and still under the daily outbound limit."""

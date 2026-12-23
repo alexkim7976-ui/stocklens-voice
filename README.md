@@ -27,6 +27,13 @@ Google Gemini and FastAPI.
 | "Change my Nvidia alert to 7 percent." | Edits the alert (percent, price level or direction), with the same yes or press 1 |
 | "Don't call me today." / "Pause my Nvidia alert for 2 hours." | Pauses alert calls (and the morning briefing) until then, after a yes. "Resume my alerts" turns them back on |
 | "I have 10 shares of Nvidia." then "How's my portfolio?" | Demo holdings: today's simulated value and profit or loss. Arithmetic only, never advice |
+| "How is the market today?" | S&P 500, Nasdaq 100 and the strongest and weakest sector |
+| "When does Nvidia report?" / "Remind me before earnings." | A simulated earnings date, and a reminder call the day before |
+| "Which alerts fired this week?" | The last seven days of your alerts |
+| "Goodbye." | The server says goodbye and ends the call |
+| (owner) "Call me tomorrow at 10." | One briefing call at that hour, in the `QUIET_TZ` time zone, which it says out loud |
+| (owner) "Keep my answers short." / "Make Tesla my default." | Remembered on the owner's next calls |
+| (owner) "Run the Nvidia demo." | Arms the alert demo. After you hang up, the alert call rings within about 30 seconds, once, even in quiet hours |
 | "Add Tesla to my watchlist." | Same confirm-before-write as alerts (yes or press 1). The morning briefing covers the owner's watchlist first |
 | (owner) type your PIN | Calling from `OWNER_PHONE` offers a keypad PIN (`OWNER_PIN`). Caller ID can be spoofed, so only the PIN unlocks the owner's real alerts |
 | "Should I buy it?" | Declines and offers facts instead |
@@ -71,6 +78,11 @@ In the public demo, alert *calls* go only to the project owner's verified phone 
 - **Faster first words.** ConversationRelay's `partialPrompts` sends the caller's words while they are
   still talking. The server starts the market lookups those words make obvious, and the final question
   reuses them if it asks the same thing. Only read-only market lookups start early.
+- **Personal information is encapsulated.** `app/privacy.py` wraps phone numbers and the caller's words so that
+  printing, logging or serializing them never shows the real value. Per-caller limits are stored under a keyed hash.
+- **Backup model (optional).** With `GEMINI_FALLBACK_MODEL` set, a reply the first model can't start is started
+  on the second one.
+- **Public status page.** `/status` shows whether the demo is up and how fast it answers. Totals only.
 - **Alert calls.** A background watcher checks alerts every 30 seconds. When one fires, StockLens calls the
   owner and opens with the reason: *"StockLens demo alert. In simulated data, Nvidia is down 6.2 percent
   today, past your 5 percent alert. Want me to compare it with the market?"*

@@ -20,7 +20,9 @@ class JsonFormatter(logging.Formatter):
             data.update(extra)
         if record.exc_info:
             data["exc"] = self.formatException(record.exc_info)
-        return json.dumps(data, ensure_ascii=False)
+        # default=str: an encapsulated value (PhoneNumber, CallerWords) logs its
+        # masked str() form instead of crashing the log line.
+        return json.dumps(data, ensure_ascii=False, default=str)
 
 
 def setup_logging() -> None:

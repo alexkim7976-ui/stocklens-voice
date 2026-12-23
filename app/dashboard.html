@@ -140,6 +140,10 @@
         <div id="reasons"></div>
         <h2 id="alerts-h" class="gap">Alerts now</h2>
         <div id="alerts"></div>
+        <h2 class="gap">Today's call budget</h2>
+        <div id="usage"></div>
+        <h2 class="gap">Interruptions per 100 turns, by day</h2>
+        <div id="trend"></div>
       </div>
     </section>
 
@@ -169,7 +173,7 @@
   "use strict";
   const $ = (id) => document.getElementById(id);
   const SVG = "http://www.w3.org/2000/svg";
-  const REASONS = { caller_hangup: "Caller hung up", time_limit: "Time limit", turn_limit: "Turn limit",
+  const REASONS = { caller_hangup: "Caller hung up", caller_goodbye: "Said goodbye", time_limit: "Time limit", turn_limit: "Turn limit",
                     not_closed: "Not closed" };
   let token = "", timer = null;
 
@@ -199,6 +203,17 @@
       const row = el("div", "kv");
       row.appendChild(el("span", "", label(k)));
       row.appendChild(el("b", "", String(obj[k])));
+      node.appendChild(row);
+    }
+  }
+
+  function pairs(node, list) {
+    clear(node);
+    if (!list.length) node.appendChild(el("div", "small muted", "No calls in this window."));
+    for (const [k, v] of list) {
+      const row = el("div", "kv");
+      row.appendChild(el("span", "", k));
+      row.appendChild(el("b", "", v));
       node.appendChild(row);
     }
   }
@@ -279,6 +294,11 @@
     chart(d);
     kvList($("reasons"), d.end_reasons, "No finished calls in this window.");
     kvList($("alerts"), d.alerts, "No alerts.");
+    pairs($("usage"), [["Outbound calls left", `${Math.max(0, d.limits.outbound_max - d.limits.outbound_used)} of ${d.limits.outbound_max}`],
+      ["Inbound calls left", `${Math.max(0, d.limits.inbound_max - d.limits.inbound_used)} of ${d.limits.inbound_max}`],
+      ["Early lookups reused", String(d.prefetch_hits)]]);
+    pairs($("trend"), d.trend.map((x) => [x.days_ago === 0 ? "Last 24 hours" : `${x.days_ago} day${x.days_ago > 1 ? "s" : ""} earlier`,
+      `${x.interrupts_per_100_turns == null ? "–" : x.interrupts_per_100_turns} (${x.calls} call${x.calls === 1 ? "" : "s"})`]));
 
     const rows = $("rows");
     clear(rows);
@@ -328,7 +348,7 @@
   const EVENTS = { connected: "Connected", caller_spoke: "Caller spoke", first_words: "First words out",
                    reply_done: "Reply finished", interrupt: "Caller interrupted", late_interrupt: "Interrupted (late)",
                    keypad: "Keypad", pin: "PIN", confirmation: "Change answered", prefetch_hit: "Early lookup used",
-                   ended: "Ended" };
+                   goodbye: "Said goodbye", ended: "Ended" };
   function detailText(e) {
     const d = e.detail || {};
     if (e.kind === "first_words") return ms(d.ms) + " after the caller" + (d.over ? " ▲ over target" : "");

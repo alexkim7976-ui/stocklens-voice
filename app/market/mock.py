@@ -8,7 +8,7 @@ replays the same way, and a caller-specific `scenario` can override moves
 """
 import hashlib
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 DATA_MODE = "simulated"
 
@@ -126,4 +126,38 @@ class MockMarket:
                 "week_change_pct": round((closes[-1] / start - 1) * 100, 2),
                 "best_day": max(out, key=lambda x: x["change_pct"]),
                 "worst_day": min(out, key=lambda x: x["change_pct"]),
+                "data_mode": DATA_MODE}
+
+    def overview(self, scenario: dict[str, float] | None = None) -> dict:
+        """The whole market in one look: SPY, QQQ and the four sector ETFs, strongest first."""
+        def q(sym):
+            x = self.quote(sym, scenario)
+            return {"name": x.name, "price_usd": x.price, "change_pct": x.change_pct}
+        sectors = sorted(({"symbol": sym, **q(sym)} for sym in SECTOR_WORD),
+                         key=lambda x: -x["change_pct"])
+        return {"spy": q("SPY"), "qqq": q("QQQ"), "sectors": sectors,
+                "best_sector": {"symbol": sectors[0]["symbol"], "change_pct": sectors[0]["change_pct"]},
+                "worst_sector": {"symbol": sectors[-1]["symbol"], "change_pct": sectors[-1]["change_pct"]},
+                "data_mode": DATA_MODE}
+
+    def earnings(self, symbol: str, today: date | None = None) -> dict:
+        """The next simulated earnings date: deterministic per (symbol, quarter), always a
+        weekday, stable within a quarter, and rolls to the next quarter once it has passed."""
+        today = today if today is not None else self._now().date()
+
+        def q_date(year: int, quarter: int) -> date:
+            qstart = date(year, 3 * (quarter - 1) + 1, 1)
+            h = int(hashlib.sha256(f"earn:{symbol}:{year}q{quarter}".encode()).hexdigest()[:8], 16)
+            d = qstart + timedelta(days=h % 88)
+            while d.weekday() >= 5:
+                d += timedelta(days=1)
+            return d
+
+        year, quarter = today.year, (today.month - 1) // 3 + 1
+        d = q_date(year, quarter)
+        if d < today:
+            year, quarter = (year + 1, 1) if quarter == 4 else (year, quarter + 1)
+            d = q_date(year, quarter)
+        return {"symbol": symbol, "name": NAMES[symbol], "date": d.isoformat(),
+                "days_until": (d - today).days, "spoken": f"{d.strftime('%B')} {d.day}",
                 "data_mode": DATA_MODE}

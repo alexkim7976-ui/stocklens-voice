@@ -16,7 +16,7 @@ import logging
 import secrets
 import time
 from collections import defaultdict
-from datetime import datetime
+from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
 from app import db
@@ -30,6 +30,9 @@ from app.worker import briefing
 log = logging.getLogger("watcher")
 market = MockMarket()
 STUCK_CALLING_S = 15 * 60
+# Call ids of the owner's live calls (kept by the WebSocket endpoint). Dialing a phone that is
+# already on a call with us gets a busy signal and burns the alert as "missed".
+OWNER_ON_LINE: set[str] = set()
 
 
 def condition_met(direction: str, threshold_pct: float | None, change_pct: float,
@@ -60,6 +63,9 @@ def day_start(now: float, tz: str) -> float:
 
 
 def _move_words(item: dict) -> str:
+    if item.get("earnings_date") is not None:
+        when = "today" if (item.get("days_until") or 0) <= 0 else "tomorrow"
+        return f"{item['symbol']} reports earnings {when}"
     if item.get("target_price") is not None:
         return f"{item['symbol']} is at ${item['price']:.2f}"
     pct = abs(item["change_pct"])
@@ -79,13 +85,18 @@ def alert_greeting(context: dict) -> str:
     moves = " and ".join(_move_words(a) for a in fired[:3])
     if len(fired) == 1:
         a = fired[0]
-        why = (f"past your alert at ${a['target_price']:.2f}" if a.get("target_price") is not None
-               else f"past your {a['threshold_pct']:g}% alert")
+        if a.get("earnings_date") is not None:
+            why = "your earnings reminder, with a simulated date"
+        elif a.get("target_price") is not None:
+            why = f"past your alert at ${a['target_price']:.2f}"
+        else:
+            why = f"past your {a['threshold_pct']:g}% alert"
         offer = GREETING_OFFER
     else:
         why = "past your alerts"
         offer = "Want me to compare them with the market?"
-    today = " today" if any(x.get("target_price") is None for x in fired[:3]) else ""
+    today = " today" if any(x.get("target_price") is None and x.get("earnings_date") is None
+                            for x in fired[:3]) else ""
     return clean(f"StockLens demo alert. In simulated data, {moves}{today}, {why}. {offer}")
 
 
@@ -95,7 +106,9 @@ def missed_summary(items: list[dict]) -> str:
         return ""
     parts = []
     for a in items[:3]:
-        if a.get("target_price") is not None:
+        if a.get("earnings_date") is not None:
+            parts.append(f"{a['symbol']} has earnings coming up (your reminder; the date is simulated)")
+        elif a.get("target_price") is not None:
             parts.append(f"{a['symbol']} was at ${a['price']:.2f}, past your alert at ${a['target_price']:.2f}")
         else:
             word = "down" if a["change_pct"] < 0 else "up"
@@ -107,6 +120,8 @@ def missed_summary(items: list[dict]) -> str:
 def alert_note(context: dict) -> str:
     """Told to the model on an alert call so it knows why it called."""
     def rule(a: dict) -> str:
+        if a.get("earnings_date") is not None:
+            return f"an earnings reminder (simulated date {a['earnings_date']})"
         if a.get("target_price") is not None:
             side = "at or above" if a["direction"] == "up" else "at or below"
             return f"price alert at ${a['target_price']:.2f} ({side})"
@@ -124,13 +139,26 @@ async def check_once(client, force: bool = False, now: float | None = None) -> l
     s = get_settings()
     now = time.time() if now is None else now
     await db.rearm_alerts(day_start(now, s.quiet_tz), now - STUCK_CALLING_S)
-    if not force and in_quiet_hours(now, s.quiet_tz, s.quiet_start_hour, s.quiet_end_hour):
+    if OWNER_ON_LINE:
+        return [{"skipped": "owner_on_call"}]        # nothing is claimed; a later pass rings
+    requested = await db.ring_once_symbols(now)      # "Run the Nvidia demo": may ring in quiet hours, once
+    quiet = not force and in_quiet_hours(now, s.quiet_tz, s.quiet_start_hour, s.quiet_end_hour)
+    if quiet and not requested:
         return [{"skipped": "quiet_hours"}]
 
     scenario = await db.active_overrides()
+    today = datetime.fromtimestamp(now, timezone.utc).date()
     by_phone: dict[str, list[dict]] = defaultdict(list)
     for a in await db.alerts_to_watch(now):
+        if quiet and (a["symbol"] not in requested or a.get("kind") != "pct"):
+            continue
         q = market.quote(a["symbol"], scenario)
+        if a.get("kind") == "earnings":
+            e = market.earnings(a["symbol"], today=today)
+            if e["days_until"] <= 1:          # the day before (or the day of) the simulated date
+                by_phone[a["phone"]].append({**a, "change_pct": q.change_pct, "price": q.price,
+                                             "earnings_date": e["date"], "days_until": e["days_until"]})
+            continue
         if condition_met(a["direction"], a["threshold_pct"], q.change_pct, q.price, a.get("target_price")):
             by_phone[a["phone"]].append({**a, "change_pct": q.change_pct, "price": q.price})
 
@@ -141,6 +169,7 @@ async def check_once(client, force: bool = False, now: float | None = None) -> l
         if not fired:
             continue
         ids = [a["id"] for a in fired]
+        await db.clear_ring_once([a["symbol"] for a in fired])
         try:
             sid = await place_call(client, phone, "alert", token=token)
         except OutboundError as e:
@@ -158,8 +187,12 @@ async def check_once(client, force: bool = False, now: float | None = None) -> l
             continue
         log_event(log, "alert_call_placed", alerts=ids, call=sid)
         done.append({"alerts": ids, "call": sid})
+    if quiet:
+        return done
     # After the alerts, so an alert that fired in this pass rings first; the briefing sees
     # the alert call in progress and waits for a later pass.
+    for placed in await briefing.place_scheduled(client, now):
+        done.append(placed)
     morning = await briefing.maybe_call(client, now)
     if morning is not None:
         done.append(morning)

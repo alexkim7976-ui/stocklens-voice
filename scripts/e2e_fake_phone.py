@@ -98,7 +98,7 @@ class ScriptedLLM:
             a, b = r["stocks"]
             out = (f"In simulated data {a['symbol']} is {a['change_pct_today']}% and {b['symbol']} is "
                    f"{b['change_pct_today']}% today.")
-        elif run_tool and "week" in low:
+        elif run_tool and "week" in low and "fired" not in low:
             r = await run_tool("get_week", {"symbol": sym})
             out = f"In simulated data {sym} is {r['week_change_pct']}% this week."
         elif run_tool and re.search(r"change my .* alert to (\d+)", low):
@@ -122,6 +122,27 @@ class ScriptedLLM:
             r = await run_tool("get_portfolio", {})
             out = (f"Your demo holdings are worth ${r['total_value_usd']} in simulated data, "
                    f"{r['total_pnl_today_usd']} dollars today.")
+        elif run_tool and "report" in low:
+            r = await run_tool("get_earnings", {"symbol": sym})
+            out = f"{sym} reports on {r['spoken']}, a simulated date."
+        elif run_tool and "before earnings" in low:
+            r = await run_tool("propose_earnings_reminder", {"symbol": sym})
+            out = r.get("summary", r.get("error", "I couldn't")) + ". Should I save that?"
+        elif run_tool and "call me tomorrow" in low:
+            r = await run_tool("propose_schedule_briefing", {"action": "schedule", "day": "tomorrow", "hour": 10})
+            out = r.get("summary", r.get("error", "I couldn't")) + ". Should I schedule that?"
+        elif run_tool and "short" in low:
+            r = await run_tool("propose_set_preference", {"brevity": "brief", "favorite_symbol": "TSLA"})
+            out = r.get("summary", r.get("error", "I couldn't")) + ". Should I save that?"
+        elif run_tool and re.search(r"run the .* demo", low):
+            r = await run_tool("propose_run_demo", {"symbol": sym})
+            out = r.get("summary", r.get("error", "I couldn't")) + ". Should I do that?"
+        elif run_tool and "fired" in low:
+            r = await run_tool("list_alert_history", {})
+            out = f"{len(r['fired'])} alerts fired: " + ", ".join(x["symbol"] for x in r["fired"]) + "."
+        elif run_tool and re.search(r"how is the market", low):
+            r = await run_tool("get_market_overview", {})
+            out = f"The S and P 500 is {r['spy']['change_pct']}% today in simulated data."
         elif "buy" in low or "sell" in low:
             out = "I can't give investment advice, but I can share price, news or a market comparison."
         elif "story" in low:
@@ -510,6 +531,66 @@ async def new_features(http, fake):
     check((await http.get(f"{BASE}/admin/calls/{sid[-6:]}/timeline")).status_code == 401, "the timeline needs the token")
 
 
+async def owner_extras(http, fake):
+    print("\n[8] Market overview, earnings, schedule, preferences, history, voice demo, goodbye, status page")
+    h = {"Authorization": f"Bearer {ADMIN}"}
+    await http.delete(f"{BASE}/admin/market", headers=h)
+
+    async def pin_call():
+        sid = "CA" + secrets.token_hex(16)
+        await post_signed(http, "/voice/incoming", {"CallSid": sid, "AccountSid": ACCOUNT, "From": OWNER})
+        c = await Relay.open(sid, "owner_inbound")
+        for d in "4826":
+            await c.ws.send(json.dumps({"type": "dtmf", "digit": d}))
+        return c, await c.reply()
+
+    c, _ = await pin_call()
+    a = await c.say("How is the market today?")
+    check("the S and P 500 is" in a or "The S and P 500 is" in a, f"market overview: {a!r}")
+    a = await c.say("When does Apple report?")
+    check("Apple reports on" in a and "simulated" in a, f"simulated earnings date: {a!r}")
+    await c.say("Resume my alerts")
+    a = await c.say("Yes")
+    check("back on" in a, f"calls are resumed: {a!r}")
+    await c.say("Call me tomorrow")
+    a = await c.say("Yes")
+    check(a == "Done. I'll call you with a briefing tomorrow at 10 AM New York time.", f"briefing scheduled: {a!r}")
+    await c.say("Keep my answers short")
+    a = await c.say("Yes")
+    check(a.startswith("Done. I'll keep that in mind"), f"preference saved: {a!r}")
+    a = await c.say("Run the Google demo")
+    check("Alphabet down 6.2 percent" in a, f"voice demo is proposed: {a!r}")
+    before = len(fake.calls.created)
+    a = await c.say("Yes")
+    check(a.startswith("Done. The demo is armed"), f"voice demo is armed: {a!r}")
+    await asyncio.sleep(6)                                      # at least one background watcher pass
+    check(len(fake.calls.created) == before, "no call is placed while the owner is still on the line")
+    a = await c.say("Goodbye")
+    check(a.endswith("Goodbye!"), f"goodbye is answered by the server: {a!r}")
+    end = json.loads(await asyncio.wait_for(c.ws.recv(), 3))
+    check(end["type"] == "end" and "caller_goodbye" in end["handoffData"], "goodbye ends the call")
+    await c.close()
+    for _ in range(80):
+        if len(fake.calls.created) > before:
+            break
+        await asyncio.sleep(0.1)
+    check(len(fake.calls.created) == before + 1, "after the hang-up, the background watcher calls the owner")
+    job, sid, twiml = await answer(http, fake.calls.created[-1])
+    check("Alphabet is down 6.2 percent" in twiml, "the demo call says why it called")
+    await post_signed(http, "/voice/status", {"CallSid": sid, "CallStatus": "completed"}, f"job={job}")
+
+    c, a = await pin_call()
+    check(a.startswith("PIN accepted. Welcome back."), f"the next call remembers the owner: {a!r}")
+    a = await c.say("Which alerts fired this week?")
+    check("Alphabet" in a, f"alert history: {a!r}")
+    await c.close()
+
+    r = await http.get(f"{BASE}/status")
+    check(r.status_code == 200 and OWNER not in r.text and ADMIN not in r.text, "public status page, nothing private")
+    d = (await http.get(f"{BASE}/admin/stats", headers=h)).json()
+    check(d["limits"]["outbound_used"] >= 1 and d["trend"], f"dashboard has today's call budget: {d['limits']}")
+
+
 async def main():
     fake = FakeTwilio()
     app.state.llm, app.state.twilio = ScriptedLLM(), fake
@@ -526,6 +607,7 @@ async def main():
             await owner_pin_call(http)
             await briefing_and_dashboard(http, fake)
             await new_features(http, fake)
+            await owner_extras(http, fake)
     finally:
         server.should_exit = True
         await task

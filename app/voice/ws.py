@@ -13,7 +13,7 @@ from app.config import get_settings
 from app.logutil import log_event
 from app.security import websocket_signature_ok
 from app.voice.session import CallSession
-from app.worker.alert_watcher import alert_greeting, alert_note
+from app.worker.alert_watcher import OWNER_ON_LINE, alert_greeting, alert_note
 from app.worker.briefing import briefing_greeting, briefing_note
 
 router = APIRouter()
@@ -87,12 +87,16 @@ async def ws_endpoint(ws: WebSocket):
                           can_call=call["mode"] not in ("inbound", "owner_inbound"),   # owner calls only
                           pin_entry=call["mode"] == "owner_inbound",
                           greeting=greeting, extra_note=note, recent_symbols=symbols)
+    if call["mode"] in OWNER_MODES:
+        await session.apply_prefs(user_id)
     warm = getattr(ws.app.state.llm, "warm", None)
     warmer = asyncio.create_task(_warm(warm, session.system)) if warm and get_settings().llm_warmup else None
     writer = asyncio.create_task(session.writer())
     timer = asyncio.create_task(session.call_timer())
     log_event(log, "call_connected", call=call_sid, mode=call["mode"])
 
+    if call["mode"] in OWNER_MODES:
+        OWNER_ON_LINE.add(call_sid)           # the watcher holds its calls until this one ends
     try:
         while True:
             raw = await ws.receive_text()
@@ -120,12 +124,16 @@ async def ws_endpoint(ws: WebSocket):
                               value_type=type(msg.get("value")).__name__, size=len(json.dumps(msg.get("value"))))
             elif kind == "dtmf":
                 await session.on_dtmf(str(msg.get("digit", "")))
+                if session.verified_owner:    # only after the PIN: a spoofed caller ID can't hold alerts back
+                    OWNER_ON_LINE.add(call_sid)
             elif kind == "error":
                 log.warning("relay error call=%s: %s", call_sid, str(msg.get("description"))[:300])
             # setup repeats and info messages are ignored
     except WebSocketDisconnect:
         pass
     finally:
+        if ACTIVE.get(call_sid) is ws:
+            OWNER_ON_LINE.discard(call_sid)
         timer.cancel()
         if warmer is not None:
             warmer.cancel()
@@ -135,7 +143,8 @@ async def ws_endpoint(ws: WebSocket):
         m = session.metrics()
         if ACTIVE.get(call_sid) is ws:  # a replaced (reconnected) socket doesn't close the call
             ACTIVE.pop(call_sid, None)
-            await db.finish_call(call_sid, m["turns"], m["interrupts"], m["p50"], m["p95"], m["end_reason"])
+            await db.finish_call(call_sid, m["turns"], m["interrupts"], m["p50"], m["p95"], m["end_reason"],
+                                 prefetch_hits=m["prefetch_hits"])
             with contextlib.suppress(Exception):
                 await db.save_events(call_sid, session.events)
             if mailer.enabled() and (session.verified_owner or call["mode"] in OWNER_MODES):

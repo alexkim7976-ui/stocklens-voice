@@ -6,7 +6,8 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response
 from app import db
 from app.agent.tools import normalize_symbol
 from app.config import get_settings
-from app.logutil import log_event, mask_phone
+from app.logutil import log_event
+from app.privacy import PhoneNumber
 from app.market.mock import BASE, STOCKS
 from app.security import require_admin, require_twilio_form
 from app.voice.outbound import OutboundError, place_call
@@ -29,18 +30,18 @@ def xml(body: str) -> Response:
 @router.post("/voice/incoming")
 async def incoming(form: dict = Depends(require_twilio_form)):
     s = get_settings()
-    caller, call_sid = form.get("From", ""), form.get("CallSid", "")
+    caller, call_sid = PhoneNumber(form.get("From", "")), form.get("CallSid", "")
     if form.get("AccountSid") != s.twilio_account_sid or not call_sid:
         raise HTTPException(status_code=403)
-    if not (await db.rate_allow(f"inbound:caller:{caller}", s.inbound_per_caller_per_day, DAY)
+    if not (await db.rate_allow(caller.rate_key("inbound:caller"), s.inbound_per_caller_per_day, DAY)
             and await db.rate_allow("inbound:global", s.inbound_global_per_day, DAY)):
-        log_event(log, "inbound_limited", caller=mask_phone(caller))
+        log_event(log, "inbound_limited", caller=caller.masked)
         return xml(say_and_hangup("The daily demo limit has been reached. Please try again tomorrow."))
     # Caller ID can be spoofed, so the owner's number only OFFERS the PIN; the call stays a
     # guest call until the PIN is typed (CallSession.on_dtmf).
     mode = "owner_inbound" if s.owner_pin and caller == s.owner_phone else "inbound"
     await db.register_call(call_sid, "inbound", mode)
-    log_event(log, "inbound_call", call=call_sid, caller=mask_phone(caller), mode=mode)
+    log_event(log, "inbound_call", call=call_sid, caller=caller.masked, mode=mode)
     return xml(relay_twiml(GREETINGS[mode], {"mode": mode}))
 
 

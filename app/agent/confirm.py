@@ -69,6 +69,30 @@ def classify(text: str) -> str | None:
     return None
 
 
+# A clear farewell: the server ends the call itself (G6). Only whole phrases count, so
+# "bye the way, how is Apple" or a question never ends the call.
+_BYE = {"goodbye", "good bye", "bye", "bye bye", "that's all", "thats all", "that is all",
+        "i'm done", "im done", "we're done", "were done", "hang up", "end the call", "nothing else"}
+_CHAIN_BYE = {tuple(p.split()) for p in _BYE}
+
+
+def classify_goodbye(text: str | None) -> bool:
+    """The whole utterance is a farewell (with soft words or a no around it)."""
+    if not text or "?" in text or re.search(r"\d", text):
+        return False
+    t = re.sub(r"[^a-z' ]", " ", text.lower())
+    words = re.sub(r"\s+", " ", t).strip().split()
+    while words and words[0] in _SOFT | {"okay", "ok", "alright", "great"}:
+        words = words[1:]
+    while words and words[-1] in _SOFT:
+        words = words[:-1]
+    if not words or len(words) > _MAX_CHAIN_WORDS:
+        return False
+    if not _is_chain(words, _CHAIN_BYE | _CHAIN_NO):
+        return False
+    return any(tuple(words[i:i + len(ph)]) == ph for ph in _CHAIN_BYE for i in range(len(words)))
+
+
 _AFFIRM_WORDS = {"yes", "yeah", "yep", "yup", "sure", "ok", "okay", "correct", "confirm", "confirmed",
                  "absolutely", "please"}
 _AFFIRM_PHRASES = ("go ahead", "do it", "save it", "delete it", "please do", "sounds good", "of course",
@@ -101,6 +125,12 @@ def describe(kind: str, payload_json: str, can_call: bool) -> str:
     p = json.loads(payload_json)
     if kind == "create_alert":
         from app.agent.tools import alert_condition   # tools imports this module
+        if p.get("event") == "earnings":
+            when = p.get("spoken") or p.get("earnings_date")
+            if can_call:
+                return f"Done. I'll call you the day before {p['symbol']}'s earnings, around {when}. The date is simulated."
+            return (f"Done, saved. The simulated earnings date is around {when}. In this demo, only the owner's "
+                    "phone gets reminder calls.")
         cond = alert_condition(p).replace("reaches", "rises to")
         if can_call:
             return f"Done. I'll call you when {cond}."
@@ -123,6 +153,14 @@ def describe(kind: str, payload_json: str, can_call: bool) -> str:
         if kind == "holding_set":
             return f"Done. I recorded {p['shares']:g} shares of {name}."
         return f"Done. I removed {name} from your demo holdings."
+    if kind == "set_pref":
+        return "Done. I'll keep that in mind on your next call."
+    if kind == "schedule_briefing":
+        if p["action"] == "cancel":
+            return "Done. The scheduled briefing call is off."
+        return f"Done. I'll call you with a briefing {p['label']}."
+    if kind == "run_demo":
+        return ("Done. The demo is armed. Hang up, and the alert call will ring you within about 30 seconds.")
     if kind in ("watch_add", "watch_remove"):
         from app.market.mock import NAMES
         name = NAMES.get(p["symbol"], p["symbol"])
@@ -145,6 +183,13 @@ def pending_summary(kind: str, payload_json: str) -> str:
     if kind == "pause_alerts":
         what = f"{p['symbol']} alert calls" if p.get("symbol") else "all alert and briefing calls"
         return f"resume {what}" if p["action"] == "resume" else f"pause {what} {p['label']}"
+    if kind == "set_pref":
+        return "save the owner's reply and stock preferences"
+    if kind == "schedule_briefing":
+        return ("cancel the scheduled briefing call" if p["action"] == "cancel"
+                else f"schedule a briefing call {p['label']}")
+    if kind == "run_demo":
+        return f"arm the alert demo on {p['symbol']} ({p['change_pct']:+g}%)"
     if kind == "holding_set":
         return f"record {p['shares']:g} shares of {p['symbol']} in the demo holdings"
     if kind == "holding_remove":

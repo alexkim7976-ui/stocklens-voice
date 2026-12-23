@@ -42,6 +42,7 @@ class GeminiLLM:
         s = get_settings()
         self._client = genai.Client(api_key=s.gemini_api_key)
         self._model = s.gemini_model
+        self._fallback = s.gemini_fallback_model
         self._disable_thinking = s.gemini_disable_thinking
         self._tools = [types.Tool(function_declarations=[types.FunctionDeclaration(**d) for d in tool_declarations])] \
             if tool_declarations else None
@@ -55,11 +56,11 @@ class GeminiLLM:
             kwargs["automatic_function_calling"] = types.AutomaticFunctionCallingConfig(disable=True)
         return types.GenerateContentConfig(**kwargs)
 
-    async def _open(self, contents, system: str, thinking_off: bool, with_tools: bool):
+    async def _open(self, contents, system: str, thinking_off: bool, with_tools: bool, model: str | None = None):
         """Start a stream and pull the first chunk. Request errors (e.g. a model that
         rejects thinking_budget=0) can surface only once iteration starts."""
         stream = await self._client.aio.models.generate_content_stream(
-            model=self._model, contents=contents, config=self._config(system, thinking_off, with_tools))
+            model=model or self._model, contents=contents, config=self._config(system, thinking_off, with_tools))
         it = stream.__aiter__()
         try:
             first = await it.__anext__()
@@ -67,9 +68,9 @@ class GeminiLLM:
             first = None
         return first, it
 
-    async def _open_with_retry(self, contents, system, with_tools):
+    async def _open_with_retry(self, contents, system, with_tools, model: str | None = None):
         try:
-            return await self._open(contents, system, self._disable_thinking, with_tools)
+            return await self._open(contents, system, self._disable_thinking, with_tools, model)
         except errors.ClientError as e:
             # Some models reject thinking_budget=0 with a 400. Retry once without it and
             # remember. Other errors (network, auth, quota) are raised unchanged.
@@ -77,7 +78,21 @@ class GeminiLLM:
                 raise
             log.warning("thinking config rejected, retrying without it: %s", str(e)[:200])
             self._disable_thinking = False
-            return await self._open(contents, system, False, with_tools)
+            return await self._open(contents, system, False, with_tools, model)
+
+    async def _open_with_fallback(self, contents, system, with_tools, model: str):
+        """One extra safety net: if the chosen model can't even start (quota, outage), start
+        the reply on the fallback model instead, so the call keeps going."""
+        try:
+            return model, await self._open_with_retry(contents, system, with_tools, model)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            fallback = getattr(self, "_fallback", "")
+            if not fallback or model == fallback:
+                raise
+            log.warning("model %s failed (%s); falling back to %s", model, str(e)[:160], fallback)
+            return fallback, await self._open_with_retry(contents, system, with_tools, fallback)
 
     async def warm(self, system: str) -> None:
         """One tiny request while the greeting plays, so the caller's first question doesn't
@@ -96,8 +111,9 @@ class GeminiLLM:
             for t in history
         ]
         said_filler = False
+        model = self._model
         for _ in range(MAX_TOOL_ROUNDS + 1):
-            first, it = await self._open_with_retry(contents, system, run_tool is not None)
+            model, (first, it) = await self._open_with_fallback(contents, system, run_tool is not None, model)
             model_parts, calls = [], []
 
             async def chunks():

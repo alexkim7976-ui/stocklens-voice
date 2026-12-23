@@ -188,6 +188,9 @@ def _server_config(base, get, auth, env):
             f"call summary email ON to {mail.get('to')}" if mail.get("enabled")
             else "call summary email OFF (set SENDGRID_API_KEY, SUMMARY_EMAIL_TO, SUMMARY_EMAIL_FROM)"]),
             {"partial_prompts": cfg["partial_prompts"], "email_summary": mail}))
+        if "model_fallback" in cfg:
+            out.append(Check("model_fallback", "info", "a second Gemini model takes over if the first one fails"
+                             if cfg["model_fallback"] else "no backup model (set GEMINI_FALLBACK_MODEL)"))
     return out, cfg
 
 

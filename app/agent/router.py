@@ -28,6 +28,8 @@ _COMPARE_WORDS = {"compare", "compared", "comparing", "versus", "vs", "against",
                   "worse"}
 _WEEK_WORDS = {"week", "weekly", "week's"}
 _FEW_DAYS = re.compile(r"\b(five|5|few|last) (trading )?days\b")
+_EARNINGS_WORDS = {"earnings", "report", "reports", "reporting"}
+_HISTORY_WORDS = {"fired", "triggered", "history"}
 _PORTFOLIO_WORDS = {"portfolio", "holdings", "holding", "positions", "position", "shares", "profit", "pnl", "p&l",
                     "loss", "losses"}
 
@@ -56,10 +58,16 @@ def plan(text: str, recent: list[str] | None = None) -> list[tuple[str, dict]]:
     stock talked about last, so "Why did it move?" still pre-fetches."""
     low = text.lower()
     words = set(_WORD.findall(low))
-    week = bool(words & _WEEK_WORDS or _FEW_DAYS.search(low))
+    # "Which alerts fired this week?" is about alerts, not a stock's week.
+    week = bool(words & _WEEK_WORDS or _FEW_DAYS.search(low)) and not words & _HISTORY_WORDS
     calls: list[tuple[str, dict]] = []
     symbols = find_symbols(text)
-    if not symbols and recent:
+    if not symbols and words & {"market", "markets"} and not (words & _FOLLOW_UP) \
+            and (not recent or words & {"how", "how's", "overall", "whole"}):
+        # "How is the market today?" with no stock named: the one-look overview. After a stock,
+        # "What about the market?" still means that stock against the market.
+        calls.append(("get_market_overview", {}))
+    elif not symbols and recent:
         # "Why did it move?" (a pronoun plus a loose topic word) or "Any news?" / "And the
         # price?" (a clear topic word alone) are about the stock talked about last.
         if (words & _FOLLOW_UP and words & (_TOPIC_WORDS | {"doing", "move", "moved"})) or words & _TOPIC_WORDS \
@@ -77,12 +85,16 @@ def plan(text: str, recent: list[str] | None = None) -> list[tuple[str, dict]]:
             calls.append(("get_news", {"symbol": sym}))
         if week:
             calls.append(("get_week", {"symbol": sym}))
+        if words & _EARNINGS_WORDS:
+            calls.append(("get_earnings", {"symbol": sym}))
     if words & _ALERT_WORDS:
         calls.append(("list_alerts", {}))
     if words & _WATCH_WORDS:
         calls.append(("list_watchlist", {}))
     if words & _PORTFOLIO_WORDS:
         calls.append(("get_portfolio", {}))
+    if words & _HISTORY_WORDS:
+        calls.append(("list_alert_history", {}))
     return calls
 
 

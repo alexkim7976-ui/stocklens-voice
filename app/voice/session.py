@@ -30,6 +30,7 @@ from app.agent.router import plan, prefetch
 from app.agent.tools import MAX_ALERTS, MAX_HOLDINGS, MAX_WATCHLIST, WRITE_TOOLS, ToolContext, run_tool
 from app.config import get_settings
 from app.logutil import log_event
+from app.privacy import CallerWords
 from app.worker.alert_watcher import missed_summary
 
 log = logging.getLogger("session")
@@ -94,7 +95,7 @@ class CallSession:
         self.started = time.monotonic()
         self.ending = False
         self.end_reason = "caller_hangup"
-        self.last_user_text = ""
+        self.last_user_text = CallerWords("")
         self.interrupted_turns: set[int] = set()
         self.info_counts: dict[str, int] = {}
         self.pin_entry, self.pin_digits, self.pin_failures, self.verified_owner = pin_entry, "", 0, False   # Twilio 'info' messages by name (see ws.py)
@@ -105,7 +106,7 @@ class CallSession:
         self.prefetch_hits = 0
         self.event("connected", mode=mode)
         self.tool_ctx = (ToolContext(user_id=user_id, call_sid=call_sid, current_turn=lambda: self.turns,
-                                     can_call=can_call, current_text=lambda: self.last_user_text)
+                                     can_call=can_call, current_text=lambda: self.last_user_text.text)
                          if user_id is not None else None)
 
     async def _guarded_tool(self, ctx: ToolContext, gen: int, name: str, args: dict) -> dict:
@@ -184,12 +185,18 @@ class CallSession:
         if was_running and self.streamed.get(prev_gen):
             # Caller started a new turn while we were still talking without an interrupt event.
             self._add("assistant", self.streamed[prev_gen] + " (cut off)")
+        if confirm.classify_goodbye(text):
+            # A clear farewell: close politely without the model. An open proposal is simply never
+            # answered, so nothing is saved by saying goodbye.
+            self.event("goodbye")
+            await self.end("caller_goodbye")
+            return
         self.turns += 1
         if self.turns > self.max_turns:
             await self.end("turn_limit")
             return
         self._add("user", text)
-        self.last_user_text = text
+        self.last_user_text = CallerWords(text)
         self.event("caller_spoke", words=len(text.split()), turn=self.turns)
         gen = self.generation
         self.task = asyncio.create_task(self._respond(gen, text, self.turns))
@@ -244,7 +251,10 @@ class CallSession:
             self._become_owner(uid)
             log_event(log, "pin_ok", call=self.call_sid)
             self.event("pin", result="ok")
-            await self._say(await self._with_missed(uid))
+            text = await self._with_missed(uid)
+            if await self.apply_prefs(uid):
+                text = text.replace("PIN accepted.", "PIN accepted. Welcome back.", 1)
+            await self._say(text)
             return
         await db.rate_record("pin:fail")
         self.pin_failures += 1
@@ -254,6 +264,19 @@ class CallSession:
             await self._say(line("pin_closed"))
         else:
             await self._say(line("pin_wrong"))
+
+    async def apply_prefs(self, user_id: int) -> bool:
+        """The owner's saved preferences (G5). Only called once the caller is known to be the owner."""
+        pref = await db.get_pref(user_id)
+        if not pref:
+            return False
+        if pref["brevity"] == "brief":
+            self.system += "\nThe owner prefers brief answers: reply in one short sentence whenever you can."
+        if pref["favorite"]:
+            self.system += f"\nThe owner's default stock is {pref['favorite']}; use it when they name none."
+            if not self.recent_symbols:
+                self.recent_symbols = [pref["favorite"]]
+        return True
 
     async def _with_missed(self, user_id: int) -> str:
         """The PIN line, led by any alert call the owner missed in the last day (said once)."""
@@ -271,7 +294,7 @@ class CallSession:
     def _become_owner(self, user_id: int) -> None:
         self.user_id = user_id
         self.tool_ctx = ToolContext(user_id=user_id, call_sid=self.call_sid, current_turn=lambda: self.turns,
-                                    can_call=True, current_text=lambda: self.last_user_text)
+                                    can_call=True, current_text=lambda: self.last_user_text.text)
         self.system += ("\nThe caller typed the owner's PIN: this is the owner. Their alerts are real and "
                         "will place calls to their phone.")
 
@@ -337,7 +360,7 @@ class CallSession:
         self.generation += 1
         await self._stop_current()
         gen = self.generation
-        self.task = asyncio.create_task(self._respond(gen, self.last_user_text, self.turns))
+        self.task = asyncio.create_task(self._respond(gen, self.last_user_text.text, self.turns))
 
     # ---------------- partial prompts ----------------
 
@@ -508,7 +531,7 @@ class CallSession:
         self.end_reason = reason
         self.generation += 1
         await self._stop_current()
-        self._emit(None, line("goodbye"), True)
+        self._emit(None, line("goodbye_caller" if reason == "caller_goodbye" else "goodbye"), True)
         self.out.put_nowait((None, {"type": "end", "handoffData": json.dumps({"reason": reason})}))
 
     def metrics(self) -> dict:

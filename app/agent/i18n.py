@@ -3,6 +3,7 @@ stay exact. Calls are English only."""
 LINES = {
     "fallback": "Sorry, I'm having trouble right now. Could you say that again?",
     "goodbye": "I need to wrap up this call now. Thanks for trying StockLens Voice. Goodbye!",
+    "goodbye_caller": "Thanks for calling StockLens Voice. Goodbye!",
     "expired": "Sorry, that request timed out. Want me to set it up again?",
     "alert_limit_reached": "You already have five alerts. Want to delete one first?",
     "watch_limit_reached": "Your watchlist already has ten stocks. Want to remove one first?",

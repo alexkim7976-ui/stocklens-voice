@@ -31,6 +31,20 @@ DAY = 86_400
 LIVE_MAX_S = 15 * 60     # calls are cut at MAX_CALL_SECONDS; an open row older than this never closed
 
 
+def _trend(rows: list[dict], now: float) -> list[dict]:
+    """Calls and interruptions per 24-hour block counted back from now, oldest first."""
+    blocks: dict[int, list[dict]] = {}
+    for r in rows:
+        blocks.setdefault(int((now - r["created_at"]) // DAY), []).append(r)
+    out = []
+    for ago in sorted(blocks, reverse=True):
+        turns = sum(r["turns"] or 0 for r in blocks[ago])
+        cuts = sum(r["interrupts"] or 0 for r in blocks[ago])
+        out.append({"days_ago": ago, "calls": len(blocks[ago]), "turns": turns,
+                    "interrupts_per_100_turns": round(100 * cuts / turns) if turns else None})
+    return out
+
+
 def summarize(rows: list[dict], alerts: dict[str, int], now: float, days: int, recent: int = 50) -> dict:
     """Pure summary of call rows. A call with no measured reply (hung up at once, or still
     live) is counted as a call but never invents a latency number."""
@@ -58,6 +72,8 @@ def summarize(rows: list[dict], alerts: dict[str, int], now: float, days: int, r
             "measured_calls": len(p50s),
             "target_ms": TARGET_FIRST_WORDS_MS,
         },
+        "prefetch_hits": sum(r.get("prefetch_hits") or 0 for r in rows),
+        "trend": _trend(rows, now),
         "end_reasons": dict(Counter(r["end_reason"] for r in rows if r["end_reason"])),
         "modes": dict(Counter(r["mode"] for r in rows)),
         "alerts": dict(alerts),
@@ -82,7 +98,10 @@ def summarize(rows: list[dict], alerts: dict[str, int], now: float, days: int, r
 async def stats(days: int = Query(default=7, ge=1, le=30)):
     now = time.time()
     rows = await db.calls_since(now - days * DAY)
-    return JSONResponse(summarize(rows, await db.alert_counts(), now, days),
+    s = get_settings()
+    limits = {"outbound_used": await db.rate_count("outbound:global", DAY), "outbound_max": s.outbound_global_per_day,
+              "inbound_used": await db.rate_count("inbound:global", DAY), "inbound_max": s.inbound_global_per_day}
+    return JSONResponse({**summarize(rows, await db.alert_counts(), now, days), "limits": limits},
                         headers={"Cache-Control": "no-store"})
 
 
@@ -116,6 +135,7 @@ async def config():
                      "interrupt_sensitivity": s.interrupt_sensitivity},
         "llm_warmup": s.llm_warmup,
         "partial_prompts": s.partial_prompts,
+        "model_fallback": bool(s.gemini_fallback_model),
         "email_summary": {"enabled": mailer.enabled(), "to": mailer.masked_address(s.summary_email_to)},
         "briefing": {"enabled": s.briefing_enabled, "hour": s.briefing_hour, "timezone": s.quiet_tz,
                      "symbols": s.briefing_symbol_list},

@@ -1,7 +1,5 @@
 """StockLens Voice: FastAPI entry point."""
 import asyncio
-import os
-import time
 import contextlib
 from contextlib import asynccontextmanager
 
@@ -12,14 +10,12 @@ from twilio.rest import Client
 from app import db
 from app.agent.llm import GeminiLLM
 from app.agent.tools import declarations
-from app import dashboard
+from app import dashboard, status
 from app.config import get_settings
 from app.logutil import setup_logging
 from app.voice import routes as voice_routes
 from app.voice import ws as voice_ws
 from app.worker import alert_watcher
-
-STARTED_AT = time.time()
 
 
 @asynccontextmanager
@@ -45,6 +41,7 @@ def create_app() -> FastAPI:
     app.include_router(voice_routes.router)
     app.include_router(voice_ws.router)
     app.include_router(dashboard.router)
+    app.include_router(status.router)
 
     @app.get("/", response_class=PlainTextResponse)
     async def index():
@@ -57,7 +54,7 @@ def create_app() -> FastAPI:
     @app.get("/version")
     async def version():
         """Which commit is running (Railway sets RAILWAY_GIT_COMMIT_SHA). Not secret: the repo is public."""
-        return {"commit": os.environ.get("RAILWAY_GIT_COMMIT_SHA") or "unknown", "started_at": STARTED_AT}
+        return {"commit": status.commit(), "started_at": status.STARTED_AT}
 
     @app.get("/readyz")
     async def readyz():
