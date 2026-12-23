@@ -1,5 +1,6 @@
 """Twilio webhooks (all signature-verified), outbound calls and admin demo controls."""
 import logging
+import time
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response
 
@@ -11,7 +12,7 @@ from app.privacy import PhoneNumber
 from app.market.mock import BASE, STOCKS
 from app.security import require_admin, require_twilio_form
 from app.voice.outbound import OutboundError, place_call
-from app.voice.session import GREETINGS
+from app.voice.session import GREETINGS, resume_greeting
 from app.voice.twiml import hangup, relay_twiml, say_and_hangup
 from app.worker import briefing
 from app.worker.alert_watcher import alert_greeting, check_once
@@ -33,16 +34,22 @@ async def incoming(form: dict = Depends(require_twilio_form)):
     caller, call_sid = PhoneNumber(form.get("From", "")), form.get("CallSid", "")
     if form.get("AccountSid") != s.twilio_account_sid or not call_sid:
         raise HTTPException(status_code=403)
-    if not (await db.rate_allow(caller.rate_key("inbound:caller"), s.inbound_per_caller_per_day, DAY)
+    # A browser token is good for ten minutes; two calls cover a retry without letting it loop.
+    per_caller = 2 if caller.is_browser else s.inbound_per_caller_per_day
+    if not (await db.rate_allow(caller.rate_key("inbound:caller"), per_caller, DAY)
             and await db.rate_allow("inbound:global", s.inbound_global_per_day, DAY)):
         log_event(log, "inbound_limited", caller=caller.masked)
         return xml(say_and_hangup("The daily demo limit has been reached. Please try again tomorrow."))
     # Caller ID can be spoofed, so the owner's number only OFFERS the PIN; the call stays a
     # guest call until the PIN is typed (CallSession.on_dtmf).
     mode = "owner_inbound" if s.owner_pin and caller == s.owner_phone else "inbound"
-    await db.register_call(call_sid, "inbound", mode)
+    key, resumed = None, []
+    if mode == "inbound" and s.resume_minutes and caller.identifies_one_caller:
+        key = caller.rate_key("resume")
+        resumed = await db.take_resume(key, time.time())
+    await db.register_call(call_sid, "inbound", mode, caller_key=key, resume_symbols=resumed)
     log_event(log, "inbound_call", call=call_sid, caller=caller.masked, mode=mode)
-    return xml(relay_twiml(GREETINGS[mode], {"mode": mode}))
+    return xml(relay_twiml(resume_greeting(resumed) if resumed else GREETINGS[mode], {"mode": mode}))
 
 
 # ---------------- outbound ----------------
@@ -76,9 +83,9 @@ async def outbound_answer(job: str = "", form: dict = Depends(require_twilio_for
     if is_machine:
         # Never read personal or financial details to a voicemail box.
         return xml(say_and_hangup("Hello, this is StockLens Voice. Goodbye."))
-    mode = info["mode"]
+    mode = "guest_alert" if info["context"].get("guest") else info["mode"]
     await db.register_call(call_sid, "outbound", mode, job_token=job)
-    if mode == "alert":
+    if mode in ("alert", "guest_alert"):
         greeting = alert_greeting(info["context"])
     elif mode == "briefing":
         greeting = briefing.briefing_greeting(info["context"])
@@ -104,7 +111,7 @@ async def status(job: str = "", form: dict = Depends(require_twilio_form)):
                                        job_token=job)
             if answered:
                 await db.alerts_heard(ids)          # anything missed earlier was just heard
-            else:
+            elif not info["context"].get("guest"):
                 await db.record_missed(job)         # read to the owner after their PIN
             log_event(log, "alert_call_closed", alerts=ids, answered=answered, status=final)
     log_event(log, "call_status", call=form.get("CallSid", ""), status=final,

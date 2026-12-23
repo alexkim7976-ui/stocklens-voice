@@ -14,6 +14,7 @@ import dataclasses
 import hmac
 import json
 import logging
+import re
 import statistics
 import time
 
@@ -23,14 +24,15 @@ from app.agent.llm import LLM, Turn
 from app.agent.prompt import build_system_prompt
 from app.agent.i18n import line
 from app.agent.speech import SpeechFilter, clean
-from app import db
+from app import db, live
 from app.agent import confirm
 from app.agent import router as router_mod
 from app.agent.router import plan, prefetch
+from app.market.mock import NAMES
 from app.agent.tools import MAX_ALERTS, MAX_HOLDINGS, MAX_WATCHLIST, WRITE_TOOLS, ToolContext, run_tool
 from app.config import get_settings
 from app.logutil import log_event
-from app.privacy import CallerWords
+from app.privacy import CallerWords, PhoneNumber
 from app.worker.alert_watcher import missed_summary
 
 log = logging.getLogger("session")
@@ -67,11 +69,35 @@ GREETINGS = {
 }
 
 
+CODE_DIGITS = 6
+CODE_TRIES = 3
+CODES_PER_NUMBER_PER_DAY = 3
+OPT_OUT_DAYS = 30            # a number that opted out gets no codes for this long
+VERIFY_TIMEOUT_S = 8.0
+_SPOKEN_CODE = re.compile(r"(?:(?:it's|its|it is|the|my|code|is|um|uh|okay|ok)\s+)*(\d(?:[\s,.-]*\d){5})\W*", re.I)
+
+
+def resume_greeting(symbols: list[str]) -> str:
+    names = " and ".join(NAMES[s] for s in symbols)
+    return (f"Welcome back to StockLens Voice. It's simulated data, not investment advice. We were talking about "
+            f"{names}. Want to pick up there?")
+
+
+SPEAKING_CAP_S = 60.0     # if Twilio's "agent stopped speaking" never arrives
+
+
+def speech_seconds(text: str) -> float:
+    """Roughly how long the text takes to say, for when Twilio's speaker events don't arrive."""
+    return len(text.split()) / 2.5
+
+
 class CallSession:
     def __init__(self, ws: WebSocket, call_sid: str, mode: str, llm: LLM,
                  user_id: int | None = None, can_call: bool = False,
                  greeting: str | None = None, extra_note: str = "",
-                 recent_symbols: list[str] | None = None, pin_entry: bool = False) -> None:
+                 recent_symbols: list[str] | None = None, pin_entry: bool = False,
+                 is_owner: bool = False, resumed: bool = False,
+                 caller: PhoneNumber | None = None, twilio=None) -> None:
         self.ws = ws
         self.user_id = user_id
         self.call_sid = call_sid
@@ -105,8 +131,18 @@ class CallSession:
         self.early: dict[str, tuple[float, asyncio.Task]] = {}
         self.prefetch_hits = 0
         self.event("connected", mode=mode)
+        self.resumed = resumed
+        self.caller, self.twilio = caller or PhoneNumber(None), twilio
+        self.code_entry, self.code_digits, self.code_failures = False, "", 0
+        self.verified_guest = False
+        # What "say that again" repeats: the last reply that was finished, or the greeting.
+        self.last_reply: str | None = clean(greeting or GREETINGS.get(mode, GREETINGS["inbound"]))
+        self.silence_s: float = s.silence_seconds
+        self.silence_asked = False
+        self.speaking_since: float | None = None
+        self.quiet_since = time.monotonic() + speech_seconds(self.last_reply)   # may be in the future
         self.tool_ctx = (ToolContext(user_id=user_id, call_sid=call_sid, current_turn=lambda: self.turns,
-                                     can_call=can_call, current_text=lambda: self.last_user_text.text)
+                                     can_call=can_call, is_owner=is_owner, phone_blocker=self._phone_blocker, current_text=lambda: self.last_user_text.text)
                          if user_id is not None else None)
 
     async def _guarded_tool(self, ctx: ToolContext, gen: int, name: str, args: dict) -> dict:
@@ -145,6 +181,9 @@ class CallSession:
             await self.ws.send_json(payload)
 
     def _emit(self, gen: int | None, token: str, last: bool) -> None:
+        live.agent(self.call_sid, gen, token)         # no-op unless this is an owner call (app/live.py)
+        if last:
+            live.close_line(self.call_sid)
         self.out.put_nowait((gen, {"type": "text", "token": token, "last": last}))
 
     # ---------------- history ----------------
@@ -179,6 +218,17 @@ class CallSession:
         text = (text or "").strip()
         if self.ending or not text:
             return
+        self._heard_caller()
+        if self.code_entry and (m := _SPOKEN_CODE.fullmatch(text)):
+            await self._check_code(re.sub(r"\D", "", m[1]))     # never kept, logged or shown to the model
+            return
+        live.caller(self.call_sid, text)
+        if confirm.classify_opt_out(text) and self._can_opt_out():
+            await self._opt_out()
+            return
+        if confirm.classify_repeat(text) and self.last_reply:
+            await self._repeat()
+            return
         prev_gen = self.generation
         self.generation += 1                      # invalidate first
         was_running = await self._stop_current()
@@ -206,8 +256,15 @@ class CallSession:
         every rule for a spoken answer applies unchanged (very next turn only, read-back not
         cut off, nothing waiting = nothing saved). Other keys are ignored and do not use up
         the turn, so a slip of the finger doesn't make an open question go stale."""
+        self._heard_caller()
         if self._pin_open():
             await self._pin_key((digit or "").strip())
+            return
+        if self.mode == "guest_alert" and (digit or "").strip() == "9" and not self.ending:
+            await self._opt_out()
+            return
+        if self.code_entry and not self.ending and not await self._question_open(digit):
+            await self._code_key((digit or "").strip())
             return
         word = DTMF_WORDS.get((digit or "").strip())
         if word is None or self.ending:
@@ -249,6 +306,7 @@ class CallSession:
             self.verified_owner = True
             uid = await db.owner_user(s.owner_phone)
             self._become_owner(uid)
+            live.start(self.call_sid, self.mode, "")
             log_event(log, "pin_ok", call=self.call_sid)
             self.event("pin", result="ok")
             text = await self._with_missed(uid)
@@ -291,10 +349,106 @@ class CallSession:
         log_event(log, "missed_alerts_read", call=self.call_sid, count=len(missed))
         return line("pin_ok_missed").format(missed=missed_summary([m["detail"] for m in missed]))
 
+    # ---------------- a guest's own phone ----------------
+
+    async def _phone_blocker(self) -> dict | None:
+        """Why this caller can't verify a phone, or None if they can."""
+        s = get_settings()
+        if not s.twilio_verify_service_sid or self.twilio is None:
+            return {"error": "not_available", "message": "In this demo, only the owner's phone gets alert calls."}
+        if not self.caller.identifies_one_caller:
+            return {"error": "no_number", "message": "This only works when calling from a real phone that shows its number."}
+        if int(self.caller.country_code or 0) not in s.allowed_countries:
+            return {"error": "country_not_allowed", "message": "Alert calls aren't available in this phone's country yet."}
+        if await db.opted_out(self.caller.rate_key("opt"), time.time() - OPT_OUT_DAYS * DAY):
+            return {"error": "opted_out", "message": "This phone asked not to be called, so I can't set that up."}
+        return None
+
+    def _can_opt_out(self) -> bool:
+        return (not (self.tool_ctx and self.tool_ctx.is_owner) and self.caller.identifies_one_caller
+                and bool(get_settings().twilio_verify_service_sid))
+
+    async def _opt_out(self) -> None:
+        if self.caller:
+            await db.opt_out(self.caller.e164, self.caller.rate_key("opt"))
+        self.code_entry = False
+        if self.tool_ctx is not None:
+            self.tool_ctx.can_call = False
+        log_event(log, "opted_out", call=self.call_sid)
+        self.event("opted_out")
+        await self._interrupt_with(line("opted_out"))
+
+    async def _interrupt_with(self, text: str) -> None:
+        """A fixed line that replaces whatever is being said."""
+        self.generation += 1
+        await self._stop_current()
+        await self._say(text)
+
+    async def _send_code(self) -> str:
+        """The caller said yes. Checks again (the proposal may be minutes old), then texts the code."""
+        s = get_settings()
+        if await self._phone_blocker() is not None:
+            return line("code_not_sent")
+        if not (await db.rate_allow(self.caller.rate_key("verify"), CODES_PER_NUMBER_PER_DAY, DAY)
+                and await db.rate_allow("verify:global", s.verify_codes_per_day, DAY)):
+            return line("code_limit")
+        service = self.twilio.verify.v2.services(s.twilio_verify_service_sid)
+        try:
+            await asyncio.wait_for(asyncio.to_thread(service.verifications.create, to=self.caller.e164, channel="sms"),
+                                   VERIFY_TIMEOUT_S)
+        except Exception as e:  # noqa: BLE001 - Twilio's message can hold the number: log only the type
+            log.warning("verify send failed call=%s err=%s", self.call_sid, type(e).__name__)
+            self.event("code", result="not_sent")
+            return line("code_not_sent")
+        self.code_entry, self.code_digits, self.code_failures = True, "", 0
+        self.silence_s = max(self.silence_s, 45) if self.silence_s else 0     # a text takes a while
+        self.event("code", result="sent")
+        return line("code_sent").format(per_day=s.guest_calls_per_day, days=s.guest_alert_days)
+
+    async def _question_open(self, digit: str | None) -> bool:
+        return ((digit or "").strip() in DTMF_WORDS and not self.code_digits and self.tool_ctx is not None
+                and await db.pending_operation(self.tool_ctx.user_id, self.call_sid) is not None)
+
+    async def _code_key(self, key: str) -> None:
+        if key == "*":
+            self.code_digits = ""
+        elif len(key) == 1 and key.isdigit():
+            self.code_digits += key
+            if len(self.code_digits) == CODE_DIGITS:
+                code, self.code_digits = self.code_digits, ""
+                await self._check_code(code)
+
+    async def _check_code(self, code: str) -> None:
+        s = get_settings()
+        service = self.twilio.verify.v2.services(s.twilio_verify_service_sid)
+        try:
+            check = await asyncio.wait_for(
+                asyncio.to_thread(service.verification_checks.create, to=self.caller.e164, code=code), VERIFY_TIMEOUT_S)
+            ok = check.status == "approved"
+        except Exception as e:  # noqa: BLE001 - expired codes come back as errors
+            log.warning("verify check failed call=%s err=%s", self.call_sid, type(e).__name__)
+            ok = False
+        if not ok:
+            self.code_failures += 1
+            self.event("code", result="wrong")
+            self.code_entry = self.code_failures < CODE_TRIES
+            await self._interrupt_with(line("code_wrong" if self.code_entry else "code_closed"))
+            return
+        now = time.time()
+        n = await db.verify_phone(self.user_id, self.caller.e164, self.caller.rate_key("opt"), now,
+                                  now + s.guest_alert_days * DAY)
+        self.code_entry, self.verified_guest, self.silence_s = False, True, float(s.silence_seconds)
+        self.tool_ctx.can_call = True
+        self.system += "\nThe caller verified this phone: alerts they save now will call it."
+        log_event(log, "guest_verified", call=self.call_sid)
+        self.event("code", result="ok")
+        await self._interrupt_with(line("code_ok").format(days=s.guest_alert_days, per_day=s.guest_calls_per_day,
+                                                          alerts="1 alert" if n == 1 else f"{n} alerts"))
+
     def _become_owner(self, user_id: int) -> None:
         self.user_id = user_id
         self.tool_ctx = ToolContext(user_id=user_id, call_sid=self.call_sid, current_turn=lambda: self.turns,
-                                    can_call=True, current_text=lambda: self.last_user_text.text)
+                                    can_call=True, is_owner=True, current_text=lambda: self.last_user_text.text)
         self.system += ("\nThe caller typed the owner's PIN: this is the owner. Their alerts are real and "
                         "will place calls to their phone.")
 
@@ -304,6 +458,78 @@ class CallSession:
         self._emit(gen, spoken, False)
         self._emit(gen, "", True)
         self._add("assistant", spoken)
+        self._spoke(spoken)
+
+    # ---------------- silence and "say that again" ----------------
+
+    def _heard_caller(self) -> None:
+        self.quiet_since, self.silence_asked = time.monotonic(), False
+
+    def _spoke(self, text: str) -> None:
+        """A finished reply: remember it for "say that again", and start the silence timer after
+        the time it takes to say (Twilio's speaker events correct this when they arrive)."""
+        self.last_reply = text
+        self.quiet_since = time.monotonic() + speech_seconds(text)
+
+    def on_info(self, name: str, value) -> None:
+        """Twilio's speaker events."""
+        on = str(value).lower() in ("on", "true")
+        if name == "agentSpeaking":
+            self.speaking_since = time.monotonic() if on else None
+            if not on:
+                self.quiet_since = time.monotonic()
+        elif name == "clientSpeaking":
+            self._heard_caller()
+
+    async def silence_watch(self) -> None:
+        """Ask once after silence_s of quiet, then end the call politely. A quiet line otherwise
+        stays open (and billed) until the time limit."""
+        if not self.silence_s:
+            return
+        while not self.ending:
+            await asyncio.sleep(min(0.5, self.silence_s / 5))
+            now = time.monotonic()
+            if self.speaking_since is not None and now - self.speaking_since < SPEAKING_CAP_S:
+                continue
+            if self.task is not None and not self.task.done():
+                continue                                       # a reply is being prepared
+            if now - self.quiet_since < self.silence_s:
+                continue
+            if self.silence_asked:
+                await self.end("silence")
+                return
+            self.silence_asked = True
+            self.event("silence")
+            await self._ask_still_there()
+
+    async def _ask_still_there(self) -> None:
+        """A yes to "are you still there?" is not a yes to an open proposal, so close that first
+        and say so."""
+        key = "still_there"
+        if self.tool_ctx is not None:
+            op = await db.pending_operation(self.tool_ctx.user_id, self.call_sid)
+            if op is not None:
+                await db.cancel_operation(op["id"], self.tool_ctx.user_id, self.call_sid)
+                key = "still_there_unsaved"
+        repeatable = self.last_reply
+        await self._say(line(key))
+        self.last_reply = repeatable                           # "what did you say?" means the real reply
+
+    async def _repeat(self) -> None:
+        """Say the last finished reply again, word for word. Not a turn, so a question that is open
+        stays open; and if it was cut off before, the caller now hears it in full."""
+        self.generation += 1
+        await self._stop_current()
+        gen, text = self.generation, self.last_reply
+        self.event("repeat")
+        self.interrupted_turns.discard(self.turns)
+        self.streamed[gen] = text
+        self._emit(gen, text, False)
+        self._emit(gen, "", True)
+        if self.history and self.history[-1].role == "assistant":
+            self.history[-1].text = text
+            self.reply_turn[gen] = len(self.history) - 1
+        self._spoke(text)
 
     def _late_interrupt(self) -> bool:
         """Twilio doesn't promise that the 'interrupt' for the agent's old reply arrives before
@@ -318,6 +544,8 @@ class CallSession:
         if self._late_interrupt():
             await self._interrupt_previous_reply(heard)
             return
+        self._heard_caller()
+        live.cut(self.call_sid)
         prev_gen = self.generation
         self.generation += 1                      # writer now drops prev_gen tokens
         self.interrupts += 1
@@ -371,6 +599,8 @@ class CallSession:
     async def on_partial(self, text: str) -> None:
         """Words while the caller is still talking. Start the market lookups they make obvious;
         never a turn, never an interrupt, never a write."""
+        if (text or "").strip():
+            self._heard_caller()
         if self.ending or self.tool_ctx is None:
             return
         calls = [(n, a) for n, a in plan(text or "", self.recent_symbols) if n in EARLY_TOOLS]
@@ -423,6 +653,12 @@ class CallSession:
                                                   turn, MAX_ALERTS, MAX_WATCHLIST, MAX_HOLDINGS)
         log_event(log, "confirmation", call=self.call_sid, answer=answer, status=status)
         self.event("confirmation", answer=answer, status=status)
+        if status == "committed" and op["kind"] == "verify_phone":
+            return await self._send_code()
+        if status == "committed" and op["kind"] == "create_alert" and not self.tool_ctx.can_call \
+                and await self._phone_blocker() is None:
+            from app.agent.tools import alert_condition
+            return line("saved_demo").format(cond=alert_condition(json.loads(op["payload"])).replace("reaches", "rises to"))
         if status == "committed":
             return confirm.describe(op["kind"], op["payload"], self.tool_ctx.can_call)
         return confirm.reply(status)
@@ -430,6 +666,7 @@ class CallSession:
     async def _respond(self, gen: int, text: str = "", turn: int | None = None) -> None:
         turn = self.turns if turn is None else turn
         t0 = time.perf_counter()
+        self.last_reply = None                    # not repeatable until this one is finished
         filt = SpeechFilter()
         sent: list[str] = []
         self.streamed[gen] = ""
@@ -455,6 +692,7 @@ class CallSession:
                 emit(spoken)
                 self._emit(gen, "", True)
                 self.reply_turn[gen] = self._add("assistant", spoken)
+                self._spoke(spoken)
                 return
             system = self.system
             if self.tool_ctx is not None:
@@ -473,11 +711,13 @@ class CallSession:
                     self.tool_ctx.scenario = await db.active_overrides()
                     turn_ctx = self._turn_ctx(turn, text)
                     calls = plan(text, self.recent_symbols)
-                    if not calls and self.mode in ("alert", "briefing") and self.turns == 1 \
+                    if not calls and self.mode in ("alert", "guest_alert", "briefing") and self.turns == 1 \
                             and confirm.classify(text) == "yes":
                         # The alert and briefing greetings end by offering a market comparison; a bare
                         # "yes" to it should fetch that comparison right away.
                         calls = [("get_market_context", {"symbol": sym}) for sym in self.recent_symbols[:2]]
+                    if not calls and self.resumed and self.turns == 1 and confirm.classify(text) == "yes":
+                        calls = [("get_quote", {"symbol": sym}) for sym in self.recent_symbols]   # "pick up there?"
                     speculative = False
                     if not calls and self.recent_symbols and self._said_yes_to_a_question(text):
                         # "Want the headlines or the market comparison?" -> "Yes": fetch both
@@ -507,6 +747,7 @@ class CallSession:
                 emit(line("fallback"), measured=False)
             self._emit(gen, "", True)
             self.reply_turn[gen] = self._add("assistant", "".join(sent).strip())
+            self._spoke("".join(sent).strip())
             self.event("reply_done", turn=turn)
         except asyncio.CancelledError:
             raise
@@ -531,7 +772,7 @@ class CallSession:
         self.end_reason = reason
         self.generation += 1
         await self._stop_current()
-        self._emit(None, line("goodbye_caller" if reason == "caller_goodbye" else "goodbye"), True)
+        self._emit(None, line({"caller_goodbye": "goodbye_caller", "silence": "goodbye_silence"}.get(reason, "goodbye")), True)
         self.out.put_nowait((None, {"type": "end", "handoffData": json.dumps({"reason": reason})}))
 
     def metrics(self) -> dict:

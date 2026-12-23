@@ -30,6 +30,11 @@ Google Gemini and FastAPI.
 | "How is the market today?" | S&P 500, Nasdaq 100 and the strongest and weakest sector |
 | "When does Nvidia report?" / "Remind me before earnings." | A simulated earnings date, and a reminder call the day before |
 | "Which alerts fired this week?" | The last seven days of your alerts |
+| "Alert me if Nvidia falls 3 percent more than the market." | Fires on the gap to the S&P 500, not on a day when everything falls |
+| "What if Nvidia drops 10 percent?" | Arithmetic on your demo holdings, never a prediction |
+| "What is an ETF?" | A short, reviewed explanation of a common term |
+| "Say that again." | The last reply, word for word |
+| "Call my phone." | Real alert calls on your own phone, after a texted code (see below). "Stop calling me" ends them |
 | "Goodbye." | The server says goodbye and ends the call |
 | (owner) "Call me tomorrow at 10." | One briefing call at that hour, in the `QUIET_TZ` time zone, which it says out loud |
 | (owner) "Keep my answers short." / "Make Tesla my default." | Remembered on the owner's next calls |
@@ -83,6 +88,18 @@ In the public demo, alert *calls* go only to the project owner's verified phone 
 - **Backup model (optional).** With `GEMINI_FALLBACK_MODEL` set, a reply the first model can't start is started
   on the second one.
 - **Public status page.** `/status` shows whether the demo is up and how fast it answers. Totals only.
+- **Call from the browser (optional).** `/call` starts a call with the Twilio Voice SDK, so nobody needs an
+  international call. Its tokens last ten minutes, can only reach this app, and are limited per visitor and per day.
+- **Alert calls for guests (optional, Twilio Verify).** "Call my phone" texts a code to the number the caller is using.
+  Entering it is their consent to automated alert calls: two a day at most, never at night in their time zone, for
+  seven days. Then the number and its alerts are deleted. Pressing 9 on a call, or "stop calling me", deletes them at
+  once. A verified guest never gets owner tools, and guest calls have their own daily budget.
+- **Quiet callers.** After 12 silent seconds the agent asks "Are you still there?", and after 12 more it says goodbye.
+- **Picking up a dropped call.** Calling back within five minutes returns to the same stocks. Only stock names are
+  kept, under a keyed hash, and they are read once.
+- **Live captions.** The dashboard shows the owner's own calls as they happen. In memory only, and never a guest's call.
+- **Answer quality score.** `./test.sh quality` asks the deployed server 30 questions and grades every answer: the
+  numbers must match the server's data, and any investment advice fails the run. It also runs daily in GitHub Actions.
 - **Alert calls.** A background watcher checks alerts every 30 seconds. When one fires, StockLens calls the
   owner and opens with the reason: *"StockLens demo alert. In simulated data, Nvidia is down 6.2 percent
   today, past your 5 percent alert. Want me to compare it with the market?"*
@@ -208,6 +225,8 @@ app/
   security.py           Twilio signature checks, admin token
   db.py                 SQLite (WAL): calls, users, alerts, operations, jobs, rate limits, watchlist,
                         holdings, missed alerts, call timelines
+  webcall.py, call.html browser calls (static/ holds Twilio's Voice SDK, Apache-2.0)
+  live.py               live captions of the owner's calls, in memory
   mailer.py             call summary email (Twilio SendGrid, optional)
   voice/                webhooks, TwiML, WebSocket session, outbound calls
   agent/                Gemini adapter, prompt, tools, pre-fetch router, yes/no handling, speech filter
@@ -227,7 +246,8 @@ test.sh                 one entry point for unit, TDD, end-to-end, regression an
   repeated calls. This does not guarantee that the recipient heard the entire alert. Answering machine
   detection catches most voicemail, but not every automated system.
 - Judges can test everything by calling the demo number, except receiving an alert call: to avoid calling
-  unverified numbers, alert calls go only to the owner's phone. The demo video shows that part.
+  unverified numbers, alert calls go only to the owner's phone unless Twilio Verify is set up (see "Alert calls for guests"). The demo
+  video shows that part.
 - Market data is simulated. A real data provider would plug in behind the same tool interface.
 - Time to first words was about 2.2 seconds (median, server side, before speech synthesis) on the US
   server with `./test.sh live`. Clear yes/no answers, including "No, never mind" and keypad presses, are

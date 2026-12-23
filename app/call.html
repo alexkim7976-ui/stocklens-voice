@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Call StockLens Voice</title>
+<style nonce="__NONCE__">
+  :root { color-scheme: light dark; --page:#f6f6f4; --card:#fff; --text:#191919; --muted:#5f5f5f; --line:#dcdcd7;
+          --go:#0b6b2c; --stop:#b3261e; }
+  @media (prefers-color-scheme: dark) {
+    :root { --page:#101010; --card:#191919; --text:#efefef; --muted:#a3a3a3; --line:#333; --go:#1d8a43; --stop:#c9423a; } }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--page); color:var(--text); font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif; }
+  main { max-width:520px; margin:0 auto; padding:32px 16px 48px; }
+  h1 { font-size:24px; line-height:1.25; margin:0 0 8px; }
+  h2 { font-size:15px; margin:24px 0 8px; }
+  p { margin:0 0 12px; } .muted { color:var(--muted); font-size:14px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:20px; margin:20px 0; }
+  button { font:inherit; font-weight:600; border-radius:10px; border:1px solid var(--line); background:var(--card);
+           color:var(--text); min-height:48px; padding:10px 16px; cursor:pointer; }
+  button:focus-visible { outline:3px solid #257de0; outline-offset:2px; }
+  button:disabled { opacity:.5; cursor:default; }
+  #go { width:100%; background:var(--go); border-color:var(--go); color:#fff; font-size:18px; }
+  #go.live { background:var(--stop); border-color:var(--stop); }
+  #state { min-height:1.5em; margin:12px 0 0; }
+  .keys { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; margin-top:16px; }
+  ul { margin:0; padding-left:20px; } li { margin:4px 0; }
+  [hidden] { display:none !important; }
+</style>
+</head>
+<body>
+<main data-enabled="__ENABLED__">
+  <h1>Talk to StockLens Voice from your browser</h1>
+  <p>A voice assistant for simulated stock market data. It shares information, not investment advice.</p>
+  <div class="card">
+    <button id="go" type="button">Start call</button>
+    <p id="state" role="status" class="muted">Your browser will ask to use the microphone.</p>
+    <div id="keys" class="keys" hidden aria-label="Keypad">
+      <button type="button" data-k="1">1 Yes</button><button type="button" data-k="2">2 No</button>
+      <button type="button" id="mute" aria-pressed="false">Mute</button>
+    </div>
+  </div>
+  <h2>Things to say</h2>
+  <ul>
+    <li>How is Nvidia doing?</li><li>Compare Nvidia and AMD.</li><li>What is an ETF?</li>
+    <li>Alert me if Tesla drops 5 percent.</li><li>Say that again. Or just talk over it.</li>
+  </ul>
+  <p class="muted">All prices are simulated. This app does not store what you say.</p>
+</main>
+<script nonce="__NONCE__" src="/call/twilio-voice.min.js"></script>
+<script nonce="__NONCE__">
+(() => {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const say = (t) => { $("state").textContent = t; };
+  let device = null, call = null, busy = false;
+
+  if (document.querySelector("main").dataset.enabled !== "yes") {
+    $("go").disabled = true;
+    say("Browser calls are not switched on for this demo right now.");
+    return;
+  }
+  function idle(text) {
+    call = null; busy = false;
+    if (device) { device.destroy(); device = null; }
+    $("go").textContent = "Start call"; $("go").classList.remove("live"); $("go").disabled = false;
+    $("keys").hidden = true; $("mute").setAttribute("aria-pressed", "false"); $("mute").textContent = "Mute";
+    say(text);
+  }
+  async function start() {
+    if (busy) return;
+    busy = true; $("go").disabled = true; say("Connecting…");
+    try {
+      const r = await fetch("/call/token", { method: "POST", cache: "no-store", credentials: "omit" });
+      if (r.status === 429) return idle("The daily limit for browser calls has been reached. Please try again tomorrow.");
+      if (!r.ok) return idle("Browser calls are not available right now. Please try again later.");
+      device = new Twilio.Device((await r.json()).token, { logLevel: "error" });
+      device.on("error", (e) => idle(message(e)));
+      call = await device.connect();
+      call.on("accept", () => {
+        $("go").textContent = "End call"; $("go").classList.add("live"); $("go").disabled = false;
+        $("keys").hidden = false; say("Connected. Say hello, or ask about a stock.");
+      });
+      call.on("disconnect", () => idle("Call ended."));
+      call.on("cancel", () => idle("Call ended."));
+      call.on("error", (e) => idle(message(e)));
+    } catch (e) { idle(message(e)); }
+  }
+  function message(e) {
+    const text = String((e && (e.name + " " + e.message)) || "");
+    if (/permission|NotAllowed|AcquisitionFailed|31401|31402/i.test(text + (e && e.code)))
+      return "The microphone is blocked. Allow it in your browser's settings for this page, then start again.";
+    return "The call could not connect. Check your connection and start again.";
+  }
+  $("go").addEventListener("click", () => { if (call) call.disconnect(); else start(); });
+  $("keys").addEventListener("click", (e) => { const k = e.target.dataset.k; if (k && call) call.sendDigits(k); });
+  $("mute").addEventListener("click", () => {
+    if (!call) return;
+    const m = !call.isMuted(); call.mute(m);
+    $("mute").setAttribute("aria-pressed", String(m)); $("mute").textContent = m ? "Muted" : "Mute";
+  });
+})();
+</script>
+</body>
+</html>

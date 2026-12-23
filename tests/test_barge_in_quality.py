@@ -17,7 +17,7 @@ from tests.conftest import ACCOUNT, sign
 def test_twiml_turns_on_backchannel_and_echo_filtering_and_tokens_played(client):
     t = relay_twiml("Hi", {"mode": "inbound"})
     assert 'ignoreBackchannel="true"' in t and 'echoPromptFiltering="true"' in t
-    assert 'events="tokens-played"' in t
+    assert 'events="speaker-events tokens-played"' in t
     assert 'interruptible="any"' in t and 'interruptSensitivity="high"' in t
 
 
@@ -26,6 +26,7 @@ def test_each_setting_can_be_switched_off(client, monkeypatch):
     monkeypatch.setattr(s, "ignore_backchannel", False)
     monkeypatch.setattr(s, "echo_prompt_filtering", False)
     monkeypatch.setattr(s, "report_tokens_played", False)
+    monkeypatch.setattr(s, "silence_seconds", 0)
     monkeypatch.setattr(s, "interrupt_sensitivity", "medium")
     t = relay_twiml("Hi", {"mode": "inbound"})
     assert "ignoreBackchannel" not in t and "echoPromptFiltering" not in t and "events=" not in t

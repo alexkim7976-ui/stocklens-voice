@@ -13,6 +13,7 @@ import asyncio
 import json
 import re
 
+from app.agent.glossary import asked_term
 from app.agent.tools import ToolContext, _NAME_TO_SYMBOL, run_tool
 from app.market.mock import BASE, STOCKS
 
@@ -62,6 +63,8 @@ def plan(text: str, recent: list[str] | None = None) -> list[tuple[str, dict]]:
     week = bool(words & _WEEK_WORDS or _FEW_DAYS.search(low)) and not words & _HISTORY_WORDS
     calls: list[tuple[str, dict]] = []
     symbols = find_symbols(text)
+    if not symbols and (term := asked_term(text)) is not None:
+        return [("explain_term", {"term": term})]
     if not symbols and words & {"market", "markets"} and not (words & _FOLLOW_UP) \
             and (not recent or words & {"how", "how's", "overall", "whole"}):
         # "How is the market today?" with no stock named: the one-look overview. After a stock,

@@ -9,6 +9,7 @@ Every outbound call goes through `place_call`, so the same checks apply everywhe
 import asyncio
 import logging
 import secrets
+import time
 
 import phonenumbers
 from twilio.base.exceptions import TwilioRestException
@@ -29,7 +30,9 @@ class OutboundError(Exception):
         self.maybe_placed = maybe_placed   # Twilio may have created the call; we just didn't hear back
 
 
-def callable_number(number: str) -> PhoneNumber:
+def callable_number(number: str, verified: bool = False) -> PhoneNumber:
+    """The only gate to dialing. OWNER_PHONE always; another number only when the caller checked
+    that its owner verified it (db.is_verified)."""
     s = get_settings()
     try:
         num = phonenumbers.parse(number, None)
@@ -38,18 +41,24 @@ def callable_number(number: str) -> PhoneNumber:
     if not phonenumbers.is_valid_number(num) or num.country_code not in s.allowed_countries:
         raise OutboundError(403, "country not allowed")
     e164 = PhoneNumber(phonenumbers.format_number(num, phonenumbers.PhoneNumberFormat.E164))
-    if e164 != s.owner_phone:
+    if e164 != s.owner_phone and not verified:
         raise OutboundError(403, "only OWNER_PHONE can be called")
     return e164
 
 
 async def place_call(client, to: str, mode: str, context: dict | None = None,
-                     token: str | None = None) -> str:
+                     token: str | None = None, guest: bool = False) -> str:
     """Create the job (unless the caller already created it under `token`), ask Twilio
     to dial, return the call SID. Raises OutboundError."""
     s = get_settings()
-    to_num = callable_number(to)
-    if not await db.rate_allow("outbound:global", s.outbound_global_per_day, DAY):
+    if guest:
+        to_num = callable_number(to, verified=await db.is_verified(to, time.time()))
+        if not (await db.rate_allow(to_num.rate_key("guest:out"), s.guest_calls_per_day, DAY)
+                and await db.rate_allow("outbound:guests", s.guest_outbound_per_day, DAY)):
+            raise OutboundError(429, "daily guest call limit reached")
+    else:
+        to_num = callable_number(to)
+    if not guest and not await db.rate_allow("outbound:global", s.outbound_global_per_day, DAY):
         raise OutboundError(429, "daily outbound limit reached")
     if token is None:
         token = secrets.token_urlsafe(24)

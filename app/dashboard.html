@@ -59,6 +59,10 @@
   #tip { position: fixed; pointer-events: none; background: var(--text); color: var(--surface); border-radius: 8px;
          padding: 6px 9px; font-size: 12px; line-height: 1.35; z-index: 5; max-width: 240px; white-space: pre-line; }
   #msg { min-height: 1.4em; }
+  #live-card { margin-bottom: 12px; }
+  .live { max-height: 320px; overflow-y: auto; font-size: 16px; }
+  .live p { margin: 0 0 8px; } .live b { display: inline-block; min-width: 64px; color: var(--muted); font-weight: 600; }
+  .live .cut { color: var(--critical); font-size: 13px; }
   .demo { margin-bottom: 12px; }
   .demo .bar { margin: 0 0 8px; }
   .demo input { min-width: 0; width: 90px; }
@@ -129,6 +133,11 @@
         <div class="note" id="t-int-note"></div></div>
     </section>
 
+    <section class="card" id="live-card" hidden>
+      <h2>On the line now <span class="muted">(your own calls only; never stored, gone when the call ends)</span></h2>
+      <div id="live" class="live" aria-live="off"></div>
+    </section>
+
     <section class="grid2">
       <div class="card">
         <h2>Time to first words per call <span class="muted">(median within each call, oldest to newest)</span></h2>
@@ -173,7 +182,7 @@
   "use strict";
   const $ = (id) => document.getElementById(id);
   const SVG = "http://www.w3.org/2000/svg";
-  const REASONS = { caller_hangup: "Caller hung up", caller_goodbye: "Said goodbye", time_limit: "Time limit", turn_limit: "Turn limit",
+  const REASONS = { caller_hangup: "Caller hung up", caller_goodbye: "Said goodbye", silence: "Went quiet", time_limit: "Time limit", turn_limit: "Turn limit",
                     not_closed: "Not closed" };
   let token = "", timer = null;
 
@@ -348,7 +357,7 @@
   const EVENTS = { connected: "Connected", caller_spoke: "Caller spoke", first_words: "First words out",
                    reply_done: "Reply finished", interrupt: "Caller interrupted", late_interrupt: "Interrupted (late)",
                    keypad: "Keypad", pin: "PIN", confirmation: "Change answered", prefetch_hit: "Early lookup used",
-                   goodbye: "Said goodbye", ended: "Ended" };
+                   goodbye: "Said goodbye", silence: "Asked if still there", repeat: "Repeated the reply", code: "Phone code", opted_out: "Asked for no more calls", ended: "Ended" };
   function detailText(e) {
     const d = e.detail || {};
     if (e.kind === "first_words") return ms(d.ms) + " after the caller" + (d.over ? " ▲ over target" : "");
@@ -409,6 +418,27 @@
   $("demo-briefing").addEventListener("click", () => demo("/admin/briefing/call-now", null, "POST", CALL));
   $("demo-test-call").addEventListener("click", () => demo("/admin/call", {}, "POST", CALL));
   $("demo-clear").addEventListener("click", () => demo("/admin/market", null, "DELETE"));
+
+  async function captions() {
+    if (!token || document.hidden) return;
+    try {
+      const r = await fetch("/admin/live", { headers: { Authorization: "Bearer " + token }, cache: "no-store", credentials: "omit" });
+      if (!r.ok) return;
+      const calls = (await r.json()).calls, box = $("live");
+      if (!calls.length) { $("live-card").hidden = true; clear(box); return; }
+      const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+      clear(box);
+      for (const c of calls) for (const l of c.lines) {
+        const p = el("p"); p.appendChild(el("b", "", l.who === "agent" ? "Agent" : "You"));
+        p.appendChild(document.createTextNode(l.text.trim()));
+        if (l.cut) p.appendChild(el("span", "cut", " ▲ interrupted"));
+        box.appendChild(p);
+      }
+      $("live-card").hidden = false;
+      if (atEnd) box.scrollTop = box.scrollHeight;
+    } catch (e) { /* the next tick tries again */ }
+  }
+  setInterval(captions, 1000);
 
   function start() {
     const typed = $("token").value.trim();

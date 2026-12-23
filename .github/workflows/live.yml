@@ -5,7 +5,7 @@
 #   TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN   the same values the Railway service uses
 #   TWILIO_NUMBER                           the demo number, +1...
 # Optional repository variable LIVE_BASE if the server is not at the default address.
-# Each run counts as one inbound demo call and a few model requests.
+# Each run counts as three inbound demo calls and about 50 model requests.
 name: live check
 
 on:
@@ -46,6 +46,9 @@ jobs:
       - run: pip install -r requirements-dev.txt
       - name: Live call against the deployed server
         run: ./test.sh live
+      - name: Answer quality score (30 questions)
+        if: always()
+        run: ./test.sh quality
       - name: Keep the transcript
         if: always()
         uses: actions/upload-artifact@v4

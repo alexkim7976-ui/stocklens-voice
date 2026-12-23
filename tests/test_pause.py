@@ -26,7 +26,7 @@ def owner(app, client, owner_alert):
         with db.tx(conn):
             conn.execute("UPDATE users SET calls_paused_until=NULL")
     asyncio.run(db.run(clean))
-    c = ToolContext(user_id=uid, call_sid=sid, current_turn=lambda: turn["n"], can_call=True,
+    c = ToolContext(user_id=uid, call_sid=sid, current_turn=lambda: turn["n"], can_call=True, is_owner=True,
                     current_text=lambda: "yes")
     yield c, turn, owner_alert
     asyncio.run(db.run(clean))             # later tests expect the owner's calls on

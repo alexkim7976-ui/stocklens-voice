@@ -290,6 +290,8 @@ async def _conversation_steps(ws, c: "Relay", report: Report) -> None:
     report.check(bool(re.search(r"s and p|s&p|nasdaq", a, re.I)), "the market overview names an index", soft=True)
     a = await c.say("When does Nvidia report earnings?")
     report.check(bool(re.search(r"simulated|demo", a, re.I)), "the earnings date is called simulated", soft=True)
+    again = await c.say("Say that again")
+    report.check(again == a, "'say that again' repeats the last reply word for word, without the model")
     a = await c.say("Goodbye")
     report.check(a.endswith("Goodbye!"), "goodbye is answered by the server and ends the call")
 

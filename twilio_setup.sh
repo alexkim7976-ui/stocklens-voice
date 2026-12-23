@@ -5,6 +5,9 @@
 #   ./twilio_setup.sh                    # check only (changes nothing)
 #   ./twilio_setup.sh --apply            # set webhook + geo permissions
 #   ./twilio_setup.sh --apply --railway  # also push the 3 TWILIO_* vars to Railway
+#   ./twilio_setup.sh --web-call         # browser calls: create a TwiML App and an API key, save them in .env
+#   ./twilio_setup.sh --guest-alerts     # guest alert calls: create a Verify service, save it in .env
+#   (add --railway to either one to push its values to Railway too)
 #   ./twilio_setup.sh --verify-signature # signed test POST to Railway: is the token right?
 #
 # Needs: curl, jq, openssl. --railway needs the Railway CLI, logged in and linked.
@@ -15,13 +18,15 @@ ENV_FILE="${ENV_FILE:-.env}"
 WEBHOOK_URL="${WEBHOOK_URL:-https://stocklens-voice-production.up.railway.app/voice/incoming}"
 GEO_COUNTRIES="${GEO_COUNTRIES:-US KR}"
 
-APPLY=0; RAILWAY=0; VERIFY=0
+APPLY=0; RAILWAY=0; VERIFY=0; WEBCALL=0; GUESTS=0
 for arg in "$@"; do
   case "$arg" in
     --apply) APPLY=1 ;;
     --railway) RAILWAY=1 ;;
     --verify-signature) VERIFY=1 ;;
-    -h|--help) sed -n '2,10p' "$0"; exit 0 ;;
+    --web-call) WEBCALL=1 ;;
+    --guest-alerts) GUESTS=1 ;;
+    -h|--help) sed -n '2,13p' "$0"; exit 0 ;;
     *) echo "unknown option: $arg" >&2; exit 2 ;;
   esac
 done
@@ -39,6 +44,14 @@ done
 getenv() {
   grep -E "^[[:space:]]*(export[[:space:]]+)?$1=" "$ENV_FILE" | tail -n1 \
     | sed -E "s/^[[:space:]]*(export[[:space:]]+)?$1=//; s/^['\"]//; s/['\"][[:space:]]*$//"
+}
+# Replace or add KEY=value in .env. The value is never printed.
+setenv() {
+  local tmp; tmp="$(mktemp)"
+  grep -vE "^[[:space:]]*(export[[:space:]]+)?$1=" "$ENV_FILE" > "$tmp" || true
+  [ -z "$(tail -c1 "$tmp")" ] || echo >> "$tmp"
+  printf '%s=%s\n' "$1" "$2" >> "$tmp"
+  cat "$tmp" > "$ENV_FILE"; rm -f "$tmp"
 }
 SID="$(getenv TWILIO_ACCOUNT_SID)"
 TOKEN="$(getenv TWILIO_AUTH_TOKEN)"
@@ -92,14 +105,52 @@ done
 echo "== AI/ML Features Addendum"
 man "console only: Voice → Settings → General → Privacy & Security (accepted 2026-12-18)"
 
+PUSH=()
+if [ $WEBCALL = 1 ]; then
+  echo "== Browser calls"
+  app="$(tw -G "$API/Applications.json" --data-urlencode "FriendlyName=StockLens Voice web" | jq -r '.applications[0].sid // empty')"
+  if [ -z "$app" ]; then
+    app="$(tw -X POST "$API/Applications.json" --data-urlencode "FriendlyName=StockLens Voice web" \
+            --data-urlencode "VoiceUrl=$WEBHOOK_URL" -d VoiceMethod=POST | jq -r .sid)"
+    ok "TwiML App created ($app)"
+  else
+    tw -X POST "$API/Applications/$app.json" --data-urlencode "VoiceUrl=$WEBHOOK_URL" -d VoiceMethod=POST >/dev/null
+    ok "TwiML App found ($app)"
+  fi
+  setenv TWILIO_TWIML_APP_SID "$app"
+  if [ -n "$(getenv TWILIO_API_KEY_SID)" ] && [ -n "$(getenv TWILIO_API_KEY_SECRET)" ]; then
+    ok "API key already in $ENV_FILE"
+  else
+    key="$(tw -X POST "$API/Keys.json" --data-urlencode "FriendlyName=StockLens Voice web")"
+    setenv TWILIO_API_KEY_SID "$(jq -r .sid <<<"$key")"
+    setenv TWILIO_API_KEY_SECRET "$(jq -r .secret <<<"$key")"
+    ok "API key created and saved in $ENV_FILE (not shown here)"
+  fi
+  for k in TWILIO_TWIML_APP_SID TWILIO_API_KEY_SID TWILIO_API_KEY_SECRET; do PUSH+=(--set "$k=$(getenv "$k")"); done
+fi
+
+if [ $GUESTS = 1 ]; then
+  echo "== Guest alert calls"
+  svc="$(getenv TWILIO_VERIFY_SERVICE_SID || true)"
+  if [ -n "$svc" ]; then
+    ok "Verify service already in $ENV_FILE"
+  else
+    svc="$(tw -X POST "https://verify.twilio.com/v2/Services" --data-urlencode "FriendlyName=StockLens Voice" \
+            -d CodeLength=6 | jq -r .sid)"
+    setenv TWILIO_VERIFY_SERVICE_SID "$svc"
+    ok "Verify service created and saved in $ENV_FILE"
+  fi
+  PUSH+=(--set "TWILIO_VERIFY_SERVICE_SID=$svc")
+fi
+
 if [ $RAILWAY = 1 ]; then
   echo "== Railway variables"
   command -v railway >/dev/null || { bad "railway CLI not installed (npm i -g @railway/cli)"; exit 1; }
   railway variables \
     --set "TWILIO_ACCOUNT_SID=$SID" \
     --set "TWILIO_AUTH_TOKEN=$TOKEN" \
-    --set "TWILIO_NUMBER=$NUMBER" >/dev/null
-  ok "TWILIO_ACCOUNT_SID / TWILIO_AUTH_TOKEN / TWILIO_NUMBER set (Railway redeploys)"
+    --set "TWILIO_NUMBER=$NUMBER" ${PUSH[@]+"${PUSH[@]}"} >/dev/null
+  ok "Twilio variables set (Railway redeploys)"
 fi
 
 if [ $VERIFY = 1 ]; then

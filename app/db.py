@@ -73,17 +73,44 @@ def migrate():
 
 # ---------- calls ----------
 
-def _register_call(conn, call_sid, direction, mode, job_token):
+def _register_call(conn, call_sid, direction, mode, job_token, caller_key, resume_symbols):
     with tx(conn):
         conn.execute(
-            "INSERT OR IGNORE INTO calls (call_sid, direction, mode, job_token, created_at) "
-            "VALUES (?, ?, ?, ?, ?)",
-            (call_sid, direction, mode, job_token, time.time()),
+            "INSERT OR IGNORE INTO calls (call_sid, direction, mode, job_token, created_at, caller_key, "
+            "resume_symbols) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (call_sid, direction, mode, job_token, time.time(), caller_key,
+             json.dumps(resume_symbols) if resume_symbols else None),
         )
 
 
-async def register_call(call_sid: str, direction: str, mode: str, job_token: str | None = None):
-    await run(_register_call, call_sid, direction, mode, job_token)
+async def register_call(call_sid: str, direction: str, mode: str, job_token: str | None = None,
+                        caller_key: str | None = None, resume_symbols: list[str] | None = None):
+    await run(_register_call, call_sid, direction, mode, job_token, caller_key, resume_symbols)
+
+
+async def take_resume(caller_key: str, now: float) -> list[str]:
+    """What this caller was talking about when their last call dropped. Read once."""
+    def q(conn):
+        with tx(conn):
+            conn.execute("DELETE FROM resume_points WHERE expires_at <= ?", (now,))
+            r = conn.execute("DELETE FROM resume_points WHERE caller_key=? RETURNING symbols", (caller_key,)).fetchone()
+            return json.loads(r["symbols"]) if r else []
+    return await run(q)
+
+
+async def close_resume(call_sid: str, symbols: list[str], expires_at: float) -> None:
+    """The call ended: remember its stocks (if any) for a call back, and drop the caller's key
+    from the call row either way."""
+    def q(conn):
+        with tx(conn):
+            r = conn.execute("SELECT caller_key FROM calls WHERE call_sid=?", (call_sid,)).fetchone()
+            if r is None or r["caller_key"] is None:
+                return
+            conn.execute("UPDATE calls SET caller_key=NULL WHERE call_sid=?", (call_sid,))
+            if symbols:
+                conn.execute("INSERT OR REPLACE INTO resume_points (caller_key, symbols, expires_at) VALUES (?, ?, ?)",
+                             (r["caller_key"], json.dumps(symbols), expires_at))
+    await run(q)
 
 
 async def get_call(call_sid: str):
@@ -279,7 +306,8 @@ async def claim_alerts(ids: list[int]) -> list[int]:
     return await run(q)
 
 
-async def claim_alerts_with_job(fired: list[dict], token: str, to_number: str) -> list[dict]:
+async def claim_alerts_with_job(fired: list[dict], token: str, to_number: str,
+                                guest_user_id: int | None = None) -> list[dict]:
     """armed -> calling AND create the alert call's job, in ONE transaction.
 
     If these were separate, a late callback from an older call could arrive after the
@@ -293,8 +321,10 @@ async def claim_alerts_with_job(fired: list[dict], token: str, to_number: str) -
                 (now, a["id"])).rowcount == 1]
             if won:
                 context = {"alerts": [{k: a.get(k) for k in ("id", "symbol", "direction", "threshold_pct", "kind", "target_price",
-                                                           "change_pct", "price", "earnings_date", "days_until")}
-                                      for a in won]}
+                                                           "change_pct", "price", "earnings_date", "days_until",
+                                                           "spy_change_pct")}
+                                      for a in won],
+                           **({"guest": True, "user_id": guest_user_id} if guest_user_id is not None else {})}
                 conn.execute(
                     "INSERT INTO outbound_jobs (token, to_number, state, mode, context, created_at, updated_at) "
                     "VALUES (?, ?, 'queued', 'alert', ?, ?, ?)", (token, to_number, json.dumps(context), now, now))
@@ -443,7 +473,7 @@ async def rearm_alerts(day_start: float, stuck_before: float) -> int:
         with tx(conn):
             # Price alerts fire once: they are not re-armed (see migration 005).
             a = conn.execute("UPDATE alerts SET status='armed', attempts=0, next_attempt_at=NULL, updated_at=? "
-                             "WHERE status='triggered' AND kind='pct' AND last_triggered_at < ?",
+                             "WHERE status='triggered' AND kind IN ('pct', 'relative') AND last_triggered_at < ?",
                              (now, day_start)).rowcount
             stuck = conn.execute("SELECT id FROM alerts WHERE status='calling' AND updated_at < ?",
                                  (stuck_before,)).fetchall()
@@ -577,7 +607,7 @@ async def commit_operation(op_id: str, user_id: int, call_sid: str, current_turn
                 elif p.get("target_price") is not None:
                     kind = "price"
                 else:
-                    kind = "pct"
+                    kind = "relative" if p.get("versus") == "market" else "pct"
                 cur = conn.execute(
                     "INSERT INTO alerts (user_id, symbol, direction, kind, threshold_pct, target_price, created_at, "
                     "updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -592,7 +622,8 @@ async def commit_operation(op_id: str, user_id: int, call_sid: str, current_turn
                              (user_id, p["symbol"], now))
                 details = {"symbol": p["symbol"]}
             elif op["kind"] == "update_alert":
-                kind = "price" if p.get("target_price") is not None else "pct"
+                kind = ("price" if p.get("target_price") is not None
+                        else "relative" if p.get("versus") == "market" else "pct")
                 # An edited alert watches again from scratch, even if the old one fired today.
                 cur = conn.execute(
                     "UPDATE alerts SET direction=?, kind=?, threshold_pct=?, target_price=?, status='armed', "
@@ -675,6 +706,8 @@ async def commit_operation(op_id: str, user_id: int, call_sid: str, current_turn
                 conn.execute("UPDATE alerts SET status='armed', attempts=0, next_attempt_at=NULL, updated_at=? "
                              "WHERE user_id=? AND symbol=? AND status='triggered'", (now, user_id, sym))
                 details = {"symbol": sym, "change_pct": pct, "alert_created": created}
+            elif op["kind"] == "verify_phone":
+                details = {}                     # the session sends the code (CallSession._send_code)
             elif op["kind"] == "watch_remove":
                 conn.execute("DELETE FROM watchlist WHERE user_id=? AND symbol=?", (user_id, p["symbol"]))
                 details = {"symbol": p["symbol"]}
@@ -912,3 +945,81 @@ async def alert_history(user_id: int, since: float) -> list[dict]:
             "ORDER BY last_triggered_at DESC", (user_id, since)).fetchall()
         return [dict(r) for r in rows]
     return await run(q)
+
+
+# ---------- verified guest phones ----------
+
+async def guest_alerts_to_watch(now: float) -> list[dict]:
+    """Armed alerts of guests who verified a phone and haven't expired."""
+    def q(conn):
+        rows = conn.execute(
+            "SELECT a.id, a.user_id, a.symbol, a.direction, a.threshold_pct, a.kind, a.target_price, a.attempts, v.phone "
+            "FROM alerts a JOIN verified_phones v ON v.user_id = a.user_id WHERE a.status='armed' AND v.expires_at > ? "
+            "AND (a.next_attempt_at IS NULL OR a.next_attempt_at <= ?) "
+            "AND (a.paused_until IS NULL OR a.paused_until <= ?) ORDER BY a.id", (now, now, now)).fetchall()
+        return [dict(r) for r in rows]
+    return await run(q)
+
+
+async def is_verified(phone: str, now: float) -> bool:
+    return await run(lambda c: c.execute("SELECT 1 FROM verified_phones WHERE phone=? AND expires_at > ?",
+                                         (phone, now)).fetchone() is not None)
+
+
+async def verified_phone(user_id: int) -> str | None:
+    def q(conn):
+        r = conn.execute("SELECT phone FROM verified_phones WHERE user_id=?", (user_id,)).fetchone()
+        return r["phone"] if r else None
+    return await run(q)
+
+
+def _forget_phone(conn, user_id: int, now: float) -> None:
+    conn.execute("UPDATE alerts SET status='deleted', updated_at=? WHERE user_id=?", (now, user_id))
+    conn.execute("DELETE FROM verified_phones WHERE user_id=?", (user_id,))
+
+
+async def verify_phone(user_id: int, phone: str, phone_key: str, now: float, expires_at: float) -> int:
+    """The caller typed the right code. Alerts from an earlier verified call with this phone move
+    to this caller. Returns how many alerts they have."""
+    def q(conn):
+        with tx(conn):
+            conn.execute("DELETE FROM opt_outs WHERE phone_key=?", (phone_key,))
+            old = conn.execute("SELECT user_id FROM verified_phones WHERE phone=? AND user_id != ?",
+                               (phone, user_id)).fetchone()
+            if old is not None:
+                conn.execute("UPDATE alerts SET user_id=? WHERE user_id=?", (user_id, old["user_id"]))
+                conn.execute("DELETE FROM verified_phones WHERE user_id=?", (old["user_id"],))
+            conn.execute("INSERT OR REPLACE INTO verified_phones (user_id, phone, verified_at, expires_at) "
+                         "VALUES (?, ?, ?, ?)", (user_id, phone, now, expires_at))
+            return conn.execute(f"SELECT COUNT(*) FROM alerts WHERE user_id=? AND status IN {ACTIVE}",
+                                (user_id,)).fetchone()[0]
+    return await run(q)
+
+
+async def opt_out(phone: str, phone_key: str) -> None:
+    """Stop calling this phone: delete the number and its alerts, and remember only its hash."""
+    def q(conn):
+        now = time.time()
+        with tx(conn):
+            r = conn.execute("SELECT user_id FROM verified_phones WHERE phone=?", (phone,)).fetchone()
+            if r is not None:
+                _forget_phone(conn, r["user_id"], now)
+            conn.execute("INSERT OR REPLACE INTO opt_outs (phone_key, created_at) VALUES (?, ?)", (phone_key, now))
+    await run(q)
+
+
+async def opted_out(phone_key: str, since: float) -> bool:
+    return await run(lambda c: c.execute("SELECT 1 FROM opt_outs WHERE phone_key=? AND created_at > ?",
+                                         (phone_key, since)).fetchone() is not None)
+
+
+async def purge_expired(now: float) -> None:
+    """Delete guest numbers whose time is up (with their alerts), old resume points, and the
+    caller keys of calls that never closed."""
+    def q(conn):
+        with tx(conn):
+            for r in conn.execute("SELECT user_id FROM verified_phones WHERE expires_at <= ?", (now,)).fetchall():
+                _forget_phone(conn, r["user_id"], now)
+            conn.execute("DELETE FROM resume_points WHERE expires_at <= ?", (now,))
+            conn.execute("UPDATE calls SET caller_key=NULL WHERE caller_key IS NOT NULL AND created_at < ?", (now - 3600,))
+    await run(q)

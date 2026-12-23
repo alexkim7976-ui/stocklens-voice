@@ -8,12 +8,13 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 import time
 
-from app import db, mailer
+from app import db, live, mailer
 from app.config import get_settings
 from app.logutil import log_event
 from app.security import websocket_signature_ok
-from app.voice.session import CallSession
-from app.worker.alert_watcher import OWNER_ON_LINE, alert_greeting, alert_note
+from app.voice.session import CallSession, resume_greeting
+from app.privacy import PhoneNumber
+from app.worker.alert_watcher import OWNER_ON_LINE, USERS_ON_LINE, alert_greeting, alert_note
 from app.worker.briefing import briefing_greeting, briefing_note
 
 router = APIRouter()
@@ -67,8 +68,18 @@ async def ws_endpoint(ws: WebSocket):
     ACTIVE[call_sid] = ws
 
     greeting, note, symbols = None, "", []
+    caller = PhoneNumber(setup.get("from") if call["direction"] == "inbound" else None)
+    resumed = json.loads(call["resume_symbols"]) if call.get("resume_symbols") else []
     if call["mode"] in ("inbound", "owner_inbound"):
         user_id = await db.guest_user(call_sid)       # throwaway user per demo call
+        if resumed:
+            greeting, symbols = resume_greeting(resumed), resumed
+    elif call["mode"] == "guest_alert":
+        job = await db.get_job(call["job_token"])
+        user_id = job["context"]["user_id"]
+        caller = PhoneNumber(await db.verified_phone(user_id))       # None once expired or opted out
+        greeting, note = alert_greeting(job["context"]), alert_note(job["context"])
+        symbols = [a["symbol"] for a in job["context"].get("alerts", [])]
     else:
         user_id = await db.owner_user(get_settings().owner_phone)
         if call["mode"] == "alert" and call.get("job_token"):
@@ -84,7 +95,9 @@ async def ws_endpoint(ws: WebSocket):
                 symbols = [q["symbol"] for q in sorted(job["context"].get("quotes", []),
                                                        key=lambda q: -abs(q["change_pct"]))]
     session = CallSession(ws, call_sid, call["mode"], ws.app.state.llm, user_id=user_id,
-                          can_call=call["mode"] not in ("inbound", "owner_inbound"),   # owner calls only
+                          can_call=call["mode"] in OWNER_MODES or (call["mode"] == "guest_alert" and bool(caller)),
+                          caller=caller, twilio=ws.app.state.twilio,
+                          is_owner=call["mode"] in OWNER_MODES, resumed=bool(resumed),
                           pin_entry=call["mode"] == "owner_inbound",
                           greeting=greeting, extra_note=note, recent_symbols=symbols)
     if call["mode"] in OWNER_MODES:
@@ -93,9 +106,13 @@ async def ws_endpoint(ws: WebSocket):
     warmer = asyncio.create_task(_warm(warm, session.system)) if warm and get_settings().llm_warmup else None
     writer = asyncio.create_task(session.writer())
     timer = asyncio.create_task(session.call_timer())
+    quiet = asyncio.create_task(session.silence_watch())
     log_event(log, "call_connected", call=call_sid, mode=call["mode"])
 
+    if call["mode"] == "guest_alert":
+        USERS_ON_LINE.add(user_id)
     if call["mode"] in OWNER_MODES:
+        live.start(call_sid, call["mode"], session.last_reply or "")
         OWNER_ON_LINE.add(call_sid)           # the watcher holds its calls until this one ends
     try:
         while True:
@@ -110,6 +127,8 @@ async def ws_endpoint(ws: WebSocket):
             if kind == "prompt":
                 if msg.get("last", True):
                     await session.on_prompt(msg.get("voicePrompt", ""))
+                    if session.verified_guest:      # the code can be spoken too
+                        USERS_ON_LINE.add(user_id)
                 else:   # partialPrompts: the caller is still talking (lookups only, see on_partial)
                     await session.on_partial(str(msg.get("voicePrompt", ""))[:2000])
             elif kind == "interrupt":
@@ -122,10 +141,13 @@ async def ws_endpoint(ws: WebSocket):
                 if session.info_counts[name[:40]] <= 3:
                     log_event(log, "relay_info", call=call_sid, name=name[:40],
                               value_type=type(msg.get("value")).__name__, size=len(json.dumps(msg.get("value"))))
+                session.on_info(name, msg.get("value"))
             elif kind == "dtmf":
                 await session.on_dtmf(str(msg.get("digit", "")))
                 if session.verified_owner:    # only after the PIN: a spoofed caller ID can't hold alerts back
                     OWNER_ON_LINE.add(call_sid)
+                if session.verified_guest:
+                    USERS_ON_LINE.add(user_id)
             elif kind == "error":
                 log.warning("relay error call=%s: %s", call_sid, str(msg.get("description"))[:300])
             # setup repeats and info messages are ignored
@@ -134,7 +156,10 @@ async def ws_endpoint(ws: WebSocket):
     finally:
         if ACTIVE.get(call_sid) is ws:
             OWNER_ON_LINE.discard(call_sid)
+            USERS_ON_LINE.discard(user_id)
+            live.end(call_sid)
         timer.cancel()
+        quiet.cancel()
         if warmer is not None:
             warmer.cancel()
         await session.close()
@@ -145,6 +170,10 @@ async def ws_endpoint(ws: WebSocket):
             ACTIVE.pop(call_sid, None)
             await db.finish_call(call_sid, m["turns"], m["interrupts"], m["p50"], m["p95"], m["end_reason"],
                                  prefetch_hits=m["prefetch_hits"])
+            # Only a call that just stopped is worth picking up, not one that said goodbye.
+            dropped = m["end_reason"] == "caller_hangup" and m["turns"] > 0
+            await db.close_resume(call_sid, list(dict.fromkeys(reversed(session.discussed)))[:2] if dropped else [],
+                                  time.time() + get_settings().resume_minutes * 60)
             with contextlib.suppress(Exception):
                 await db.save_events(call_sid, session.events)
             if mailer.enabled() and (session.verified_owner or call["mode"] in OWNER_MODES):

@@ -28,8 +28,10 @@ def relay_twiml(greeting: str, params: dict[str, str], greeting_interruptible: s
         extra["echo_prompt_filtering"] = True   # the agent's own voice via a speakerphone isn't the caller
     if s.partial_prompts:
         extra["partial_prompts"] = True         # words while the caller talks: lookups start early
-    if s.report_tokens_played:
-        extra["events"] = "tokens-played"       # Twilio reports what it played (see ws.py: info messages)
+    # Info messages (see ws.py): who is speaking, for the silence timer, and what was played.
+    events = (["speaker-events"] if s.silence_seconds else []) + (["tokens-played"] if s.report_tokens_played else [])
+    if events:
+        extra["events"] = " ".join(events)
     relay = connect.conversation_relay(
         url=s.ws_url,
         welcome_greeting=greeting,

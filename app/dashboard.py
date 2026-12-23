@@ -20,7 +20,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 
 import phonenumbers
 
-from app import db, mailer
+from app import db, live, mailer
 from app.config import get_settings
 from app.security import require_admin
 
@@ -135,11 +135,20 @@ async def config():
                      "interrupt_sensitivity": s.interrupt_sensitivity},
         "llm_warmup": s.llm_warmup,
         "partial_prompts": s.partial_prompts,
+        "web_call": s.web_call_enabled,
+        "guest_alerts": bool(s.twilio_verify_service_sid),
+        "silence_seconds": s.silence_seconds,
         "model_fallback": bool(s.gemini_fallback_model),
         "email_summary": {"enabled": mailer.enabled(), "to": mailer.masked_address(s.summary_email_to)},
         "briefing": {"enabled": s.briefing_enabled, "hour": s.briefing_hour, "timezone": s.quiet_tz,
                      "symbols": s.briefing_symbol_list},
     }, headers={"Cache-Control": "no-store"})
+
+
+@router.get("/admin/live", dependencies=[Depends(require_admin)])
+async def live_captions():
+    """What is being said on the owner's own calls right now (see app/live.py). Never stored."""
+    return JSONResponse({"calls": live.snapshot()}, headers={"Cache-Control": "no-store"})
 
 
 @router.get("/admin/calls/{suffix}/timeline", dependencies=[Depends(require_admin)])

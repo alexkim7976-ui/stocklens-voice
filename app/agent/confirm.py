@@ -93,6 +93,32 @@ def classify_goodbye(text: str | None) -> bool:
     return any(tuple(words[i:i + len(ph)]) == ph for ph in _CHAIN_BYE for i in range(len(words)))
 
 
+_OPT_OUT = re.compile(
+    r"(?:(?:please|okay|ok|um|uh|hey) )*(?:stop calling me|(?:don't|dont|do not|never) (?:ever )?call me (?:again|any ?more)|"
+    r"(?:remove|delete) my (?:phone )?number|unsubscribe(?: me)?|opt (?:me )?out|take me off (?:your|the|this) list)"
+    r"(?: (?:please|now|thanks|thank you))*")
+
+
+def classify_opt_out(text: str | None) -> bool:
+    """A clear "stop calling me". The server does it at once, without the model or a question."""
+    t = re.sub(r"\s+", " ", re.sub(r"[^a-z' ]", " ", (text or "").lower())).strip()
+    return bool(_OPT_OUT.fullmatch(t))
+
+
+_REPEAT = re.compile(
+    r"(?:(?:sorry|um|uh|oh|hey|okay|ok|wait) )*(?:(?:can|could|would) you )?(?:please )?"
+    r"(?:say (?:that|it) (?:again|one more time)|repeat(?: (?:that|it|yourself))?|"
+    r"what did you (?:just )?say|what was that|come again|pardon(?: me)?|"
+    r"i (?:didn't|didnt|did not|couldn't|couldnt|could not) (?:hear|catch) (?:that|you|it))"
+    r"(?: (?:again|please|sorry|for me|one more time))*")
+
+
+def classify_repeat(text: str | None) -> bool:
+    """The whole utterance asks to hear the last reply again. "Repeat my alerts" is not one."""
+    t = re.sub(r"\s+", " ", re.sub(r"[^a-z' ]", " ", (text or "").lower())).strip()
+    return bool(_REPEAT.fullmatch(t))
+
+
 _AFFIRM_WORDS = {"yes", "yeah", "yep", "yup", "sure", "ok", "okay", "correct", "confirm", "confirmed",
                  "absolutely", "please"}
 _AFFIRM_PHRASES = ("go ahead", "do it", "save it", "delete it", "please do", "sounds good", "of course",
@@ -183,6 +209,8 @@ def pending_summary(kind: str, payload_json: str) -> str:
     if kind == "pause_alerts":
         what = f"{p['symbol']} alert calls" if p.get("symbol") else "all alert and briefing calls"
         return f"resume {what}" if p["action"] == "resume" else f"pause {what} {p['label']}"
+    if kind == "verify_phone":
+        return "text a verification code to the caller's phone (only the caller's own yes or a press of 1 can do this)"
     if kind == "set_pref":
         return "save the owner's reply and stock preferences"
     if kind == "schedule_briefing":

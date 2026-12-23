@@ -25,7 +25,7 @@ def owner(client, owner_alert):
     asyncio.run(db.run(clean))
     sid = "CApref" + uuid.uuid4().hex[:8]
     turn = {"n": 1}
-    yield ToolContext(user_id=uid, call_sid=sid, current_turn=lambda: turn["n"], can_call=True,
+    yield ToolContext(user_id=uid, call_sid=sid, current_turn=lambda: turn["n"], can_call=True, is_owner=True,
                       current_text=lambda: "yes"), turn, uid
     asyncio.run(db.run(clean))
 

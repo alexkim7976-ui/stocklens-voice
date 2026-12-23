@@ -21,6 +21,7 @@ from typing import Awaitable, Callable, Literal
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
 from app import db
+from app.agent import glossary
 from app.agent.confirm import has_consent
 from app.config import get_settings
 from app.market.mock import BASE, NAMES, STOCKS, MockMarket
@@ -57,13 +58,19 @@ class SymbolIn(BaseModel):
 
 
 class AlertIn(SymbolIn):
-    """Either a daily percent move (threshold_pct) or a price level (target_price_usd)."""
+    """A daily percent move (threshold_pct), the same against the S and P 500 (versus_market), or a
+    price level (target_price_usd)."""
     direction: Literal["up", "down", "either"]
     threshold_pct: float | None = Field(default=None, ge=1, le=50)
     target_price_usd: float | None = Field(default=None, gt=0, le=100_000)
+    versus_market: bool = False
 
     @model_validator(mode="after")
     def _one_kind(self):
+        if self.versus_market and self.threshold_pct is None:
+            raise ValueError("an alert against the market needs threshold_pct")
+        if self.versus_market and self.symbol == "SPY":
+            raise ValueError("pick a stock to compare with the market")
         if (self.threshold_pct is None) == (self.target_price_usd is None):
             raise ValueError("give either threshold_pct (a daily percent move) or target_price_usd (a price level)")
         if self.target_price_usd is not None and self.direction == "either":
@@ -73,7 +80,8 @@ class AlertIn(SymbolIn):
     def payload(self) -> dict:
         if self.target_price_usd is not None:
             return {"symbol": self.symbol, "direction": self.direction, "target_price": round(self.target_price_usd, 2)}
-        return {"symbol": self.symbol, "direction": self.direction, "threshold_pct": self.threshold_pct}
+        return {"symbol": self.symbol, "direction": self.direction, "threshold_pct": self.threshold_pct,
+                **({"versus": "market"} if self.versus_market else {})}
 
 
 class WatchIn(SymbolIn):
@@ -197,6 +205,28 @@ class HoldingIn(StockIn):
         return self
 
 
+class WhatIfIn(BaseModel):
+    """A pretend move applied to the caller's demo holdings: one stock, or all of them."""
+    change_pct: float = Field(ge=-100, le=1000)
+    symbol: str | None = None
+
+    @field_validator("symbol")
+    @classmethod
+    def _stock(cls, v):
+        return None if v in (None, "") else StockIn(symbol=v).symbol
+
+    @field_validator("change_pct")
+    @classmethod
+    def _not_zero(cls, v: float) -> float:
+        if v == 0:
+            raise ValueError("give a move other than zero")
+        return v
+
+
+class TermIn(BaseModel):
+    term: str = Field(min_length=1, max_length=60)
+
+
 class DeleteIn(BaseModel):
     alert_id: int = Field(ge=1)
 
@@ -210,7 +240,9 @@ class ToolContext:
     user_id: int
     call_sid: str
     current_turn: Callable[[], int]
-    can_call: bool = False   # only the owner's alerts place phone calls (see db.alerts_to_watch)
+    can_call: bool = False   # this caller's alerts place phone calls: the owner, or a verified guest
+    is_owner: bool = False   # owner-only tools. Separate from can_call: a verified guest is not the owner
+    phone_blocker: Callable[[], Awaitable[dict | None]] | None = None   # why this caller can't verify a phone
     current_text: Callable[[], str] | None = None   # the caller's latest words; None = unknown = no consent
     scenario: dict[str, float] = field(default_factory=dict)
 
@@ -235,7 +267,7 @@ async def get_news(ctx: ToolContext, a: SymbolIn):
 
 
 def _owner_only(ctx: ToolContext) -> dict | None:
-    if not ctx.can_call:
+    if not ctx.is_owner:
         return {"error": "owner_only",
                 "message": "Only the owner can do this. In this public demo, callers are guests."}
     return None
@@ -272,7 +304,8 @@ async def list_alert_history(ctx: ToolContext, a: NoArgs):
         if r["kind"] == "earnings":
             return f"{r['symbol']} earnings reminder"
         return alert_condition({"symbol": r["symbol"], "direction": r["direction"],
-                                "threshold_pct": r["threshold_pct"], "target_price": r["target_price"]})
+                                "threshold_pct": r["threshold_pct"], "target_price": r["target_price"],
+                                "versus": "market" if r["kind"] == "relative" else None})
     now = time.time()
     rows = await db.alert_history(ctx.user_id, now - 7 * 86_400)
     return {"window_days": 7,
@@ -396,6 +429,8 @@ async def propose_update_alert(ctx: ToolContext, a: UpdateIn):
             return {"error": "invalid_input", "message": "a price alert needs direction up or down"}
     else:
         p["threshold_pct"] = a.threshold_pct if a.threshold_pct is not None else old["threshold_pct"]
+        if old["kind"] == "relative":
+            p["versus"] = "market"
     price = market.quote(old["symbol"], ctx.scenario).price
     if _already_past(p, price):
         return {"error": "already_past", "current_price_usd": price,
@@ -438,6 +473,30 @@ async def get_portfolio(ctx: ToolContext, a: NoArgs):
             "data_mode": "simulated", "max_holdings": MAX_HOLDINGS}
 
 
+async def what_if(ctx: ToolContext, a: WhatIfIn):
+    p = await get_portfolio(ctx, NoArgs())
+    rows = p["holdings"]
+    if not rows:
+        return {"error": "no_holdings", "message": "Offer to record demo holdings first."}
+    if a.symbol is not None:
+        rows = [r for r in rows if r["symbol"] == a.symbol]
+        if not rows:
+            return {"error": "not_held", "symbols": [r["symbol"] for r in p["holdings"]]}
+    diff = round(sum(r["value_usd"] for r in rows) * a.change_pct / 100, 2)
+    return {"assumed_change_pct": a.change_pct, "applies_to": a.symbol or "every holding",
+            "value_now_usd": p["total_value_usd"], "difference_usd": diff,
+            "value_then_usd": round(p["total_value_usd"] + diff, 2), "data_mode": "simulated",
+            "note": "Arithmetic on a pretend move, not a prediction. Never say it is likely, and never give advice."}
+
+
+async def explain_term(ctx: ToolContext, a: TermIn):
+    text = glossary.lookup(a.term)
+    if text is None:
+        return {"error": "not_in_glossary",
+                "message": "Say you don't have a checked explanation for that term, and offer stock information."}
+    return {"term": a.term, "explanation": text, "instruction": "Say this explanation as it is, then stop."}
+
+
 async def propose_holding_change(ctx: ToolContext, a: HoldingIn):
     held = {h["symbol"] for h in await db.list_holdings(ctx.user_id)}
     if a.action == "remove":
@@ -459,6 +518,10 @@ def alert_condition(p: dict) -> str:
         if p["direction"] == "up":
             return f"{p['symbol']} reaches ${p['target_price']:.2f} or more"
         return f"{p['symbol']} falls to ${p['target_price']:.2f} or less"
+    if p.get("versus") == "market":
+        word, side = {"up": ("rises", "above"), "down": ("falls", "below"),
+                      "either": ("moves", "away from")}[p["direction"]]
+        return f"{p['symbol']} {word} {p['threshold_pct']:g}% or more {side} the S and P 500's move in a day"
     word = {"up": "rises", "down": "falls", "either": "moves"}[p["direction"]]
     return f"{p['symbol']} {word} {p['threshold_pct']:g}% or more in a day"
 
@@ -496,12 +559,29 @@ async def propose_delete_alert(ctx: ToolContext, a: DeleteIn):
                           f"Delete the {alert['symbol']} alert")
 
 
+async def propose_phone_alerts(ctx: ToolContext, a: NoArgs):
+    if ctx.can_call:
+        return {"error": "already_on", "message": "Alerts already call this phone."}
+    if ctx.phone_blocker is None:
+        return {"error": "not_available", "message": "In this demo, only the owner's phone gets alert calls."}
+    if (err := await ctx.phone_blocker()) is not None:
+        return err
+    s = get_settings()
+    return await _propose(ctx, "verify_phone", {},
+                          "Text a code to the phone you're calling from. Entering it means you agree to automated "
+                          f"alert calls there for {s.guest_alert_days} days, at most {s.guest_calls_per_day} a day")
+
+
 async def confirm_pending(ctx: ToolContext, a: NoArgs):
     # No id from the model: the server applies this call's single open proposal,
     # so a forgotten or made-up id can't confirm anything.
     op = await db.pending_operation(ctx.user_id, ctx.call_sid)
     if op is None:
         return {"status": "nothing_pending"}
+    if op["kind"] == "verify_phone":
+        # Consent to be called must be the caller's own clear yes, which the server handles itself.
+        return {"status": "needs_caller_confirmation",
+                "message": "Call propose_phone_alerts again and ask them to say yes or press 1."}
     said = ctx.current_text() if ctx.current_text else None
     if not has_consent(said):
         # The later-turn check alone isn't consent: the caller may have asked something else.
@@ -572,6 +652,13 @@ TOOLS: dict[str, tuple[type[BaseModel], Callable[..., Awaitable[dict]], str, dic
                                      "best and worst day.", _SYM),
     "get_portfolio": (NoArgs, get_portfolio,
                       "The caller's demo holdings with today's simulated value and profit or loss.", _NONE),
+    "what_if": (WhatIfIn, what_if,
+                "Arithmetic: what a pretend percent move would do to the caller's demo holdings. symbol omitted = "
+                "every holding moves.",
+                {"type": "object", "properties": {"symbol": {"type": "string"}, "change_pct": {"type": "number"}},
+                 "required": ["change_pct"]}),
+    "explain_term": (TermIn, explain_term, "A reviewed one-sentence explanation of a market term (ETF, dividend...).",
+                     {"type": "object", "properties": {"term": {"type": "string"}}, "required": ["term"]}),
     "propose_holding_change": (HoldingIn, propose_holding_change,
                                "Propose recording how many shares of a stock the caller holds (set), or removing "
                                "it (remove). Demo holdings only. Does NOT save until the caller confirms.",
@@ -611,7 +698,10 @@ TOOLS: dict[str, tuple[type[BaseModel], Callable[..., Awaitable[dict]], str, dic
                           "target_price_usd": {"type": "number",
                                                "description": "Price level in dollars, for 'reaches/goes above/falls "
                                                               "below $X'. Omit for a percent alert. Direction must be "
-                                                              "up or down."}},
+                                                              "up or down."},
+                          "versus_market": {"type": "boolean",
+                                            "description": "True for 'falls 3 percent MORE THAN THE MARKET': the "
+                                                           "percent is the gap to the S and P 500's move."}},
                        "required": ["symbol", "direction"]}),
     "list_watchlist": (NoArgs, list_watchlist, "List the stocks on this caller's watchlist.", _NONE),
     "propose_watchlist_change": (WatchIn, propose_watchlist_change,
@@ -624,6 +714,9 @@ TOOLS: dict[str, tuple[type[BaseModel], Callable[..., Awaitable[dict]], str, dic
     "propose_delete_alert": (DeleteIn, propose_delete_alert, "Propose deleting one of the caller's alerts.",
                              {"type": "object", "properties": {"alert_id": {"type": "integer"}},
                               "required": ["alert_id"]}),
+    "propose_phone_alerts": (NoArgs, propose_phone_alerts,
+                             "Propose real alert calls to the phone the caller is using ('call my phone'), after they "
+                             "verify it with a texted code. Does NOT send anything until the caller says yes.", _NONE),
     "confirm_pending": (NoArgs, confirm_pending,
                         "Apply the change proposed earlier in this call, ONLY after the caller clearly said yes.", _NONE),
     "cancel_pending": (NoArgs, cancel_pending, "Cancel the proposed change when the caller says no.", _NONE),
@@ -638,7 +731,7 @@ def declarations() -> list[dict]:
 WRITE_TOOLS = {"propose_alert", "propose_delete_alert", "propose_watchlist_change", "propose_update_alert",
                "propose_pause_alerts", "propose_holding_change", "propose_earnings_reminder",
                "propose_set_preference", "propose_schedule_briefing", "propose_run_demo",
-               "confirm_pending", "cancel_pending"}
+               "propose_phone_alerts", "confirm_pending", "cancel_pending"}
 
 
 async def run_tool(ctx: ToolContext, name: str, args: dict) -> dict:

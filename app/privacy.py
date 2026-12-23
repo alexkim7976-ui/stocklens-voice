@@ -16,8 +16,20 @@ default everywhere a value can escape:
 import hashlib
 import hmac
 
+import phonenumbers
+
 from app.config import get_settings
 from app.logutil import mask_phone
+
+# How Twilio spells "anonymous", "restricted", "blocked", "unknown" and "unavailable".
+_SHARED = {"+266696687", "+7378742833", "+2562533", "+8656696", "+86282452253"}
+
+
+def keyed(prefix: str, value: str) -> str:
+    """`prefix:` plus an HMAC of the value under a server secret: stable, but useless to anyone who
+    only has the database (phone numbers and addresses are few enough to try them all)."""
+    secret = f"rate-key:{get_settings().admin_token}".encode()
+    return f"{prefix}:{hmac.new(secret, value.encode(), hashlib.sha256).hexdigest()[:32]}"
 
 
 class PhoneNumber:
@@ -37,12 +49,32 @@ class PhoneNumber:
     def masked(self) -> str:
         return mask_phone(self.__value)
 
+    @property
+    def is_browser(self) -> bool:
+        return self.__value.startswith("client:")
+
+    @property
+    def identifies_one_caller(self) -> bool:
+        """False for hidden numbers, which Twilio reports with a few shared values, and for
+        browser calls. Nothing may be remembered under those."""
+        if self.__value in _SHARED:
+            return False
+        try:
+            return phonenumbers.is_valid_number(phonenumbers.parse(self.__value, None))
+        except phonenumbers.NumberParseException:
+            return False
+
+    @property
+    def country_code(self) -> int | None:
+        try:
+            return phonenumbers.parse(self.__value, None).country_code
+        except phonenumbers.NumberParseException:
+            return None
+
     def rate_key(self, prefix: str) -> str:
         """A rate-limit key holding a keyed hash, never the number. Stable across restarts;
         changing ADMIN_TOKEN restarts the per-caller daily counts."""
-        secret = f"rate-key:{get_settings().admin_token}".encode()
-        digest = hmac.new(secret, self.__value.encode(), hashlib.sha256).hexdigest()[:32]
-        return f"{prefix}:{digest}"
+        return keyed(prefix, self.__value)
 
     def __str__(self) -> str:
         return self.masked

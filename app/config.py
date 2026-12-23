@@ -71,6 +71,29 @@ class Settings(BaseSettings):
     # server starts the market lookups early (CallSession.on_partial).
     partial_prompts: bool = True
 
+    # Quiet callers: after this many silent seconds the agent asks "Are you still there?", and after
+    # as many again it says goodbye. 0 switches it off.
+    silence_seconds: int = 12
+    # A caller who hangs up mid-conversation and calls back within this many minutes picks up the
+    # same stocks. 0 switches it off.
+    resume_minutes: int = 5
+
+    # Calls from the browser (Twilio Voice SDK, /call). Off unless all three are set.
+    twilio_api_key_sid: str = ""
+    twilio_api_key_secret: str = ""
+    twilio_twiml_app_sid: str = ""
+    web_calls_per_visitor_per_day: int = 5
+    web_calls_per_day: int = 40
+
+    # Real alert calls for guests, to a phone they proved is theirs (Twilio Verify). Off unless set.
+    twilio_verify_service_sid: str = ""
+    guest_alert_days: int = 7            # then the number and its alerts are deleted
+    guest_calls_per_day: int = 2         # to one guest
+    guest_outbound_per_day: int = 10     # to all guests, apart from the owner's budget
+    verify_codes_per_day: int = 30       # to all numbers; three a day to any one number
+    guest_quiet_start_hour: int = 21     # in the guest's own time zone, from their number
+    guest_quiet_end_hour: int = 8
+
     # Call summary email after owner calls (Twilio SendGrid). Off unless all three are set.
     sendgrid_api_key: str = ""
     summary_email_to: str = ""
@@ -121,12 +144,21 @@ class Settings(BaseSettings):
             raise ValueError("OWNER_PIN must be 4 to 8 digits")
         if self.interrupt_sensitivity not in ("high", "medium", "low"):
             raise ValueError("INTERRUPT_SENSITIVITY must be high, medium or low")
+        web = (self.twilio_api_key_sid, self.twilio_api_key_secret, self.twilio_twiml_app_sid)
+        if any(web) and not all(web):
+            raise ValueError("browser calls need TWILIO_API_KEY_SID, TWILIO_API_KEY_SECRET and TWILIO_TWIML_APP_SID")
+        if not (0 <= self.guest_quiet_start_hour <= 23 and 0 <= self.guest_quiet_end_hour <= 23):
+            raise ValueError("guest quiet hours must be 0-23")
         for addr in (self.summary_email_to, self.summary_email_from):
             if addr and ("@" not in addr or " " in addr or len(addr) > 254):
                 raise ValueError("SUMMARY_EMAIL_TO and SUMMARY_EMAIL_FROM must be email addresses")
         if self.machine_detection not in ("Enable", "off"):
             raise ValueError("MACHINE_DETECTION must be 'Enable' or 'off'")
         return self
+
+    @property
+    def web_call_enabled(self) -> bool:
+        return bool(self.twilio_api_key_sid and self.twilio_api_key_secret and self.twilio_twiml_app_sid)
 
     @property
     def ws_url(self) -> str:

@@ -30,6 +30,9 @@ os.environ.update({
     "ENV": "dev", "PUBLIC_BASE_URL": BASE, "TWILIO_ACCOUNT_SID": ACCOUNT, "TWILIO_AUTH_TOKEN": AUTH_TOKEN,
     "TWILIO_NUMBER": "+12025550100", "OWNER_PHONE": OWNER, "GEMINI_API_KEY": "unused", "GEMINI_MODEL": "unused",
     "ADMIN_TOKEN": ADMIN, "OWNER_PIN": "4826", "DB_PATH": os.path.join(tempfile.mkdtemp(), "e2e.db"), "SKIP_TWILIO_SIGNATURE": "false",
+    "TWILIO_VERIFY_SERVICE_SID": "VA" + "1" * 32, "GUEST_QUIET_START_HOUR": "0", "GUEST_QUIET_END_HOUR": "0",
+    "TWILIO_API_KEY_SID": "SK" + "1" * 32, "TWILIO_API_KEY_SECRET": secrets.token_hex(16),
+    "TWILIO_TWIML_APP_SID": "AP" + "1" * 32, "SILENCE_SECONDS": "12",
     "WATCHER_ENABLED": "true", "WATCH_INTERVAL_S": "5", "QUIET_START_HOUR": "0", "QUIET_END_HOUR": "0",
 })
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -68,9 +71,22 @@ class FakeCalls:
         return type("Call", (), {"sid": f"CA{n:032d}"})()
 
 
+class FakeVerify:
+    """Twilio Verify: records who was texted; 482913 is always the right code."""
+
+    def __init__(self):
+        self.sent = []
+        sends = type("S", (), {"create": lambda _, to, channel: self.sent.append(to)})()
+        checks = type("C", (), {"create": lambda _, to, code: type("R", (), {
+            "status": "approved" if code == "482913" else "pending"})()})()
+        service = type("V", (), {"verifications": sends, "verification_checks": checks})()
+        self.v2 = type("V2", (), {"services": lambda _, sid: service})()
+
+
 class FakeTwilio:
     def __init__(self):
         self.calls = FakeCalls()
+        self.verify = FakeVerify()
 
 
 # ---------------- scripted, deliberately pushy model ----------------
@@ -93,7 +109,19 @@ class ScriptedLLM:
                     yield t
                 return
         syms = find_symbols(text)
-        if run_tool and len(syms) == 2 and re.search(r"compare|versus|\bvs\b|better", low):
+        if run_tool and "call my phone" in low:
+            r = await run_tool("propose_phone_alerts", {})
+            out = r.get("summary", r.get("message", "I couldn't")) + ". Should I send the code?"
+        elif run_tool and "more than the market" in low:
+            r = await run_tool("propose_alert", {"symbol": sym, "direction": "down", "threshold_pct": 3,
+                                                 "versus_market": True})
+            out = r.get("summary", r.get("error", "I couldn't")) + ". Should I save that?"
+        elif run_tool and "what if" in low:
+            r = await run_tool("what_if", {"change_pct": -10})
+            out = f"That would be a difference of ${abs(r['difference_usd'])}, only arithmetic."
+        elif '"explanation": "' in system:
+            out = re.search(r'"explanation": "([^"]+)"', system).group(1)
+        elif run_tool and len(syms) == 2 and re.search(r"compare|versus|\bvs\b|better", low):
             r = await run_tool("compare_stocks", {"symbol_a": syms[0], "symbol_b": syms[1]})
             a, b = r["stocks"]
             out = (f"In simulated data {a['symbol']} is {a['change_pct_today']}% and {b['symbol']} is "
@@ -193,11 +221,11 @@ class Relay:
         self.ws, self.tokens = ws, []
 
     @classmethod
-    async def open(cls, call_sid, mode, signed=True):
+    async def open(cls, call_sid, mode, signed=True, frm=""):
         url = f"ws://127.0.0.1:{PORT}/ws"
         sig = SIGN.compute_signature(url, {}) if signed else "bad"
         ws = await websockets.connect(url, additional_headers={"x-twilio-signature": sig})
-        await ws.send(json.dumps({"type": "setup", "callSid": call_sid, "accountSid": ACCOUNT,
+        await ws.send(json.dumps({"type": "setup", "callSid": call_sid, "accountSid": ACCOUNT, "from": frm,
                                   "customParameters": {"mode": mode}}))
         return cls(ws)
 
@@ -591,6 +619,93 @@ async def owner_extras(http, fake):
     check(d["limits"]["outbound_used"] >= 1 and d["trend"], f"dashboard has today's call budget: {d['limits']}")
 
 
+async def reach_more_people(http, fake):
+    print("\n[9] Verified guest, opt-out, resume, repeat, relative alert, what-if, terms, live captions, browser call")
+    h = {"Authorization": f"Bearer {ADMIN}"}
+    await http.delete(f"{BASE}/admin/market", headers=h)
+    guest = "+12125550187"
+
+    async def dial(frm=guest):
+        sid = "CA" + secrets.token_hex(16)
+        twiml = (await post_signed(http, "/voice/incoming", {"CallSid": sid, "AccountSid": ACCOUNT, "From": frm})).text
+        return sid, twiml, await Relay.open(sid, "inbound", frm=frm)
+
+    sid, _, c = await dial()
+    a = await c.say("What is an ETF?")
+    check(a.startswith("An ETF is a fund"), f"a reviewed explanation: {a!r}")
+    again = await c.say("Can you repeat that?")
+    check(again == a, "'repeat that' says the same words again")
+    a = await c.say("Alert me if Nvidia falls 3 percent more than the market")
+    check("below the S and P 500's move" in a, f"an alert against the market: {a!r}")
+    a = await c.say("Yes")
+    check("say: call my phone" in a, f"a guest is offered real calls: {a!r}")
+    a = await c.say("Call my phone")
+    check("automated alert calls" in a and not fake.verify.sent, f"consent is asked before any text: {a!r}")
+    a = await c.say("Yes")
+    check(fake.verify.sent == [guest] and "six digit code" in a, f"the code goes to the caller's own number: {a!r}")
+    for d in "482913":
+        await c.ws.send(json.dumps({"type": "dtmf", "digit": d}))
+    a = await c.reply()
+    check(a.startswith("Your phone is verified"), f"the right code verifies the phone: {a!r}")
+    a = await c.say("Run the Nvidia demo")
+    check("Alphabet down" not in a and "arm your" not in a, f"a verified guest still has no owner tools: {a!r}")
+    check((await http.get(f"{BASE}/admin/live", headers=h)).json()["calls"] == [], "a guest's call has no live captions")
+    before = len(fake.calls.created)
+    for sym, pct in (("NVDA", -4), ("SPY", 0.5)):
+        await http.post(f"{BASE}/admin/market", json={"symbol": sym, "change_pct": pct, "minutes": 30}, headers=h)
+    await asyncio.sleep(6)
+    mine = [x for x in fake.calls.created[before:] if x["to"] == guest]
+    check(not mine, "the guest is not called while still on the line")
+    await c.close()
+    for _ in range(90):
+        mine = [x for x in fake.calls.created[before:] if x["to"] == guest]
+        if mine:
+            break
+        await asyncio.sleep(0.1)
+    check(len(mine) == 1, "after the hang-up, the watcher calls the guest's verified phone")
+    job, asid, twiml = await answer(http, mine[0])
+    check("4.5 percent below the market" in twiml and "Press 9 to stop these calls" in twiml, "the call says why, and how to stop")
+    c = await Relay.open(asid, "guest_alert")
+    await c.ws.send(json.dumps({"type": "dtmf", "digit": "9"}))
+    a = await c.reply()
+    check("won't call you again" in a, f"pressing 9 stops the calls: {a!r}")
+    await c.close()
+    await post_signed(http, "/voice/status", {"CallSid": asid, "CallStatus": "completed"}, f"job={job}")
+
+    _, _, c = await dial("+12125550188")
+    await c.say("How is Netflix?")
+    await c.say("I have 10 shares of Nvidia")
+    await c.say("Yes")
+    a = await c.say("What if everything drops 10 percent?")
+    check("dollars" in a and "arithmetic" in a, f"what-if arithmetic: {a!r}")
+    await c.close()
+    await asyncio.sleep(0.4)
+    _, twiml, c = await dial("+12125550188")
+    check("Welcome back" in twiml and "Netflix" in twiml, "calling back picks up where the call dropped")
+    await c.say("Goodbye")
+    await c.close()
+
+    before = len(fake.calls.created)
+    await http.post(f"{BASE}/admin/call", json={}, headers=h)
+    job, asid, _ = await answer(http, fake.calls.created[before])
+    c = await Relay.open(asid, "outbound_test")
+    await c.say("How is Apple?")
+    live = (await http.get(f"{BASE}/admin/live", headers=h)).json()["calls"]
+    check(len(live) == 1 and any(x["text"] == "How is Apple?" for x in live[0]["lines"]), "the owner's call has live captions")
+    await c.close()
+    await asyncio.sleep(0.3)
+    check((await http.get(f"{BASE}/admin/live", headers=h)).json()["calls"] == [], "the captions are gone when it ends")
+
+    page = await http.get(f"{BASE}/call")
+    check('data-enabled="yes"' in page.text and (await http.get(f"{BASE}/call/twilio-voice.min.js")).status_code == 200,
+          "the browser call page and its SDK load")
+    check((await http.post(f"{BASE}/call/token")).json()["token"].count(".") == 2, "a browser gets a call token")
+    _, twiml, c = await dial("client:web-e2e")
+    a = await c.say("Call my phone")
+    check("real phone" in a, f"a browser caller can't sign up a phone: {a!r}")
+    await c.close()
+
+
 async def main():
     fake = FakeTwilio()
     app.state.llm, app.state.twilio = ScriptedLLM(), fake
@@ -608,6 +723,7 @@ async def main():
             await briefing_and_dashboard(http, fake)
             await new_features(http, fake)
             await owner_extras(http, fake)
+            await reach_more_people(http, fake)
     finally:
         server.should_exit = True
         await task

@@ -19,11 +19,15 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
+import phonenumbers
+from phonenumbers import timezone as phone_timezone
+
 from app import db
 from app.agent.speech import clean
 from app.config import get_settings
 from app.logutil import log_event
 from app.market.mock import MockMarket
+from app.privacy import PhoneNumber
 from app.voice.outbound import OutboundError, place_call
 from app.worker import briefing
 
@@ -33,6 +37,7 @@ STUCK_CALLING_S = 15 * 60
 # Call ids of the owner's live calls (kept by the WebSocket endpoint). Dialing a phone that is
 # already on a call with us gets a busy signal and burns the alert as "missed".
 OWNER_ON_LINE: set[str] = set()
+USERS_ON_LINE: set[int] = set()        # verified guests on a live call, by user id
 
 
 def condition_met(direction: str, threshold_pct: float | None, change_pct: float,
@@ -57,9 +62,24 @@ def in_quiet_hours(now: float, tz: str, start: int, end: int) -> bool:
     return start <= hour < end
 
 
+def quiet_for_phone(phone: str, now: float) -> bool:
+    """Night where the number is from. A number can span several time zones (all of them must be
+    awake), and one with no known zone is never called."""
+    s = get_settings()
+    zones = phone_timezone.time_zones_for_number(phonenumbers.parse(phone, None))
+    if not zones or "Etc/Unknown" in zones:
+        return True
+    return any(in_quiet_hours(now, z, s.guest_quiet_start_hour, s.guest_quiet_end_hour) for z in zones)
+
+
 def day_start(now: float, tz: str) -> float:
     local = datetime.fromtimestamp(now, ZoneInfo(tz))
     return local.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+
+
+def _gap_words(a: dict) -> str:
+    gap = a["change_pct"] - a["spy_change_pct"]
+    return f"{abs(gap):.1f}% {'below' if gap < 0 else 'above'} the market"
 
 
 def _move_words(item: dict) -> str:
@@ -87,6 +107,8 @@ def alert_greeting(context: dict) -> str:
         a = fired[0]
         if a.get("earnings_date") is not None:
             why = "your earnings reminder, with a simulated date"
+        elif a.get("kind") == "relative":
+            why = _gap_words(a) + ", past your alert"
         elif a.get("target_price") is not None:
             why = f"past your alert at ${a['target_price']:.2f}"
         else:
@@ -95,9 +117,10 @@ def alert_greeting(context: dict) -> str:
     else:
         why = "past your alerts"
         offer = "Want me to compare them with the market?"
+    stop = " Press 9 to stop these calls." if context.get("guest") else ""
     today = " today" if any(x.get("target_price") is None and x.get("earnings_date") is None
                             for x in fired[:3]) else ""
-    return clean(f"StockLens demo alert. In simulated data, {moves}{today}, {why}. {offer}")
+    return clean(f"StockLens demo alert. In simulated data, {moves}{today}, {why}.{stop} {offer}")
 
 
 def missed_summary(items: list[dict]) -> str:
@@ -125,68 +148,102 @@ def alert_note(context: dict) -> str:
         if a.get("target_price") is not None:
             side = "at or above" if a["direction"] == "up" else "at or below"
             return f"price alert at ${a['target_price']:.2f} ({side})"
+        if a.get("kind") == "relative":
+            return f"{a['direction']} {a['threshold_pct']:g}% against the S and P 500 (now {_gap_words(a)})"
         return f"{a['direction']} {a['threshold_pct']:g}%"
     lines = [f"- {a['symbol']}: {a['change_pct']:+.1f}% today (simulated"
              + (f", price ${a['price']:.2f}" if a.get("price") is not None else "") + f"), alert was {rule(a)}"
              for a in context.get("alerts", [])]
-    return ("\nThis is an outbound alert call to the owner. These alerts fired:\n" + "\n".join(lines)
+    who = ("a guest who verified this phone (pressing 9 or saying 'stop calling me' ends these calls)"
+           if context.get("guest") else "the owner")
+    return (f"\nThis is an outbound alert call to {who}. These alerts fired:\n" + "\n".join(lines)
             + "\nIf asked why, use get_market_context and get_news, and never invent a cause the tools"
               " don't state. Never advise buying or selling.")
+
+
+def _fired(a: dict, scenario: dict[str, float], today) -> dict | None:
+    """The alert with the numbers that fired it, or None."""
+    q = market.quote(a["symbol"], scenario)
+    out = {**a, "change_pct": q.change_pct, "price": q.price}
+    if a.get("kind") == "earnings":
+        e = market.earnings(a["symbol"], today=today)       # the day before (or the day of) the simulated date
+        return {**out, "earnings_date": e["date"], "days_until": e["days_until"]} if e["days_until"] <= 1 else None
+    if a.get("kind") == "relative":
+        spy = market.quote("SPY", scenario).change_pct
+        met = condition_met(a["direction"], a["threshold_pct"], round(q.change_pct - spy, 2))
+        return {**out, "spy_change_pct": spy} if met else None
+    met = condition_met(a["direction"], a["threshold_pct"], q.change_pct, q.price, a.get("target_price"))
+    return out if met else None
+
+
+async def _dial(client, phone: str, fired: list[dict], guest_user_id: int | None = None) -> dict | None:
+    """Claim the alerts and place ONE call for them. Returns what happened (None: already claimed)."""
+    s = get_settings()
+    guest = guest_user_id is not None
+    token = secrets.token_urlsafe(24)
+    # The job row keeps a guest's number only masked: the real one lives in verified_phones alone.
+    fired = await db.claim_alerts_with_job(fired, token, PhoneNumber(phone).masked if guest else phone, guest_user_id)
+    if not fired:
+        return None
+    ids = [a["id"] for a in fired]
+    if not guest:
+        await db.clear_ring_once([a["symbol"] for a in fired])
+    try:
+        sid = await place_call(client, phone, "alert", token=token, guest=guest)
+    except OutboundError as e:
+        if e.maybe_placed:
+            # The phone may be ringing. Leave the alert 'calling' and the job 'queued':
+            # the status callback closes it, or stuck-call recovery does after 15 minutes.
+            log_event(log, "alert_call_unknown", alerts=ids, reason=e.reason)
+            return {"alerts": ids, "error": e.reason}
+        # Couldn't dial (limit reached, Twilio error): count it as an unanswered attempt.
+        await db.set_job_state(token, "failed")
+        await db.finish_alert_call(ids, False, s.alert_max_attempts, s.alert_retry_minutes * 60)
+        log_event(log, "alert_call_failed", alerts=ids, reason=e.reason, guest=guest)
+        return {"alerts": ids, "error": e.reason}
+    log_event(log, "alert_call_placed", alerts=ids, call=sid, guest=guest)
+    return {"alerts": ids, "call": sid}
+
+
+async def _check_guests(client, now: float, scenario: dict[str, float], today) -> list[dict]:
+    """Verified guests. Never at night where they live, whatever the admin forces, and never
+    while they are on the line with us."""
+    if not get_settings().twilio_verify_service_sid:
+        return []
+    by_user: dict[int, list[dict]] = defaultdict(list)
+    for a in await db.guest_alerts_to_watch(now):
+        if a["user_id"] not in USERS_ON_LINE and not quiet_for_phone(a["phone"], now) \
+                and (hit := _fired(a, scenario, today)) is not None:
+            by_user[a["user_id"]].append(hit)
+    done = [await _dial(client, fired[0]["phone"], fired, uid) for uid, fired in by_user.items()]
+    return [d for d in done if d is not None]
 
 
 async def check_once(client, force: bool = False, now: float | None = None) -> list[dict]:
     """One pass. Returns what it did (for logs and the admin endpoint)."""
     s = get_settings()
     now = time.time() if now is None else now
+    await db.purge_expired(now)
     await db.rearm_alerts(day_start(now, s.quiet_tz), now - STUCK_CALLING_S)
+    scenario = await db.active_overrides()
+    today = datetime.fromtimestamp(now, timezone.utc).date()
+    done = await _check_guests(client, now, scenario, today)
+
     if OWNER_ON_LINE:
-        return [{"skipped": "owner_on_call"}]        # nothing is claimed; a later pass rings
+        return done + [{"skipped": "owner_on_call"}]        # nothing is claimed; a later pass rings
     requested = await db.ring_once_symbols(now)      # "Run the Nvidia demo": may ring in quiet hours, once
     quiet = not force and in_quiet_hours(now, s.quiet_tz, s.quiet_start_hour, s.quiet_end_hour)
     if quiet and not requested:
-        return [{"skipped": "quiet_hours"}]
-
-    scenario = await db.active_overrides()
-    today = datetime.fromtimestamp(now, timezone.utc).date()
+        return done + [{"skipped": "quiet_hours"}]
     by_phone: dict[str, list[dict]] = defaultdict(list)
     for a in await db.alerts_to_watch(now):
         if quiet and (a["symbol"] not in requested or a.get("kind") != "pct"):
             continue
-        q = market.quote(a["symbol"], scenario)
-        if a.get("kind") == "earnings":
-            e = market.earnings(a["symbol"], today=today)
-            if e["days_until"] <= 1:          # the day before (or the day of) the simulated date
-                by_phone[a["phone"]].append({**a, "change_pct": q.change_pct, "price": q.price,
-                                             "earnings_date": e["date"], "days_until": e["days_until"]})
-            continue
-        if condition_met(a["direction"], a["threshold_pct"], q.change_pct, q.price, a.get("target_price")):
-            by_phone[a["phone"]].append({**a, "change_pct": q.change_pct, "price": q.price})
-
-    done = []
+        if (hit := _fired(a, scenario, today)) is not None:
+            by_phone[a["phone"]].append(hit)
     for phone, fired in by_phone.items():
-        token = secrets.token_urlsafe(24)
-        fired = await db.claim_alerts_with_job(fired, token, phone)   # claim + job, atomically
-        if not fired:
-            continue
-        ids = [a["id"] for a in fired]
-        await db.clear_ring_once([a["symbol"] for a in fired])
-        try:
-            sid = await place_call(client, phone, "alert", token=token)
-        except OutboundError as e:
-            if e.maybe_placed:
-                # The phone may be ringing. Leave the alert 'calling' and the job 'queued':
-                # the status callback closes it, or stuck-call recovery does after 15 minutes.
-                log_event(log, "alert_call_unknown", alerts=ids, reason=e.reason)
-                done.append({"alerts": ids, "error": e.reason})
-                continue
-            # Couldn't dial (limit reached, Twilio error): count it as an unanswered attempt.
-            await db.set_job_state(token, "failed")
-            await db.finish_alert_call(ids, False, s.alert_max_attempts, s.alert_retry_minutes * 60)
-            log_event(log, "alert_call_failed", alerts=ids, reason=e.reason)
-            done.append({"alerts": ids, "error": e.reason})
-            continue
-        log_event(log, "alert_call_placed", alerts=ids, call=sid)
-        done.append({"alerts": ids, "call": sid})
+        if (result := await _dial(client, phone, fired)) is not None:
+            done.append(result)
     if quiet:
         return done
     # After the alerts, so an alert that fired in this pass rings first; the briefing sees

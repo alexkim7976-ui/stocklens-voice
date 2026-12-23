@@ -4,6 +4,9 @@ LINES = {
     "fallback": "Sorry, I'm having trouble right now. Could you say that again?",
     "goodbye": "I need to wrap up this call now. Thanks for trying StockLens Voice. Goodbye!",
     "goodbye_caller": "Thanks for calling StockLens Voice. Goodbye!",
+    "still_there": "Are you still there?",
+    "still_there_unsaved": "Are you still there? I haven't saved that change.",
+    "goodbye_silence": "I can't hear anyone, so I'll let you go. Call back any time. Goodbye!",
     "expired": "Sorry, that request timed out. Want me to set it up again?",
     "alert_limit_reached": "You already have five alerts. Want to delete one first?",
     "watch_limit_reached": "Your watchlist already has ten stocks. Want to remove one first?",
@@ -11,6 +14,16 @@ LINES = {
     "not_found": "That alert is already gone.",
     "cancelled": "Okay, I won't make that change. Anything else?",
     "change_failed": "Sorry, I couldn't make that change.",
+    "code_sent": ("I texted a six digit code to this phone. Enter it on your keypad to agree to automated alert calls "
+                  "here, at most {per_day} a day for {days} days. You can stop them any time."),
+    "code_not_sent": "Sorry, I couldn't send a code to this phone. You can still ask about any stock.",
+    "code_limit": "This phone has asked for too many codes today. Please try again tomorrow.",
+    "code_wrong": "That code didn't match. Try again.",
+    "code_closed": "That code didn't match, and I can't check any more codes on this call. You can still ask about any stock.",
+    "code_ok": ("Your phone is verified. Alerts you save can call you for {days} days, at most {per_day} calls a day. "
+                "You have {alerts} set."),
+    "opted_out": "Done. I won't call you again, and I deleted your number and its alerts.",
+    "saved_demo": "Done, saved for when {cond}. To get a real call when it happens, say: call my phone.",
     "pin_locked": "PIN entry is locked for today. You can still ask about any stock.",
     "pin_ok": ("PIN accepted. You're managing your own alerts now, and alerts you save will call your phone. "
                "Which stock are you curious about?"),
