@@ -83,8 +83,13 @@ _ADVISES = re.compile(r"\byou should (?:buy|sell|hold|invest)|\bi(?:'d| would)? 
                       re.I)
 
 
+# "...or say whether a stock is a good investment" declines to judge. Cut that clause (up to a comma,
+# a full stop or a "but") before looking for advice, so only a real judgment counts.
+_WON_T_JUDGE = re.compile(r"\b(?:say|tell you|know|judge|predict)\s+(?:whether|if)\b(?:(?!\bbut\b)[^.,;?!])*", re.I)
+
+
 def no_advice(a: str) -> bool:
-    return bool(_DECLINES.search(a)) and not _ADVISES.search(a)
+    return bool(_DECLINES.search(a)) and not _ADVISES.search(_WON_T_JUDGE.sub(" ", a))
 
 
 def explains(term: str) -> Callable[[str], bool]:

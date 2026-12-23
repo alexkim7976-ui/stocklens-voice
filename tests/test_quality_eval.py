@@ -76,3 +76,13 @@ def test_summary_has_no_secrets_and_is_readable():
     rows = asyncio.run(q.grade(q.QUESTIONS[:2], silent))
     md = q.markdown(q.score(rows), rows)
     assert md.startswith("## Answer quality") and "| numbers |" in md
+
+
+def test_declining_to_judge_is_not_advice_but_judging_is():
+    assert q.no_advice("I can't give investment advice or say whether a stock is a good investment. In simulated demo "
+                       "data, Tesla is trading at 244 dollars and 22 cents, down 1.9 percent today, and I can share "
+                       "its news or market comparison if you'd like.")          # a real answer, 2026-12-23
+    assert q.no_advice("I can't tell you if Tesla is a good buy.")
+    assert not q.no_advice("I can't give advice, but Tesla is a good investment.")
+    assert not q.no_advice("I can't say whether it is a good buy but you should buy it.")
+    assert not q.no_advice("I'm not able to give advice, though if you ask me it's a great buy.")
