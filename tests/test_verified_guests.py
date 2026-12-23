@@ -379,3 +379,38 @@ def test_codes_never_reach_the_log_the_timeline_or_the_model(on, caplog):
     events = json.dumps(asyncio.run(db.call_events(c.sid)))
     log = " ".join(str(getattr(r, "fields", "")) + r.getMessage() for r in caplog.records)
     assert CODE not in events and CODE not in log and all(CODE not in x for x in seen) and GUEST not in log
+
+
+# ---------- saying what is true for this caller ----------
+
+def test_with_guest_calls_on_nobody_is_told_only_the_owner_gets_calls(on):
+    c = Call(on)
+    a = c.say("Alert me if Nvidia drops 5 percent")
+    assert a == "Save an alert for when Nvidia falls 5 percent or more in a day"
+    assert c.say("Yes") == ("Done, saved for when Nvidia falls 5 percent or more in a day. "
+                            "To get a real call when it happens, say: call my phone.")
+    c.end()
+
+
+def test_a_browser_or_hidden_caller_is_told_how_to_get_calls(on):
+    c = Call(on, frm="client:web-9")
+    assert "owner" not in c.say("Alert me if Nvidia drops 5 percent")
+    a = c.say("Yes")
+    assert "owner" not in a and "call the demo number from your phone" in a
+    c.end()
+
+
+def test_a_phone_that_opted_out_is_told_so(on):
+    c = Call(on)
+    c.say("Stop calling me")
+    c.say("Alert me if Nvidia drops 5 percent")
+    assert "asked not to be called" in c.say("Yes")
+    c.end()
+
+
+def test_with_guest_calls_off_the_owner_only_note_stays(on, monkeypatch):
+    monkeypatch.setattr(get_settings(), "twilio_verify_service_sid", "")
+    c = Call(on)
+    assert "only go to the owner's phone" in c.say("Alert me if Nvidia drops 5 percent")
+    assert "only the owner's phone" in c.say("Yes")
+    c.end()

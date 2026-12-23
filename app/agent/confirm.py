@@ -147,7 +147,12 @@ def has_consent(text: str | None) -> bool:
     return bool(set(words) & _AFFIRM_WORDS) or any(p in joined for p in _AFFIRM_PHRASES)
 
 
-def describe(kind: str, payload_json: str, can_call: bool) -> str:
+OWNER_ONLY_NOTE = "In this demo, only the owner's phone gets alert calls."
+
+
+def describe(kind: str, payload_json: str, can_call: bool, note: str = OWNER_ONLY_NOTE) -> str:
+    """What the server says once a change is saved. `note` follows a saved alert that won't call
+    this caller, and says why or what to do about it."""
     p = json.loads(payload_json)
     if kind == "create_alert":
         from app.agent.tools import alert_condition   # tools imports this module
@@ -155,18 +160,17 @@ def describe(kind: str, payload_json: str, can_call: bool) -> str:
             when = p.get("spoken") or p.get("earnings_date")
             if can_call:
                 return f"Done. I'll call you the day before {p['symbol']}'s earnings, around {when}. The date is simulated."
-            return (f"Done, saved. The simulated earnings date is around {when}. In this demo, only the owner's "
-                    "phone gets reminder calls.")
+            return f"Done, saved. The simulated earnings date is around {when}. {note}"
         cond = alert_condition(p).replace("reaches", "rises to")
         if can_call:
             return f"Done. I'll call you when {cond}."
-        return f"Done, saved for when {cond}. In this demo, only the owner's phone gets alert calls."
+        return f"Done, saved for when {cond}. {note}"
     if kind == "update_alert":
         from app.agent.tools import alert_condition
         cond = alert_condition(p).replace("reaches", "rises to")
         if can_call:
             return f"Done. I'll now call you when {cond}."
-        return f"Done, the alert is now for when {cond}. In this demo, only the owner's phone gets alert calls."
+        return f"Done, the alert is now for when {cond}. {note}"
     if kind == "pause_alerts":
         what = f"{p['symbol']} alert calls" if p.get("symbol") else "alert or briefing calls"
         if p["action"] == "resume":

@@ -364,6 +364,14 @@ class CallSession:
             return {"error": "opted_out", "message": "This phone asked not to be called, so I can't set that up."}
         return None
 
+    async def _call_note(self) -> str:
+        """What a caller whose alerts don't ring should know, true for this caller."""
+        err = await self._phone_blocker()
+        if err is None:
+            return line("how_to_be_called")
+        return {"no_number": line("no_number"), "opted_out": line("opted_out_note"),
+                "country_not_allowed": line("country_note")}.get(err["error"], confirm.OWNER_ONLY_NOTE)
+
     def _can_opt_out(self) -> bool:
         return (not (self.tool_ctx and self.tool_ctx.is_owner) and self.caller.identifies_one_caller
                 and bool(get_settings().twilio_verify_service_sid))
@@ -655,12 +663,8 @@ class CallSession:
         self.event("confirmation", answer=answer, status=status)
         if status == "committed" and op["kind"] == "verify_phone":
             return await self._send_code()
-        if status == "committed" and op["kind"] == "create_alert" and not self.tool_ctx.can_call \
-                and await self._phone_blocker() is None:
-            from app.agent.tools import alert_condition
-            return line("saved_demo").format(cond=alert_condition(json.loads(op["payload"])).replace("reaches", "rises to"))
         if status == "committed":
-            return confirm.describe(op["kind"], op["payload"], self.tool_ctx.can_call)
+            return confirm.describe(op["kind"], op["payload"], self.tool_ctx.can_call, await self._call_note())
         return confirm.reply(status)
 
     async def _respond(self, gen: int, text: str = "", turn: int | None = None) -> None:

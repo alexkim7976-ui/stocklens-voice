@@ -293,6 +293,8 @@ async def propose_earnings_reminder(ctx: ToolContext, a: EarningsIn):
          "earnings_date": e["date"], "spoken": e["spoken"]}
     if ctx.can_call:
         summary = f"Call you the day before {a.symbol}'s simulated earnings, around {e['spoken']}"
+    elif not await _owner_only_calls(ctx):
+        summary = f"Save a reminder for the day before {a.symbol}'s simulated earnings, around {e['spoken']}"
     else:
         summary = (f"Save a demo reminder for the day before {a.symbol}'s simulated earnings, around "
                    f"{e['spoken']}. In this public demo, reminder calls only go to the owner's phone")
@@ -408,7 +410,7 @@ async def propose_alert(ctx: ToolContext, a: AlertIn):
             # It would fire at once. Say where the price is, so the caller can pick another level.
             return {"error": "already_past", "current_price_usd": price,
                     "message": "The price is already past that level; ask for a different price."}
-    return await _propose(ctx, "create_alert", p, alert_summary(p, ctx.can_call))
+    return await _propose(ctx, "create_alert", p, alert_summary(p, ctx.can_call, await _owner_only_calls(ctx)))
 
 
 def _already_past(p: dict, price: float) -> bool:
@@ -526,10 +528,20 @@ def alert_condition(p: dict) -> str:
     return f"{p['symbol']} {word} {p['threshold_pct']:g}% or more in a day"
 
 
-def alert_summary(p: dict, can_call: bool) -> str:
+async def _owner_only_calls(ctx: ToolContext) -> bool:
+    """Is it true for this caller that only the owner gets calls? Not when guests can verify a phone."""
+    if ctx.can_call:
+        return False
+    err = await ctx.phone_blocker() if ctx.phone_blocker is not None else {"error": "not_available"}
+    return err is not None and err["error"] == "not_available"
+
+
+def alert_summary(p: dict, can_call: bool, owner_only: bool = True) -> str:
     cond = alert_condition(p)
     if can_call:
         return f"Call you when {cond}"
+    if not owner_only:
+        return f"Save an alert for when {cond}"       # how to get a call is said after it is saved
     # Be honest with demo callers: their alert is saved, but it never dials out.
     return f"Save a demo alert for when {cond}. In this public demo, alert calls only go to the owner's phone"
 

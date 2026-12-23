@@ -23,7 +23,10 @@ LINES = {
     "code_ok": ("Your phone is verified. Alerts you save can call you for {days} days, at most {per_day} calls a day. "
                 "You have {alerts} set."),
     "opted_out": "Done. I won't call you again, and I deleted your number and its alerts.",
-    "saved_demo": "Done, saved for when {cond}. To get a real call when it happens, say: call my phone.",
+    "how_to_be_called": "To get a real call when it happens, say: call my phone.",
+    "no_number": "To get a real call when it happens, call the demo number from your phone.",
+    "opted_out_note": "This phone asked not to be called, so I won't call it.",
+    "country_note": "Alert calls aren't available in this phone's country yet.",
     "pin_locked": "PIN entry is locked for today. You can still ask about any stock.",
     "pin_ok": ("PIN accepted. You're managing your own alerts now, and alerts you save will call your phone. "
                "Which stock are you curious about?"),

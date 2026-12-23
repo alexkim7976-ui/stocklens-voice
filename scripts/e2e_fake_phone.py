@@ -465,7 +465,7 @@ async def owner_pin_call(http):
     await post_signed(http, "/voice/incoming", {"CallSid": sid, "AccountSid": ACCOUNT, "From": OWNER})
     c = await Relay.open(sid, "owner_inbound")
     a = await c.say("Alert me if Tesla drops 7 percent")
-    check("public demo" in a, f"without the PIN, the owner's number is just a guest: {a!r}")
+    check(a.startswith("Save an alert") and "Call you" not in a, f"without the PIN, the owner's number is just a guest: {a!r}")
     await c.close()
 
 
