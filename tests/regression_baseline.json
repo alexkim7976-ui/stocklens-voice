@@ -1,5 +1,10 @@
 {
  "pytest": [
+  "tests.test_acceptance::test_expected_numbers_come_from_the_same_market",
+  "tests.test_acceptance::test_ids_are_unique",
+  "tests.test_acceptance::test_it_never_agrees_to_a_text_or_a_call",
+  "tests.test_acceptance::test_results_are_counted_and_only_a_failure_fails_the_run",
+  "tests.test_acceptance::test_the_caller_is_a_reserved_number_nobody_owns",
   "tests.test_alert_edit::test_an_edited_alert_watches_again",
   "tests.test_alert_edit::test_bad_edits_are_refused",
   "tests.test_alert_edit::test_change_direction_or_switch_to_a_price_level",
@@ -573,6 +578,7 @@
   "dashboard numbers need the admin token",
   "dashboard page loads with no secrets in it",
   "demo reset re-arms the alert",
+  "every automatic test case passes",
   "forged WebSocket signature is refused",
   "forged webhook signature is rejected",
   "goodbye ends the call",
@@ -604,6 +610,7 @@
   "signed webhook returns ConversationRelay TwiML with hints",
   "simulated earnings date",
   "test call goes to OWNER_PHONE",
+  "the acceptance run texts nobody and calls nobody",
   "the alert is listed",
   "the briefing covers the owner's watchlist first",
   "the browser call page and its SDK load",

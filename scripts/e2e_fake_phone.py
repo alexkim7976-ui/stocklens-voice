@@ -760,6 +760,17 @@ async def _dial(http, frm):
     return sid
 
 
+async def acceptance_run(http):
+    print("\n[11] The acceptance run itself, against this server")
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import acceptance
+    await http.delete(f"{BASE}/admin/market", headers={"Authorization": f"Bearer {ADMIN}"})
+    env = {"TWILIO_ACCOUNT_SID": ACCOUNT, "TWILIO_AUTH_TOKEN": AUTH_TOKEN, "ADMIN_TOKEN": ADMIN}
+    r, _ = await acceptance.run(BASE, env, "none/none", slow=False, quiet=True)
+    bad = [(i, w, n) for i, w, s, n in r.rows if s == "FAIL"]
+    check(not bad and r.count()["PASS"] >= 24, f"every automatic test case passes: {r.count()} {bad}")
+
+
 async def main():
     fake = FakeTwilio()
     app.state.llm, app.state.twilio = ScriptedLLM(), fake
@@ -779,6 +790,10 @@ async def main():
             await owner_extras(http, fake)
             await reach_more_people(http, fake)
             await judge_tour(http, fake)
+            texts, dials = len(fake.verify.sent), len(fake.calls.created)
+            await acceptance_run(http)
+            check((texts, dials) == (len(fake.verify.sent), len(fake.calls.created)),
+                  "the acceptance run texts nobody and calls nobody")
     finally:
         server.should_exit = True
         await task

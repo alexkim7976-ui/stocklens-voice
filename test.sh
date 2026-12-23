@@ -8,6 +8,7 @@
 #   ./test.sh regression           unit + e2e, compared with the saved baseline
 #   ./test.sh baseline             accept current results as the new baseline
 #   ./test.sh live                 talk to the DEPLOYED server as Twilio would (real Gemini)
+#   ./test.sh accept               one numbered test case per feature on the DEPLOYED server; report in reports/
 #   ./test.sh quality              ask the DEPLOYED server 30 questions and score the answers
 #   ./test.sh verify [--call test|briefing]   check the deployment from outside; report in reports/
 #   (live, quality and verify first wait for Railway to deploy your pushed commit; NO_WAIT=1 skips that)
@@ -71,6 +72,10 @@ PYEOF
     "$PY" scripts/wait_deploy.py
     exec "$PY" scripts/live_call.py "$@" ;;
 
+  accept)
+    "$PY" scripts/wait_deploy.py
+    exec "$PY" scripts/acceptance.py "$@" ;;
+
   quality)
     "$PY" scripts/wait_deploy.py
     exec "$PY" scripts/quality_eval.py "$@" ;;
@@ -85,5 +90,5 @@ PYEOF
     exec "$PY" scripts/live_call.py ;;
 
   *)
-    sed -n '2,16p' "$0"; exit 2 ;;
+    sed -n '2,17p' "$0"; exit 2 ;;
 esac
