@@ -59,6 +59,26 @@ def _daily_move(symbol: str, day: str) -> float:
     return round((h / 0xFFFFFFFF) * 5 - 2.5, 2)
 
 
+# How the pieces add up: a sector follows its stocks (plus a little of its own), and an index is a
+# weighted mix of the sectors, so it always lands between the weakest and the strongest one.
+SECTOR_OWN_SHARE = 0.25
+INDEX_MIX = {"SPY": {"XLK": 0.4, "XLC": 0.2, "XLY": 0.2, "XLF": 0.2},
+             "QQQ": {"XLK": 0.6, "XLC": 0.25, "XLY": 0.15}}
+
+
+def move(symbol: str, day: str, scenario: dict[str, float] | None = None) -> float:
+    """The simulated percent move of a stock, sector or index on a day. A demo event on a stock
+    pulls its sector and the indexes along; an event on the symbol itself always wins."""
+    if scenario and symbol in scenario:
+        return round(scenario[symbol], 2)
+    if symbol in INDEX_MIX:
+        return round(sum(w * move(etf, day, scenario) for etf, w in INDEX_MIX[symbol].items()), 2)
+    if symbol in SECTOR_WORD:
+        own = [move(s, day, scenario) for s, etf in SECTOR.items() if etf == symbol]
+        return round((1 - SECTOR_OWN_SHARE) * sum(own) / len(own) + SECTOR_OWN_SHARE * _daily_move(symbol, day), 2)
+    return _daily_move(symbol, day)
+
+
 class MockMarket:
     def __init__(self, now=None):
         self._now = now or (lambda: datetime.now(timezone.utc))
@@ -69,9 +89,9 @@ class MockMarket:
     def quote(self, symbol: str, scenario: dict[str, float] | None = None) -> Quote:
         now = self._now()
         day = now.strftime("%Y-%m-%d")
-        move = (scenario or {}).get(symbol, _daily_move(symbol, day))
-        price = round(BASE[symbol] * (1 + move / 100), 2)
-        return Quote(symbol, NAMES[symbol], price, round(move, 2), now.strftime("%Y-%m-%dT%H:%M:%SZ"))
+        pct = move(symbol, day, scenario)
+        price = round(BASE[symbol] * (1 + pct / 100), 2)
+        return Quote(symbol, NAMES[symbol], price, pct, now.strftime("%Y-%m-%dT%H:%M:%SZ"))
 
     def market_context(self, symbol: str, scenario: dict[str, float] | None = None) -> dict:
         q = self.quote(symbol, scenario)
@@ -116,7 +136,7 @@ class MockMarket:
         worked back from it with each day's deterministic move, so the numbers add up."""
         days = self.sessions(5)
         q = self.quote(symbol, scenario)
-        moves = [_daily_move(symbol, d) for d in days[:-1]] + [q.change_pct]
+        moves = [move(symbol, d) for d in days[:-1]] + [q.change_pct]
         closes = [q.price]
         for m in reversed(moves[1:]):
             closes.insert(0, round(closes[0] / (1 + m / 100), 2))

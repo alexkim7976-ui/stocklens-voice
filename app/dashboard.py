@@ -22,6 +22,7 @@ import phonenumbers
 
 from app import db, live, mailer
 from app.config import get_settings
+from app.fiction import to_fiction
 from app.security import require_admin
 
 router = APIRouter()
@@ -137,6 +138,8 @@ async def config():
         "partial_prompts": s.partial_prompts,
         "web_call": s.web_call_enabled,
         "guest_alerts": bool(s.twilio_verify_service_sid),
+        "fictional_companies": s.fictional_companies,
+        "judge_mode": bool(s.judge_code),            # whether, never the code
         "silence_seconds": s.silence_seconds,
         "model_fallback": bool(s.gemini_fallback_model),
         "email_summary": {"enabled": mailer.enabled(), "to": mailer.masked_address(s.summary_email_to)},
@@ -169,7 +172,8 @@ async def timeline(suffix: str):
 @router.get("/admin/dashboard", response_class=HTMLResponse)
 async def dashboard():
     nonce = secrets.token_urlsafe(16)
-    return HTMLResponse(PAGE.replace("__NONCE__", nonce), headers={
+    page = re.sub(r'(<option value="[A-Z]+">)([A-Z]+)', lambda m: m[1] + to_fiction(m[2]), PAGE)
+    return HTMLResponse(page.replace("__NONCE__", nonce), headers={
         "Content-Security-Policy": (f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; "
                                     "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"),
         "Cache-Control": "no-store",

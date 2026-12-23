@@ -93,6 +93,15 @@ def classify_goodbye(text: str | None) -> bool:
     return any(tuple(words[i:i + len(ph)]) == ph for ph in _CHAIN_BYE for i in range(len(words)))
 
 
+_JUDGE = re.compile(r"(?:(?:hi|hello|hey|okay|ok|um|uh|please) )*(?:(?:start|begin|run|open) )?(?:the )?"
+                    r"(?:(?:judge|judges|judging) (?:demo|tour|mode)|(?:i'm|im|i am) (?:a|one of the) judges?)(?: please)?")
+
+
+def classify_judge(text: str | None) -> bool:
+    t = re.sub(r"\s+", " ", re.sub(r"[^a-z' ]", " ", (text or "").lower())).strip()
+    return bool(_JUDGE.fullmatch(t))
+
+
 _OPT_OUT = re.compile(
     r"(?:(?:please|okay|ok|um|uh|hey) )*(?:stop calling me|(?:don't|dont|do not|never) (?:ever )?call me (?:again|any ?more)|"
     r"(?:remove|delete) my (?:phone )?number|unsubscribe(?: me)?|opt (?:me )?out|take me off (?:your|the|this) list)"

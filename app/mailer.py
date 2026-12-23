@@ -12,6 +12,7 @@ import logging
 import httpx
 
 from app.config import get_settings
+from app.fiction import to_fiction
 from app.logutil import log_event
 
 log = logging.getLogger("mailer")
@@ -69,7 +70,7 @@ def summary_text(info: dict) -> str:
     lines.append("Changes saved:" if changes else "No changes were saved.")
     lines += ["- " + c for c in changes]
     lines += ["", "What was said on the call is not stored or sent."]
-    return "\n".join(lines)
+    return to_fiction("\n".join(lines))
 
 
 async def post_sendgrid(key: str, sender: str, to: str, subject: str, text: str, transport=None) -> bool:

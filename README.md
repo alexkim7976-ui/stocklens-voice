@@ -49,6 +49,12 @@ You can interrupt the agent at any time, and it stops mid-sentence.
 Each demo call gets its own private guest account, so callers never see each other's alerts.
 In the public demo, alert *calls* go only to the project owner's verified phone (see [Safety](#security-and-safety)).
 
+### For judges
+
+Call the number, say **"judge demo"** and type the code from the submission's testing instructions. The agent texts a
+code to your phone to check it's yours, you hang up, and an alert call reaches you within about 30 seconds. Ask it why
+the stock moved, or talk over it. From a browser (`/call`) the tour suggests things to try instead.
+
 ## What it does
 
 - **Real-time voice conversation.** Gemini's reply is streamed to Twilio ConversationRelay as it is
@@ -94,6 +100,10 @@ In the public demo, alert *calls* go only to the project owner's verified phone 
   Entering it is their consent to automated alert calls: two a day at most, never at night in their time zone, for
   seven days. Then the number and its alerts are deleted. Pressing 9 on a call, or "stop calling me", deletes them at
   once. A verified guest never gets owner tools, and guest calls have their own daily budget.
+- **Slow answers.** If the model takes more than 2.5 seconds, the server says "One moment" instead of leaving dead air.
+- **A market that adds up.** Sectors follow their stocks and the indexes follow the sectors, also during a demo event.
+- **Made-up company names (optional).** `FICTIONAL_COMPANIES=true` swaps every company and index name a caller or viewer
+  can hear or see, for a demo video without other companies' trademarks.
 - **Quiet callers.** After 12 silent seconds the agent asks "Are you still there?", and after 12 more it says goodbye.
 - **Picking up a dropped call.** Calling back within five minutes returns to the same stocks. Only stock names are
   kept, under a keyed hash, and they are read once.

@@ -47,14 +47,16 @@ def callable_number(number: str, verified: bool = False) -> PhoneNumber:
 
 
 async def place_call(client, to: str, mode: str, context: dict | None = None,
-                     token: str | None = None, guest: bool = False) -> str:
+                     token: str | None = None, guest: bool = False, judge: bool = False) -> str:
     """Create the job (unless the caller already created it under `token`), ask Twilio
     to dial, return the call SID. Raises OutboundError."""
     s = get_settings()
     if guest:
         to_num = callable_number(to, verified=await db.is_verified(to, time.time()))
-        if not (await db.rate_allow(to_num.rate_key("guest:out"), s.guest_calls_per_day, DAY)
-                and await db.rate_allow("outbound:guests", s.guest_outbound_per_day, DAY)):
+        per_phone, total = (("judge:out", 5), ("outbound:judges", s.judge_calls_per_day)) if judge else \
+            (("guest:out", s.guest_calls_per_day), ("outbound:guests", s.guest_outbound_per_day))
+        if not (await db.rate_allow(to_num.rate_key(per_phone[0]), per_phone[1], DAY)
+                and await db.rate_allow(total[0], total[1], DAY)):
             raise OutboundError(429, "daily guest call limit reached")
     else:
         to_num = callable_number(to)

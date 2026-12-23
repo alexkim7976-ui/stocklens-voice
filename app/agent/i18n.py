@@ -4,6 +4,8 @@ LINES = {
     "fallback": "Sorry, I'm having trouble right now. Could you say that again?",
     "goodbye": "I need to wrap up this call now. Thanks for trying StockLens Voice. Goodbye!",
     "goodbye_caller": "Thanks for calling StockLens Voice. Goodbye!",
+    "slow_1": "One moment.",
+    "slow_2": "Still checking.",
     "still_there": "Are you still there?",
     "still_there_unsaved": "Are you still there? I haven't saved that change.",
     "goodbye_silence": "I can't hear anyone, so I'll let you go. Call back any time. Goodbye!",
@@ -27,6 +29,15 @@ LINES = {
     "no_number": "To get a real call when it happens, call the demo number from your phone.",
     "opted_out_note": "This phone asked not to be called, so I won't call it.",
     "country_note": "Alert calls aren't available in this phone's country yet.",
+    "judge_ask": "Welcome. Please type the six digit judge code on your keypad.",
+    "judge_wrong": "That judge code didn't match. Try again.",
+    "judge_closed": "I can't check any more judge codes on this call. You can still ask about any stock.",
+    "judge_ok": ("Thanks. In about a minute you'll hear the whole thing: I'll call you back with an alert. Press 1, and "
+                 "I'll text a code to this phone, to check it's yours before any automated call. Or press 2 to just talk."),
+    "judge_tips": ("Here are some things to try. Compare Nvidia and AMD. What is an ETF? Alert me if Tesla drops 5 "
+                   "percent. You can talk over me at any time. What would you like first?"),
+    "judge_ready": ("Your phone is verified, and a simulated drop is ready. Hang up now, and I'll call you within about "
+                    "30 seconds. On that call, ask why it moved, or just talk over me."),
     "pin_locked": "PIN entry is locked for today. You can still ask about any stock.",
     "pin_ok": ("PIN accepted. You're managing your own alerts now, and alerts you save will call your phone. "
                "Which stock are you curious about?"),

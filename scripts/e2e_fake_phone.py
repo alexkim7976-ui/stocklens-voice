@@ -33,6 +33,7 @@ os.environ.update({
     "TWILIO_VERIFY_SERVICE_SID": "VA" + "1" * 32, "GUEST_QUIET_START_HOUR": "0", "GUEST_QUIET_END_HOUR": "0",
     "TWILIO_API_KEY_SID": "SK" + "1" * 32, "TWILIO_API_KEY_SECRET": secrets.token_hex(16),
     "TWILIO_TWIML_APP_SID": "AP" + "1" * 32, "SILENCE_SECONDS": "12",
+    "JUDGE_CODE": "730146",
     "WATCHER_ENABLED": "true", "WATCH_INTERVAL_S": "5", "QUIET_START_HOUR": "0", "QUIET_END_HOUR": "0",
 })
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -709,6 +710,56 @@ async def reach_more_people(http, fake):
     await c.close()
 
 
+async def judge_tour(http, fake):
+    print("\n[10] The judges' tour, from the code to the call")
+    h = {"Authorization": f"Bearer {ADMIN}"}
+    await http.delete(f"{BASE}/admin/market", headers=h)
+    judge = "+12125550189"
+    sid = "CA" + secrets.token_hex(16)
+    await post_signed(http, "/voice/incoming", {"CallSid": sid, "AccountSid": ACCOUNT, "From": judge})
+    c = await Relay.open(sid, "inbound", frm=judge)
+
+    async def keys(digits):
+        for d in digits:
+            await c.ws.send(json.dumps({"type": "dtmf", "digit": d}))
+        return await c.reply()
+    a = await c.say("Judge demo")
+    check("judge code" in a, f"'judge demo' asks for the code: {a!r}")
+    a = await keys("111111")
+    check("didn't match" in a, "a wrong judge code opens nothing")
+    a = await keys("730146")
+    check("Press 1" in a, f"the right code offers the tour: {a!r}")
+    await keys("1")
+    check(fake.verify.sent[-1] == judge, "pressing 1 texts the judge's own phone")
+    a = await keys("482913")
+    check("Hang up now" in a, f"the phone is verified and the demo is ready: {a!r}")
+    before = len(fake.calls.created)
+    await c.close()
+    for _ in range(90):
+        if len(fake.calls.created) > before:
+            break
+        await asyncio.sleep(0.1)
+    mine = fake.calls.created[before:]
+    check(len(mine) == 1 and mine[0]["to"] == judge, "after the hang-up, the judge's phone rings")
+    job, asid, twiml = await answer(http, mine[0])
+    check("Nvidia is down 6.2 percent" in twiml, "the call says why")
+    c = await Relay.open(asid, "guest_alert")
+    a = await c.say("Yes")
+    check("down 6.2 percent" in a or "6.2" in a, f"and its answers use the judge's own market: {a!r}")
+    await c.close()
+    await post_signed(http, "/voice/status", {"CallSid": asid, "CallStatus": "completed"}, f"job={job}")
+    c = await Relay.open((await _dial(http, "+12125550190")), "inbound", frm="+12125550190")
+    a = await c.say("How is Nvidia?")
+    check("6.2" not in a, f"other callers don't see that move: {a!r}")
+    await c.close()
+
+
+async def _dial(http, frm):
+    sid = "CA" + secrets.token_hex(16)
+    await post_signed(http, "/voice/incoming", {"CallSid": sid, "AccountSid": ACCOUNT, "From": frm})
+    return sid
+
+
 async def main():
     fake = FakeTwilio()
     app.state.llm, app.state.twilio = ScriptedLLM(), fake
@@ -727,6 +778,7 @@ async def main():
             await new_features(http, fake)
             await owner_extras(http, fake)
             await reach_more_people(http, fake)
+            await judge_tour(http, fake)
     finally:
         server.should_exit = True
         await task

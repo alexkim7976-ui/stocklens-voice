@@ -20,11 +20,11 @@ import time
 
 from fastapi import WebSocket
 
-from app.agent.llm import LLM, Turn
+from app.agent.llm import FILLER, LLM, Turn
 from app.agent.prompt import build_system_prompt
 from app.agent.i18n import line
 from app.agent.speech import SpeechFilter, clean
-from app import db, live
+from app import db, fiction, live
 from app.agent import confirm
 from app.agent import router as router_mod
 from app.agent.router import plan, prefetch
@@ -72,6 +72,9 @@ GREETINGS = {
 CODE_DIGITS = 6
 CODE_TRIES = 3
 CODES_PER_NUMBER_PER_DAY = 3
+JUDGE_FAILS_PER_DAY = 200                 # wrong judge codes from everyone together
+JUDGE_DEMO = ("NVDA", -6.2, 5.0)          # the stock, its simulated move, and the alert's threshold
+JUDGE_DEMO_S = 15 * 60
 OPT_OUT_DAYS = 30            # a number that opted out gets no codes for this long
 VERIFY_TIMEOUT_S = 8.0
 _SPOKEN_CODE = re.compile(r"(?:(?:it's|its|it is|the|my|code|is|um|uh|okay|ok)\s+)*(\d(?:[\s,.-]*\d){5})\W*", re.I)
@@ -79,9 +82,13 @@ _SPOKEN_CODE = re.compile(r"(?:(?:it's|its|it is|the|my|code|is|um|uh|okay|ok)\s
 
 def resume_greeting(symbols: list[str]) -> str:
     names = " and ".join(NAMES[s] for s in symbols)
-    return (f"Welcome back to StockLens Voice. It's simulated data, not investment advice. We were talking about "
-            f"{names}. Want to pick up there?")
+    return clean(f"Welcome back to StockLens Voice. It's simulated data, not investment advice. We were talking about "
+                 f"{names}. Want to pick up there?")
 
+
+# A slow model answer: seconds of silence before each sign of life, and what is said.
+NUDGE_AFTER_S = (2.5, 8.0)
+NUDGE_LINES = ("slow_1", "slow_2")
 
 SPEAKING_CAP_S = 60.0     # if Twilio's "agent stopped speaking" never arrives
 
@@ -135,10 +142,14 @@ class CallSession:
         self.caller, self.twilio = caller or PhoneNumber(None), twilio
         self.code_entry, self.code_digits, self.code_failures = False, "", 0
         self.verified_guest = False
+        # The judges' tour: typing the code, then the offer to text this phone.
+        self.judge, self.judge_entry, self.judge_offer = False, False, False
+        self.judge_digits, self.judge_failures = "", 0
         # What "say that again" repeats: the last reply that was finished, or the greeting.
         self.last_reply: str | None = clean(greeting or GREETINGS.get(mode, GREETINGS["inbound"]))
         self.silence_s: float = s.silence_seconds
         self.silence_asked = False
+        self.nudge_s: tuple[float, ...] = NUDGE_AFTER_S
         self.speaking_since: float | None = None
         self.quiet_since = time.monotonic() + speech_seconds(self.last_reply)   # may be in the future
         self.tool_ctx = (ToolContext(user_id=user_id, call_sid=call_sid, current_turn=lambda: self.turns,
@@ -151,7 +162,7 @@ class CallSession:
         if name in WRITE_TOOLS and gen != self.generation:
             log_event(log, "stale_write_blocked", call=self.call_sid, gen=gen, tool=name)
             return {"error": "reply_cancelled"}
-        return await run_tool(ctx, name, args)
+        return fiction.data_to_fiction(await run_tool(ctx, name, fiction.args_from_fiction(args)))
 
     def _turn_ctx(self, turn: int, text: str) -> ToolContext:
         """Tool context bound to ONE caller turn. A reply that is still running after the
@@ -222,7 +233,21 @@ class CallSession:
         if self.code_entry and (m := _SPOKEN_CODE.fullmatch(text)):
             await self._check_code(re.sub(r"\D", "", m[1]))     # never kept, logged or shown to the model
             return
+        if self.judge_entry and (m := _SPOKEN_CODE.fullmatch(text)):
+            await self._check_judge(re.sub(r"\D", "", m[1]))
+            return
         live.caller(self.call_sid, text)
+        text = fiction.from_fiction(text)
+        if get_settings().judge_code and confirm.classify_judge(text) and not self.judge:
+            self.judge_entry, self.judge_digits = True, ""
+            await self._interrupt_with(line("judge_ask"))
+            return
+        if self.judge_offer:
+            self.judge_offer = False
+            answer = confirm.classify(text)
+            if answer is not None:
+                await self._interrupt_with(await self._send_code() if answer == "yes" else line("judge_tips"))
+                return
         if confirm.classify_opt_out(text) and self._can_opt_out():
             await self._opt_out()
             return
@@ -262,6 +287,9 @@ class CallSession:
             return
         if self.mode == "guest_alert" and (digit or "").strip() == "9" and not self.ending:
             await self._opt_out()
+            return
+        if self.judge_entry and not self.ending:
+            await self._judge_key((digit or "").strip())
             return
         if self.code_entry and not self.ending and not await self._question_open(digit):
             await self._code_key((digit or "").strip())
@@ -397,7 +425,8 @@ class CallSession:
         s = get_settings()
         if await self._phone_blocker() is not None:
             return line("code_not_sent")
-        if not (await db.rate_allow(self.caller.rate_key("verify"), CODES_PER_NUMBER_PER_DAY, DAY)
+        key, per_day = ("verify:judge", 6) if self.judge else ("verify", CODES_PER_NUMBER_PER_DAY)
+        if not (await db.rate_allow(self.caller.rate_key(key), per_day, DAY)
                 and await db.rate_allow("verify:global", s.verify_codes_per_day, DAY)):
             return line("code_limit")
         service = self.twilio.verify.v2.services(s.twilio_verify_service_sid)
@@ -450,8 +479,41 @@ class CallSession:
         self.system += "\nThe caller verified this phone: alerts they save now will call it."
         log_event(log, "guest_verified", call=self.call_sid)
         self.event("code", result="ok")
+        if self.judge:
+            await db.arm_judge_demo(self.user_id, *JUDGE_DEMO, now + JUDGE_DEMO_S)
+            await self._interrupt_with(line("judge_ready"))
+            return
         await self._interrupt_with(line("code_ok").format(days=s.guest_alert_days, per_day=s.guest_calls_per_day,
                                                           alerts="1 alert" if n == 1 else f"{n} alerts"))
+
+    # ---------------- the judges' tour ----------------
+
+    async def _judge_key(self, key: str) -> None:
+        if key == "*":
+            self.judge_digits = ""
+        elif len(key) == 1 and key.isdigit():
+            self.judge_digits += key
+            if len(self.judge_digits) == CODE_DIGITS:
+                typed, self.judge_digits = self.judge_digits, ""
+                await self._check_judge(typed)
+
+    async def _check_judge(self, typed: str) -> None:
+        """The code opens the tour, nothing else: no owner tools, and no call to a phone that
+        wasn't verified. Never logged; constant-time comparison."""
+        locked = await db.rate_count("judge:fail", DAY) >= JUDGE_FAILS_PER_DAY
+        if locked or not hmac.compare_digest(typed.encode(), get_settings().judge_code.encode()):
+            if not locked:
+                await db.rate_record("judge:fail")
+            self.judge_failures += 1
+            self.judge_entry = not locked and self.judge_failures < CODE_TRIES
+            self.event("judge", result="wrong")
+            await self._interrupt_with(line("judge_wrong" if self.judge_entry else "judge_closed"))
+            return
+        self.judge, self.judge_entry = True, False
+        log_event(log, "judge_tour", call=self.call_sid)
+        self.event("judge", result="ok")
+        self.judge_offer = await self._phone_blocker() is None
+        await self._interrupt_with(line("judge_ok" if self.judge_offer else "judge_tips"))
 
     def _become_owner(self, user_id: int) -> None:
         self.user_id = user_id
@@ -476,7 +538,7 @@ class CallSession:
     def _spoke(self, text: str) -> None:
         """A finished reply: remember it for "say that again", and start the silence timer after
         the time it takes to say (Twilio's speaker events correct this when they arrive)."""
-        self.last_reply = text
+        self.last_reply = text.removeprefix(FILLER)
         self.quiet_since = time.monotonic() + speech_seconds(text)
 
     def on_info(self, name: str, value) -> None:
@@ -611,13 +673,13 @@ class CallSession:
             self._heard_caller()
         if self.ending or self.tool_ctx is None:
             return
-        calls = [(n, a) for n, a in plan(text or "", self.recent_symbols) if n in EARLY_TOOLS]
+        calls = [(n, a) for n, a in plan(fiction.from_fiction(text or ""), self.recent_symbols) if n in EARLY_TOOLS]
         now = time.monotonic()
         calls = [(n, a) for n, a in calls
                  if not (self._key(n, a) in self.early and now - self.early[self._key(n, a)][0] < PARTIAL_TTL_S)]
         if not calls:
             return
-        ctx = dataclasses.replace(self.tool_ctx, scenario=await db.active_overrides())
+        ctx = dataclasses.replace(self.tool_ctx, scenario=await db.active_overrides(self.tool_ctx.user_id))
         for n, a in calls:
             self.early[self._key(n, a)] = (now, asyncio.create_task(router_mod.run_tool(ctx, n, a)))
 
@@ -674,6 +736,22 @@ class CallSession:
         filt = SpeechFilter()
         sent: list[str] = []
         self.streamed[gen] = ""
+        nudged = False
+
+        async def nudge() -> None:
+            """Signs of life while the answer is late. Not part of the answer: they are kept out of
+            the latency number, the history and "say that again"."""
+            nonlocal nudged
+            waited = 0.0
+            for after, key in zip(self.nudge_s, NUDGE_LINES):
+                await asyncio.sleep(after - waited)
+                waited = after
+                if sent or gen != self.generation:
+                    return
+                if not nudged:
+                    nudged = True
+                    self.event("slow", turn=turn)
+                self._emit(gen, line(key) + " ", False)
 
         def emit(text: str, measured: bool = True) -> None:
             if not text:
@@ -687,6 +765,7 @@ class CallSession:
             self.streamed[gen] = "".join(sent)
             self._emit(gen, text, False)
 
+        nudger = asyncio.create_task(nudge())
         try:
             direct = await self._answer_pending(text, turn)
             if direct is not None:
@@ -712,7 +791,7 @@ class CallSession:
                 if self.tool_ctx is not None:
                     # Demo market events apply to every call, so an alert call and its
                     # follow-up questions quote the same numbers.
-                    self.tool_ctx.scenario = await db.active_overrides()
+                    self.tool_ctx.scenario = await db.active_overrides(self.tool_ctx.user_id)
                     turn_ctx = self._turn_ctx(turn, text)
                     calls = plan(text, self.recent_symbols)
                     if not calls and self.mode in ("alert", "guest_alert", "briefing") and self.turns == 1 \
@@ -742,9 +821,12 @@ class CallSession:
                     self._drop_early()
                 tools = (lambda name, args, c=turn_ctx, g=gen: self._guarded_tool(c, g, name, args)) \
                     if self.tool_ctx else None
-                async for chunk in self.llm.stream(system, self._window(), tools):
+                window = [Turn(t.role, fiction.to_fiction(t.text)) for t in self._window()]
+                async for chunk in self.llm.stream(fiction.to_fiction(system), window, tools):
                     if gen != self.generation:
                         return
+                    if nudged and chunk == FILLER and not sent:
+                        continue                      # "One moment. One sec." is one too many
                     emit(filt.feed(chunk))
                 emit(filt.flush())
             if not sent:
@@ -762,6 +844,8 @@ class CallSession:
                     emit(line("fallback"), measured=False)
                 self._emit(gen, "", True)
                 self.reply_turn[gen] = self._add("assistant", "".join(sent).strip() or line("fallback"))
+        finally:
+            nudger.cancel()
 
     # ---------------- limits & shutdown ----------------
 

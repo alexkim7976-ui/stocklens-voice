@@ -104,8 +104,8 @@
       <div class="bar">
         <label class="small muted" for="demo-symbol">Stock</label>
         <select id="demo-symbol">
-          <option>NVDA</option><option>AAPL</option><option>MSFT</option><option>GOOGL</option><option>AMZN</option>
-          <option>META</option><option>TSLA</option><option>NFLX</option><option>AMD</option><option>JPM</option>
+          <option value="NVDA">NVDA</option><option value="AAPL">AAPL</option><option value="MSFT">MSFT</option><option value="GOOGL">GOOGL</option><option value="AMZN">AMZN</option>
+          <option value="META">META</option><option value="TSLA">TSLA</option><option value="NFLX">NFLX</option><option value="AMD">AMD</option><option value="JPM">JPM</option>
         </select>
         <label class="small muted" for="demo-move">Move today (%)</label>
         <input id="demo-move" type="number" step="0.1" min="-30" max="30" value="-6.2">
@@ -357,7 +357,7 @@
   const EVENTS = { connected: "Connected", caller_spoke: "Caller spoke", first_words: "First words out",
                    reply_done: "Reply finished", interrupt: "Caller interrupted", late_interrupt: "Interrupted (late)",
                    keypad: "Keypad", pin: "PIN", confirmation: "Change answered", prefetch_hit: "Early lookup used",
-                   goodbye: "Said goodbye", silence: "Asked if still there", repeat: "Repeated the reply", code: "Phone code", opted_out: "Asked for no more calls", ended: "Ended" };
+                   goodbye: "Said goodbye", silence: "Asked if still there", slow: "Slow answer: said one moment", repeat: "Repeated the reply", code: "Phone code", judge: "Judge code", opted_out: "Asked for no more calls", ended: "Ended" };
   function detailText(e) {
     const d = e.detail || {};
     if (e.kind === "first_words") return ms(d.ms) + " after the caller" + (d.over ? " ▲ over target" : "");
@@ -403,7 +403,8 @@
   function summarizeDemo(d) {
     if (d.results) {
       const placed = d.results.filter((x) => x.call).length, err = d.results.find((x) => x.error);
-      return `${d.symbol} ${d.change_pct > 0 ? "+" : ""}${d.change_pct}% set` + (d.alert_created ? ", owner alert created" : "")
+      const shown = $("demo-symbol").selectedOptions[0].textContent;
+      return `${shown} ${d.change_pct > 0 ? "+" : ""}${d.change_pct}% set` + (d.alert_created ? ", owner alert created" : "")
         + (placed ? ". Calling the owner's phone now." : err ? ". No call: " + err.error : ". No alert fired (check its direction and size).");
     }
     if (d.call_sid || d.call) return "Calling the owner's phone now.";

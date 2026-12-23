@@ -322,3 +322,11 @@ def test_features_line_reports_partial_prompts_and_email():
     off = {**CONFIG, "partial_prompts": False, "email_summary": {"enabled": False, "to": None}}
     c = by_name(run(get=fake_get(config=off)))["features"]
     assert "partial prompts OFF" in c.detail and "SENDGRID_API_KEY" in c.detail
+
+
+def test_showcase_line_warns_while_the_names_are_made_up():
+    base = {**CONFIG, "partial_prompts": True, "email_summary": {}, "judge_mode": True}
+    c = by_name(run(get=fake_get(config={**base, "fictional_companies": False})))["showcase"]
+    assert c.status == "info" and "judge tour ON" in c.detail
+    c = by_name(run(get=fake_get(config={**base, "fictional_companies": True})))["showcase"]
+    assert c.status == "warn" and "switch off" in c.detail

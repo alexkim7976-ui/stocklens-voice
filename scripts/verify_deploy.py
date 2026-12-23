@@ -193,6 +193,11 @@ def _server_config(base, get, auth, env):
                 "browser calls ON (/call)" if cfg["web_call"] else "browser calls OFF (./twilio_setup.sh --web-call)",
                 "guest alert calls ON (Twilio Verify)" if cfg["guest_alerts"]
                 else "guest alert calls OFF (./twilio_setup.sh --guest-alerts)"])))
+        if "judge_mode" in cfg:
+            out.append(Check("showcase", "warn" if cfg["fictional_companies"] else "info", ", ".join([
+                "judge tour ON" if cfg["judge_mode"] else "judge tour OFF (set JUDGE_CODE, 6 digits)",
+                "made-up company names ON (switch off before ./test.sh live or quality)" if cfg["fictional_companies"]
+                else "real company names (FICTIONAL_COMPANIES=true while recording the video)"])))
         if "model_fallback" in cfg:
             out.append(Check("model_fallback", "info", "a second Gemini model takes over if the first one fails"
                              if cfg["model_fallback"] else "no backup model (set GEMINI_FALLBACK_MODEL)"))

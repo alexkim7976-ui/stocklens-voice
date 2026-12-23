@@ -176,7 +176,8 @@ def _fired(a: dict, scenario: dict[str, float], today) -> dict | None:
     return out if met else None
 
 
-async def _dial(client, phone: str, fired: list[dict], guest_user_id: int | None = None) -> dict | None:
+async def _dial(client, phone: str, fired: list[dict], guest_user_id: int | None = None,
+                judge: bool = False) -> dict | None:
     """Claim the alerts and place ONE call for them. Returns what happened (None: already claimed)."""
     s = get_settings()
     guest = guest_user_id is not None
@@ -186,10 +187,12 @@ async def _dial(client, phone: str, fired: list[dict], guest_user_id: int | None
     if not fired:
         return None
     ids = [a["id"] for a in fired]
+    if judge:
+        await db.judge_call_rang(guest_user_id)
     if not guest:
         await db.clear_ring_once([a["symbol"] for a in fired])
     try:
-        sid = await place_call(client, phone, "alert", token=token, guest=guest)
+        sid = await place_call(client, phone, "alert", token=token, guest=guest, judge=judge)
     except OutboundError as e:
         if e.maybe_placed:
             # The phone may be ringing. Leave the alert 'calling' and the job 'queued':
@@ -207,15 +210,21 @@ async def _dial(client, phone: str, fired: list[dict], guest_user_id: int | None
 
 async def _check_guests(client, now: float, scenario: dict[str, float], today) -> list[dict]:
     """Verified guests. Never at night where they live, whatever the admin forces, and never
-    while they are on the line with us."""
+    while they are on the line with us. One exception: the single call a judge asked for just now."""
     if not get_settings().twilio_verify_service_sid:
         return []
+    judges = await db.judge_calls_due()
     by_user: dict[int, list[dict]] = defaultdict(list)
     for a in await db.guest_alerts_to_watch(now):
-        if a["user_id"] not in USERS_ON_LINE and not quiet_for_phone(a["phone"], now) \
-                and (hit := _fired(a, scenario, today)) is not None:
-            by_user[a["user_id"]].append(hit)
-    done = [await _dial(client, fired[0]["phone"], fired, uid) for uid, fired in by_user.items()]
+        uid = a["user_id"]
+        if uid in USERS_ON_LINE:
+            continue
+        if quiet_for_phone(a["phone"], now) and judges.get(uid) != a["symbol"]:
+            continue
+        own = {**scenario, **await db.active_overrides(uid)}
+        if (hit := _fired(a, own, today)) is not None:
+            by_user[uid].append(hit)
+    done = [await _dial(client, fired[0]["phone"], fired, uid, judge=uid in judges) for uid, fired in by_user.items()]
     return [d for d in done if d is not None]
 
 

@@ -94,6 +94,14 @@ class Settings(BaseSettings):
     guest_quiet_start_hour: int = 21     # in the guest's own time zone, from their number
     guest_quiet_end_hour: int = 8
 
+    # Made-up company names everywhere a caller or viewer can hear or see one (app/fiction.py).
+    fictional_companies: bool = False
+
+    # Hackathon judges: a caller who says "judge demo" and types this code gets a one-minute tour
+    # that ends with a real alert call to their own, verified phone. Off unless set. Six digits.
+    judge_code: str = ""
+    judge_calls_per_day: int = 40        # to all judges, apart from the guests' budget
+
     # Call summary email after owner calls (Twilio SendGrid). Off unless all three are set.
     sendgrid_api_key: str = ""
     summary_email_to: str = ""
@@ -142,6 +150,8 @@ class Settings(BaseSettings):
                 raise ValueError("BRIEFING_HOUR is inside the quiet hours; pick an hour outside them")
         if self.owner_pin and not (self.owner_pin.isdigit() and 4 <= len(self.owner_pin) <= 8):
             raise ValueError("OWNER_PIN must be 4 to 8 digits")
+        if self.judge_code and not (self.judge_code.isdigit() and len(self.judge_code) == 6):
+            raise ValueError("JUDGE_CODE must be 6 digits")
         if self.interrupt_sensitivity not in ("high", "medium", "low"):
             raise ValueError("INTERRUPT_SENSITIVITY must be high, medium or low")
         web = (self.twilio_api_key_sid, self.twilio_api_key_secret, self.twilio_twiml_app_sid)

@@ -11,6 +11,7 @@ Normalization lives here, not in the prompt, so speech is the same every time:
 """
 import re
 
+from app.fiction import to_fiction
 from app.market.mock import NAMES, STOCKS
 
 _URL = re.compile(r"(https?://|www\.)\S+", re.IGNORECASE)
@@ -53,7 +54,7 @@ def clean(text: str, before: str = "") -> str:
     text = _URL.sub("", text)
     text = _MD.sub("", text)
     text = text.replace("\n", " ")
-    return _SPACES.sub(" ", normalize(text, before))
+    return to_fiction(_SPACES.sub(" ", normalize(text, before)))
 
 
 class SpeechFilter:

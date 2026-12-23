@@ -12,7 +12,7 @@ TERMS: dict[tuple[str, ...], str] = {
     ("nasdaq", "nasdaq 100"): "The Nasdaq is a stock exchange, and the Nasdaq 100 is an index of 100 of its largest companies outside finance, many in technology.",
     ("dow", "dow jones"): "The Dow Jones is an index of 30 large United States companies, weighted by share price.",
     ("sector",): "A sector is a group of companies in the same kind of business, like technology, banks or energy.",
-    ("ticker", "ticker symbol", "symbol"): "A ticker is the short code a stock trades under, like the letters A A P L for Apple.",
+    ("ticker", "ticker symbol", "symbol"): "A ticker is the short code a stock trades under, usually one to five letters.",
     ("market cap", "market capitalization"): "Market cap is the total value of a company's shares: the share price times the number of shares.",
     ("dividend",): "A dividend is money a company pays out to its shareholders, usually from its profits.",
     ("earnings", "earnings report"): "Earnings are a company's profit, which public companies in the United States report every three months.",

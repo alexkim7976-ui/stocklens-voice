@@ -24,6 +24,7 @@ from app import db
 from app.agent import glossary
 from app.agent.confirm import has_consent
 from app.config import get_settings
+from app.fiction import to_fiction
 from app.market.mock import BASE, NAMES, STOCKS, MockMarket
 
 log = logging.getLogger("tools")
@@ -493,7 +494,7 @@ async def what_if(ctx: ToolContext, a: WhatIfIn):
 
 async def explain_term(ctx: ToolContext, a: TermIn):
     text = glossary.lookup(a.term)
-    if text is None:
+    if text is None or to_fiction(text) != text:      # a real index has no made-up definition
         return {"error": "not_in_glossary",
                 "message": "Say you don't have a checked explanation for that term, and offer stock information."}
     return {"term": a.term, "explanation": text, "instruction": "Say this explanation as it is, then stop."}

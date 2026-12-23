@@ -535,10 +535,14 @@ async def clear_ring_once(symbols: list[str]) -> None:
     await run(q)
 
 
-async def active_overrides() -> dict[str, float]:
+async def active_overrides(user_id: int | None = None) -> dict[str, float]:
+    """The demo market events in force: everyone's, plus the ones only this caller sees."""
     def q(conn):
-        rows = conn.execute("SELECT symbol, change_pct FROM market_overrides WHERE expires_at > ?",
-                            (time.time(),)).fetchall()
+        now = time.time()
+        rows = conn.execute("SELECT symbol, change_pct FROM market_overrides WHERE expires_at > ?", (now,)).fetchall()
+        if user_id is not None:
+            rows += conn.execute("SELECT symbol, change_pct FROM user_events WHERE user_id=? AND expires_at > ?",
+                                 (user_id, now)).fetchall()
         return {r["symbol"]: r["change_pct"] for r in rows}
     return await run(q)
 
@@ -1021,5 +1025,43 @@ async def purge_expired(now: float) -> None:
             for r in conn.execute("SELECT user_id FROM verified_phones WHERE expires_at <= ?", (now,)).fetchall():
                 _forget_phone(conn, r["user_id"], now)
             conn.execute("DELETE FROM resume_points WHERE expires_at <= ?", (now,))
+            conn.execute("DELETE FROM user_events WHERE expires_at <= ?", (time.time(),))
             conn.execute("UPDATE calls SET caller_key=NULL WHERE caller_key IS NOT NULL AND created_at < ?", (now - 3600,))
+    await run(q)
+
+
+# ---------- the judges' tour ----------
+
+async def arm_judge_demo(user_id: int, symbol: str, change_pct: float, threshold_pct: float, expires_at: float) -> None:
+    """A move only this caller sees, and an armed alert of theirs that it fires."""
+    def q(conn):
+        now = time.time()
+        with tx(conn):
+            conn.execute("INSERT OR REPLACE INTO user_events (user_id, symbol, change_pct, expires_at, ring_once) "
+                         "VALUES (?, ?, ?, ?, 1)", (user_id, symbol, change_pct, expires_at))
+            direction = "down" if change_pct < 0 else "up"
+            r = conn.execute(f"SELECT id FROM alerts WHERE user_id=? AND symbol=? AND kind='pct' AND status IN {ACTIVE} "
+                             "AND threshold_pct <= ? AND direction IN (?, 'either') LIMIT 1",
+                             (user_id, symbol, abs(change_pct), direction)).fetchone()
+            if r is None:
+                conn.execute("INSERT INTO alerts (user_id, symbol, direction, kind, threshold_pct, created_at, updated_at) "
+                             "VALUES (?, ?, ?, 'pct', ?, ?, ?)", (user_id, symbol, direction, threshold_pct, now, now))
+            else:
+                conn.execute("UPDATE alerts SET status='armed', attempts=0, next_attempt_at=NULL, paused_until=NULL, "
+                             "updated_at=? WHERE id=?", (now, r["id"]))
+    await run(q)
+
+
+async def judge_calls_due() -> dict[int, str]:
+    """user_id -> stock, for tours whose call hasn't rung yet."""
+    def q(conn):
+        return {r["user_id"]: r["symbol"] for r in conn.execute(
+            "SELECT user_id, symbol FROM user_events WHERE ring_once=1 AND expires_at > ?", (time.time(),))}
+    return await run(q)
+
+
+async def judge_call_rang(user_id: int) -> None:
+    def q(conn):
+        with tx(conn):
+            conn.execute("UPDATE user_events SET ring_once=0 WHERE user_id=?", (user_id,))
     await run(q)

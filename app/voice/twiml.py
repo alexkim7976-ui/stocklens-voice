@@ -1,6 +1,7 @@
 """TwiML builders. Always generated with the Twilio SDK so special characters are escaped."""
 from twilio.twiml.voice_response import Connect, VoiceResponse
 
+from app import fiction
 from app.config import get_settings
 from app.market.mock import NAMES, STOCKS
 
@@ -8,6 +9,9 @@ from app.market.mock import NAMES, STOCKS
 def stt_hints() -> str:
     """Words the speech recognizer should expect, built from the supported symbols so
     adding a stock to the demo data also improves recognition of its name."""
+    if fiction.enabled():
+        names = [fiction.NAMES[t] for t in STOCKS]
+        return ", ".join([*names, *(n.split()[0] for n in names), "Big 500", "Tech 100", "price alert", "percent"])
     words: list[str] = []
     for t in STOCKS:
         words += [t, NAMES[t]]

@@ -15,6 +15,7 @@ from twilio.jwt.access_token.grants import VoiceGrant
 
 from app import db
 from app.config import get_settings
+from app.fiction import to_fiction
 from app.privacy import keyed
 
 router = APIRouter()
@@ -50,7 +51,7 @@ async def sdk():
 async def page():
     nonce = secrets.token_urlsafe(16)
     twilio = "https://eventgw.twilio.com https://media.twiliocdn.com https://sdk.twilio.com"
-    body = PAGE.replace("__NONCE__", nonce).replace("__ENABLED__", "yes" if get_settings().web_call_enabled else "no")
+    body = to_fiction(PAGE).replace("__NONCE__", nonce).replace("__ENABLED__", "yes" if get_settings().web_call_enabled else "no")
     return HTMLResponse(body, headers={
         "Content-Security-Policy": (
             f"default-src 'none'; script-src 'self' 'nonce-{nonce}'; style-src 'nonce-{nonce}'; "
