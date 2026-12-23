@@ -43,7 +43,10 @@ import websockets  # noqa: E402
 from twilio.request_validator import RequestValidator  # noqa: E402
 
 from app.agent.router import find_symbols  # noqa: E402
+from app.config import Settings  # noqa: E402
 from app.main import app  # noqa: E402
+
+Settings.model_config["env_file"] = None      # never the real .env: it may hold keys that send or bill
 
 SIGN = RequestValidator(AUTH_TOKEN)
 results: list[tuple[bool, str]] = []

@@ -25,7 +25,10 @@ from fastapi.testclient import TestClient  # noqa: E402
 from twilio.request_validator import RequestValidator  # noqa: E402
 
 from app import db  # noqa: E402
-from app.config import get_settings  # noqa: E402
+from app.config import Settings, get_settings  # noqa: E402
+
+Settings.model_config["env_file"] = None      # never the real .env (see test_isolation.py)
+
 from app.main import create_app  # noqa: E402
 
 ACCOUNT = os.environ["TWILIO_ACCOUNT_SID"]
