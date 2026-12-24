@@ -100,7 +100,7 @@ the stock moved, or talk over it. From a browser (`/call`) the tour suggests thi
   Entering it is their consent to automated alert calls: two a day at most, never at night in their time zone, for
   seven days. Then the number and its alerts are deleted. Pressing 9 on a call, or "stop calling me", deletes them at
   once. A verified guest never gets owner tools, and guest calls have their own daily budget.
-- **Slow answers.** If the model takes more than 2.5 seconds, the server says "One moment" instead of leaving dead air.
+- **Slow answers.** If the model takes more than 2.5 seconds, the server says "One moment" instead of leaving dead air. After 4 seconds it sends the question a second time and uses whichever answer comes first, and an empty reply is asked again once.
 - **A market that adds up.** Sectors follow their stocks and the indexes follow the sectors, also during a demo event.
 - **Made-up company names (optional).** `FICTIONAL_COMPANIES=true` swaps every company and index name a caller or viewer
   can hear or see, for a demo video without other companies' trademarks.

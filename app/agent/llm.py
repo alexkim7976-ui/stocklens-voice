@@ -31,6 +31,9 @@ MAX_TOOL_ROUNDS = 3
 # used up before the first word. The prompt keeps answers to a sentence or two, not this.
 MAX_OUTPUT_TOKENS = 1024
 RETRY_OUTPUT_TOKENS = 2048   # second try after an empty reply
+# Now and then a request simply hangs. The slowest healthy first words take about 3 s, so after
+# this long a second request starts and the first of the two to answer is used.
+HEDGE_AFTER_S = 4.0
 FILLER = "One sec. "
 TOO_MANY_STEPS = "Sorry, that took too many steps. Could you ask that a simpler way?"
 
@@ -103,6 +106,31 @@ class GeminiLLM:
             log.warning("model %s failed (%s); falling back to %s", model, str(e)[:160], fallback)
             return fallback, await self._open_with_retry(contents, system, with_tools, fallback, max_tokens)
 
+    async def _open_hedged(self, contents, system, with_tools, model: str, max_tokens: int = MAX_OUTPUT_TOKENS):
+        """Start the reply, with a second request if the first one hangs. Safe to do twice: tools
+        run only from the one stream that is used."""
+        def start(m: str) -> asyncio.Task:
+            return asyncio.create_task(self._open_with_fallback(contents, system, with_tools, m, max_tokens))
+        tasks = [start(model)]
+        try:
+            done, _ = await asyncio.wait(tasks, timeout=HEDGE_AFTER_S)
+            if done:
+                return tasks[0].result()
+            other = getattr(self, "_fallback", "") or model
+            log.warning("no answer from %s after %.1f s; asking %s as well", model, HEDGE_AFTER_S, other)
+            tasks.append(start(other))
+            waiting = set(tasks)
+            while True:
+                done, waiting = await asyncio.wait(waiting, return_when=asyncio.FIRST_COMPLETED)
+                for t in done:
+                    if t.exception() is None:
+                        return t.result()
+                if not waiting:
+                    return tasks[0].result()              # both failed: raises the first one's error
+        finally:
+            for t in tasks:
+                t.cancel()                                # the loser, or both after an interrupt
+
     async def warm(self, system: str) -> None:
         """One tiny request while the greeting plays, so the caller's first question doesn't
         also pay for opening the connection to the model. Best effort: never raises."""
@@ -123,7 +151,7 @@ class GeminiLLM:
         model = self._model
         max_tokens, rounds = MAX_OUTPUT_TOKENS, 0
         while rounds <= MAX_TOOL_ROUNDS:
-            model, (first, it) = await self._open_with_fallback(
+            model, (first, it) = await self._open_hedged(
                 contents, system, run_tool is not None, model, max_tokens)
             model_parts, calls, spoke = [], [], False
 

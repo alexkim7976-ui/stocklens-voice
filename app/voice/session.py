@@ -20,6 +20,7 @@ import time
 
 from fastapi import WebSocket
 
+from app.agent.glossary import asked_term, lookup
 from app.agent.llm import FILLER, LLM, Turn
 from app.agent.prompt import build_system_prompt
 from app.agent.i18n import line
@@ -765,6 +766,16 @@ class CallSession:
             self.streamed[gen] = "".join(sent)
             self._emit(gen, text, False)
 
+        def finish(spoken: str) -> None:
+            """A whole reply that the server already has."""
+            emit(spoken)
+            self._emit(gen, "", True)
+            self.reply_turn[gen] = self._add("assistant", spoken)
+            self._spoke(spoken)
+
+        def apologize() -> None:
+            emit(line("fallback"), measured=False)
+
         def nothing_said() -> bool:
             """"One sec." on its own is a promise, not an answer."""
             return "".join(sent).strip() in ("", FILLER.strip())
@@ -775,15 +786,20 @@ class CallSession:
             if direct is not None:
                 if gen != self.generation:
                     return
-                spoken = clean(direct)
-                emit(spoken)
-                self._emit(gen, "", True)
-                self.reply_turn[gen] = self._add("assistant", spoken)
-                self._spoke(spoken)
+                finish(clean(direct))
                 return
             system = self.system
             if self.tool_ctx is not None:
                 op = await db.pending_operation(self.tool_ctx.user_id, self.call_sid)
+                term = asked_term(text)
+                if op is None and term is not None:
+                    # "What is an ETF?": the reviewed sentence is the whole answer, so say it now.
+                    # With a change waiting, the model answers, because it has to ask again too.
+                    if gen != self.generation:
+                        return
+                    log_event(log, "glossary", call=self.call_sid, gen=gen)
+                    finish(clean(lookup(term)))
+                    return
                 if op is not None:
                     # History keeps only text, so tell the model a change is already waiting;
                     # otherwise it proposes the same change again and asks twice.
@@ -833,21 +849,27 @@ class CallSession:
                         continue                      # "One moment. One sec." is one too many
                     emit(filt.feed(chunk))
                 emit(filt.flush())
-            if nothing_said():
-                emit(line("fallback"), measured=False)
+            failed = nothing_said()
+            if failed:
+                apologize()
             self._emit(gen, "", True)
             self.reply_turn[gen] = self._add("assistant", "".join(sent).strip())
             self._spoke("".join(sent).strip())
+            if failed:
+                self.last_reply = None            # "say that again" should mean the question, not the apology
             self.event("reply_done", turn=turn)
         except asyncio.CancelledError:
             raise
         except Exception as e:  # timeout or model error: say something, keep the call alive
-            log.warning("reply failed call=%s gen=%s err=%s", self.call_sid, gen, str(e)[:200])
+            log.warning("reply failed call=%s gen=%s err=%s %s", self.call_sid, gen, type(e).__name__, str(e)[:200])
             if gen == self.generation:
                 if nothing_said():
-                    emit(line("fallback"), measured=False)
+                    apologize()
                 self._emit(gen, "", True)
-                self.reply_turn[gen] = self._add("assistant", "".join(sent).strip() or line("fallback"))
+                said = "".join(sent).strip()
+                self.reply_turn[gen] = self._add("assistant", said)
+                self._spoke(said)                 # the wait for the model was not the caller's silence
+                self.last_reply = None
         finally:
             nudger.cancel()
 
