@@ -631,7 +631,8 @@ async def reach_more_people(http, fake):
 
     async def dial(frm=guest):
         sid = "CA" + secrets.token_hex(16)
-        twiml = (await post_signed(http, "/voice/incoming", {"CallSid": sid, "AccountSid": ACCOUNT, "From": frm})).text
+        twiml = (await post_signed(http, "/voice/incoming", {"CallSid": sid, "AccountSid": ACCOUNT, "From": frm,
+                                                              "StirVerstat": "TN-Validation-Passed-A"})).text
         return sid, twiml, await Relay.open(sid, "inbound", frm=frm)
 
     sid, _, c = await dial()
@@ -752,6 +753,20 @@ async def judge_tour(http, fake):
     a = await c.say("How is Nvidia?")
     check("6.2" not in a, f"other callers don't see that move: {a!r}")
     await c.close()
+
+    from app.config import get_settings
+    limit, get_settings().inbound_global_per_day = get_settings().inbound_global_per_day, 0
+    late, sid = "+12125550191", "CA" + secrets.token_hex(16)
+    form = {"CallSid": sid, "AccountSid": ACCOUNT, "From": late}
+    twiml = (await post_signed(http, "/voice/incoming", form)).text
+    check("<Gather" in twiml and "judge" in twiml, "with the public demo used up, a judge is still asked for the code")
+    twiml = (await post_signed(http, "/voice/judge-gate", {**form, "Digits": "730146"})).text
+    check("<ConversationRelay" in twiml and "Press 1" in twiml, "the right code opens the conversation")
+    c = await Relay.open(sid, "judge_inbound", frm=late)
+    a = await c.say("Compare Nvidia and AMD")
+    check(bool(a), f"and the judge can talk: {a!r}")
+    await c.close()
+    get_settings().inbound_global_per_day = limit
 
 
 async def _dial(http, frm):

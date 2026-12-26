@@ -25,11 +25,19 @@ from app.logutil import mask_phone
 _SHARED = {"+266696687", "+7378742833", "+2562533", "+8656696", "+86282452253"}
 
 
-def keyed(prefix: str, value: str) -> str:
+# Ordinary phones only: no premium, shared-cost, toll-free or unknown ranges.
+_ORDINARY = {phonenumbers.PhoneNumberType.FIXED_LINE, phonenumbers.PhoneNumberType.MOBILE,
+             phonenumbers.PhoneNumberType.FIXED_LINE_OR_MOBILE, phonenumbers.PhoneNumberType.VOIP}
+# "+1" is 25 countries and territories, some of them expensive to call. Allowing 1 means these two.
+_REGIONS = {1: {"US", "CA"}}
+
+
+def keyed(prefix: str, value: str, secret: str | None = None) -> str:
     """`prefix:` plus an HMAC of the value under a server secret: stable, but useless to anyone who
     only has the database (phone numbers and addresses are few enough to try them all)."""
-    secret = f"rate-key:{get_settings().admin_token}".encode()
-    return f"{prefix}:{hmac.new(secret, value.encode(), hashlib.sha256).hexdigest()[:32]}"
+    s = get_settings()
+    key = f"rate-key:{secret or s.privacy_key or s.admin_token}".encode()
+    return f"{prefix}:{hmac.new(key, value.encode(), hashlib.sha256).hexdigest()[:32]}"
 
 
 class PhoneNumber:
@@ -73,8 +81,26 @@ class PhoneNumber:
 
     def rate_key(self, prefix: str) -> str:
         """A rate-limit key holding a keyed hash, never the number. Stable across restarts;
-        changing ADMIN_TOKEN restarts the per-caller daily counts."""
+        changing PRIVACY_KEY (or ADMIN_TOKEN, if there is none) restarts the per-caller daily counts."""
         return keyed(prefix, self.__value)
+
+    @property
+    def opt_keys(self) -> list[str]:
+        """Every key this phone's "stop calling me" may be stored under: today's, and the one made
+        from ADMIN_TOKEN before PRIVACY_KEY was set."""
+        return list(dict.fromkeys([self.rate_key("opt"), keyed("opt", self.__value, get_settings().admin_token)]))
+
+    def may_be_called(self, codes: set[int]) -> bool:
+        """An ordinary phone in one of the allowed countries: the only kind we text or call."""
+        try:
+            num = phonenumbers.parse(self.__value, None)
+        except phonenumbers.NumberParseException:
+            return False
+        if not phonenumbers.is_valid_number(num) or num.country_code not in codes:
+            return False
+        regions = _REGIONS.get(num.country_code)
+        return ((regions is None or phonenumbers.region_code_for_number(num) in regions)
+                and phonenumbers.number_type(num) in _ORDINARY)
 
     def __str__(self) -> str:
         return self.masked

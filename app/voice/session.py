@@ -25,7 +25,7 @@ from app.agent.llm import FILLER, LLM, Turn
 from app.agent.prompt import build_system_prompt
 from app.agent.i18n import line
 from app.agent.speech import SpeechFilter, clean
-from app import db, fiction, live
+from app import db, fiction, judges, live
 from app.agent import confirm
 from app.agent import router as router_mod
 from app.agent.router import plan, prefetch
@@ -60,10 +60,10 @@ PIN_MAX_FAILURES_PER_DAY = 5
 DAY = 86_400
 
 GREETINGS = {
-    "owner_inbound": ("Hi, this is StockLens Voice, a demo market assistant using simulated data. "
+    "owner_inbound": ("Hi, this is StockLens Voice, an AI demo assistant using simulated market data. "
                       "I share information, not investment advice. To manage your own alerts, type your PIN "
                       "on the keypad. Or just ask about a stock."),
-    "inbound": ("Hi, this is StockLens Voice, a demo market assistant using simulated data. "
+    "inbound": ("Hi, this is StockLens Voice, an AI demo assistant using simulated market data. "
                 "I share information, not investment advice. Which stock are you curious about?"),
     "outbound_test": ("Hi, this is StockLens Voice calling for a quick test. "
                       "I share information, not investment advice. Can you hear me okay?"),
@@ -73,12 +73,33 @@ GREETINGS = {
 CODE_DIGITS = 6
 CODE_TRIES = 3
 CODES_PER_NUMBER_PER_DAY = 3
-JUDGE_FAILS_PER_DAY = 200                 # wrong judge codes from everyone together
 JUDGE_DEMO = ("NVDA", -6.2, 5.0)          # the stock, its simulated move, and the alert's threshold
 JUDGE_DEMO_S = 15 * 60
 OPT_OUT_DAYS = 30            # a number that opted out gets no codes for this long
 VERIFY_TIMEOUT_S = 8.0
 _SPOKEN_CODE = re.compile(r"(?:(?:it's|its|it is|the|my|code|is|um|uh|okay|ok)\s+)*(\d(?:[\s,.-]*\d){5})\W*", re.I)
+
+
+OPTED_OUT = {"error": "opted_out", "message": "This phone asked not to be called, so I can't set that up."}
+
+
+async def phone_blocker(caller: PhoneNumber, twilio) -> dict | None:
+    """Why this caller can't verify a phone, or None if they can."""
+    s = get_settings()
+    if not s.twilio_verify_service_sid or twilio is None:
+        return {"error": "not_available", "message": "In this demo, only the owner's phone gets alert calls."}
+    if not caller.identifies_one_caller:
+        return {"error": "no_number", "message": "This only works when calling from a real phone that shows its number."}
+    if not caller.may_be_called(s.allowed_countries):
+        return {"error": "country_not_allowed", "message": "Alert calls aren't available in this phone's country yet."}
+    if await db.opted_out(caller.opt_keys, time.time() - OPT_OUT_DAYS * DAY):
+        return OPTED_OUT
+    return None
+
+
+async def judge_greeting(caller: PhoneNumber, twilio) -> str:
+    """What a judge hears once the code is right: the offer of a call, if this phone can get one."""
+    return line("judge_ok" if await phone_blocker(caller, twilio) is None else "judge_tips")
 
 
 def resume_greeting(symbols: list[str]) -> str:
@@ -105,7 +126,7 @@ class CallSession:
                  greeting: str | None = None, extra_note: str = "",
                  recent_symbols: list[str] | None = None, pin_entry: bool = False,
                  is_owner: bool = False, resumed: bool = False,
-                 caller: PhoneNumber | None = None, twilio=None) -> None:
+                 caller: PhoneNumber | None = None, twilio=None, attested: bool = False) -> None:
         self.ws = ws
         self.user_id = user_id
         self.call_sid = call_sid
@@ -143,6 +164,8 @@ class CallSession:
         self.caller, self.twilio = caller or PhoneNumber(None), twilio
         self.code_entry, self.code_digits, self.code_failures = False, "", 0
         self.verified_guest = False
+        self.stopped = False                   # "stop calling me" on this call
+        self.attested = attested               # the phone network vouched for the caller ID
         # The judges' tour: typing the code, then the offer to text this phone.
         self.judge, self.judge_entry, self.judge_offer = False, False, False
         self.judge_digits, self.judge_failures = "", 0
@@ -325,13 +348,17 @@ class CallSession:
         """Never logs the digits. Constant-time comparison."""
         s = get_settings()
         typed, self.pin_digits = self.pin_digits, ""
-        if await db.rate_count("pin:fail", DAY) >= PIN_MAX_FAILURES_PER_DAY:
+        # Calls whose number the phone network vouches for are counted apart, so someone faking the
+        # owner's number can't lock the owner out.
+        key = "pin:fail:vouched" if self.attested else "pin:fail"
+        if not await db.rate_allow(key, PIN_MAX_FAILURES_PER_DAY, DAY):
             self.pin_failures = PIN_MAX_FAILURES_PER_CALL
             log_event(log, "pin_locked", call=self.call_sid)
             self.event("pin", result="locked")
             await self._say(line("pin_locked"))
             return
         if hmac.compare_digest(typed.encode(), s.owner_pin.encode()):
+            await db.rate_refund(key)
             self.verified_owner = True
             uid = await db.owner_user(s.owner_phone)
             self._become_owner(uid)
@@ -343,7 +370,6 @@ class CallSession:
                 text = text.replace("PIN accepted.", "PIN accepted. Welcome back.", 1)
             await self._say(text)
             return
-        await db.rate_record("pin:fail")
         self.pin_failures += 1
         log_event(log, "pin_failed", call=self.call_sid, failures=self.pin_failures)
         self.event("pin", result="wrong")
@@ -382,16 +408,9 @@ class CallSession:
 
     async def _phone_blocker(self) -> dict | None:
         """Why this caller can't verify a phone, or None if they can."""
-        s = get_settings()
-        if not s.twilio_verify_service_sid or self.twilio is None:
-            return {"error": "not_available", "message": "In this demo, only the owner's phone gets alert calls."}
-        if not self.caller.identifies_one_caller:
-            return {"error": "no_number", "message": "This only works when calling from a real phone that shows its number."}
-        if int(self.caller.country_code or 0) not in s.allowed_countries:
-            return {"error": "country_not_allowed", "message": "Alert calls aren't available in this phone's country yet."}
-        if await db.opted_out(self.caller.rate_key("opt"), time.time() - OPT_OUT_DAYS * DAY):
-            return {"error": "opted_out", "message": "This phone asked not to be called, so I can't set that up."}
-        return None
+        if self.stopped:
+            return OPTED_OUT                      # they said so on this very call
+        return await phone_blocker(self.caller, self.twilio)
 
     async def _call_note(self) -> str:
         """What a caller whose alerts don't ring should know, true for this caller."""
@@ -407,8 +426,12 @@ class CallSession:
 
     async def _opt_out(self) -> None:
         if self.caller:
-            await db.opt_out(self.caller.e164, self.caller.rate_key("opt"))
-        self.code_entry = False
+            # Stopping is always safe, so anyone may. Remembering it for 30 days would let a faked
+            # caller ID shut the real person out, so that takes a call we placed, a code typed on
+            # this call, or a caller ID the network vouches for.
+            proven = self.mode == "guest_alert" or self.verified_guest or self.attested
+            await db.opt_out(self.caller.e164, self.caller.rate_key("opt"), remember=proven)
+        self.code_entry, self.stopped = False, True
         if self.tool_ctx is not None:
             self.tool_ctx.can_call = False
         log_event(log, "opted_out", call=self.call_sid)
@@ -426,9 +449,15 @@ class CallSession:
         s = get_settings()
         if await self._phone_blocker() is not None:
             return line("code_not_sent")
-        key, per_day = ("verify:judge", 6) if self.judge else ("verify", CODES_PER_NUMBER_PER_DAY)
-        if not (await db.rate_allow(self.caller.rate_key(key), per_day, DAY)
-                and await db.rate_allow("verify:global", s.verify_codes_per_day, DAY)):
+        minute = self.caller.rate_key("verify:minute")
+        if not await db.rate_allow(minute, 1, 60):      # nobody's phone can be flooded with texts
+            return line("code_wait")
+        # Judges have their own budget: other callers can't use up the texts the tour needs.
+        key, per_phone, everyone, total = (
+            ("verify:judge", 6, "verify:judges", s.judge_codes_per_day) if self.judge
+            else ("verify", CODES_PER_NUMBER_PER_DAY, "verify:global", s.verify_codes_per_day))
+        if not (await db.rate_allow(self.caller.rate_key(key), per_phone, DAY)
+                and await db.rate_allow(everyone, total, DAY)):
             return line("code_limit")
         service = self.twilio.verify.v2.services(s.twilio_verify_service_sid)
         try:
@@ -437,6 +466,7 @@ class CallSession:
         except Exception as e:  # noqa: BLE001 - Twilio's message can hold the number: log only the type
             log.warning("verify send failed call=%s err=%s", self.call_sid, type(e).__name__)
             self.event("code", result="not_sent")
+            await db.rate_refund(minute)
             return line("code_not_sent")
         self.code_entry, self.code_digits, self.code_failures = True, "", 0
         self.silence_s = max(self.silence_s, 45) if self.silence_s else 0     # a text takes a while
@@ -500,13 +530,11 @@ class CallSession:
 
     async def _check_judge(self, typed: str) -> None:
         """The code opens the tour, nothing else: no owner tools, and no call to a phone that
-        wasn't verified. Never logged; constant-time comparison."""
-        locked = await db.rate_count("judge:fail", DAY) >= JUDGE_FAILS_PER_DAY
-        if locked or not hmac.compare_digest(typed.encode(), get_settings().judge_code.encode()):
-            if not locked:
-                await db.rate_record("judge:fail")
+        wasn't verified. See app/judges.py."""
+        result = await judges.check_code(self.caller, typed)
+        if result != "ok":
             self.judge_failures += 1
-            self.judge_entry = not locked and self.judge_failures < CODE_TRIES
+            self.judge_entry = result == "wrong" and self.judge_failures < CODE_TRIES
             self.event("judge", result="wrong")
             await self._interrupt_with(line("judge_wrong" if self.judge_entry else "judge_closed"))
             return

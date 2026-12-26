@@ -4,6 +4,9 @@
 # Needs three repository secrets (Settings -> Secrets and variables -> Actions):
 #   TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN   the same values the Railway service uses
 #   TWILIO_NUMBER                           the demo number, +1...
+# Without them the run is skipped with a notice. The secrets reach only the steps that make the test
+# call, never the steps that install packages or run someone else's action; actions are pinned to
+# exact commits. The transcript is in the step's log.
 # Optional repository variable LIVE_BASE if the server is not at the default address.
 # Each run counts as three inbound demo calls and about 50 model requests.
 name: live check
@@ -25,35 +28,42 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
-      TWILIO_ACCOUNT_SID: ${{ secrets.TWILIO_ACCOUNT_SID }}
-      TWILIO_AUTH_TOKEN: ${{ secrets.TWILIO_AUTH_TOKEN }}
-      TWILIO_NUMBER: ${{ secrets.TWILIO_NUMBER }}
       LIVE_BASE: ${{ vars.LIVE_BASE }}
       LIVE_FROM: "+15005550009"            # its own caller id, so it doesn't use up the local test's daily limit
     steps:
       - name: Secrets present?
+        id: secrets
+        env:
+          READY: ${{ secrets.TWILIO_ACCOUNT_SID != '' && secrets.TWILIO_AUTH_TOKEN != '' }}
         run: |
-          if [ -z "$TWILIO_ACCOUNT_SID" ] || [ -z "$TWILIO_AUTH_TOKEN" ]; then
-            echo "::error::Add the TWILIO_ACCOUNT_SID and TWILIO_AUTH_TOKEN repository secrets (see the top of this file)."
-            exit 1
+          echo "ready=$READY" >> "$GITHUB_OUTPUT"
+          if [ "$READY" != "true" ]; then
+            echo "::notice::Live check skipped: add the TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN and TWILIO_NUMBER repository secrets to switch it on."
           fi
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - if: steps.secrets.outputs.ready == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1      # v7.0.1
+        with:
+          persist-credentials: false
+      - if: steps.secrets.outputs.ready == 'true'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version-file: .python-version
           cache: pip
           cache-dependency-path: requirements*.txt
-      - run: pip install -r requirements-dev.txt
+      - if: steps.secrets.outputs.ready == 'true'
+        run: pip install --require-hashes -r requirements-dev.txt
       - name: Live call against the deployed server
+        id: call
+        if: steps.secrets.outputs.ready == 'true'
+        env:
+          TWILIO_ACCOUNT_SID: ${{ secrets.TWILIO_ACCOUNT_SID }}
+          TWILIO_AUTH_TOKEN: ${{ secrets.TWILIO_AUTH_TOKEN }}
+          TWILIO_NUMBER: ${{ secrets.TWILIO_NUMBER }}
         run: ./test.sh live
       - name: Answer quality score (30 questions)
-        if: always()
+        if: (success() || failure()) && steps.call.outcome != 'skipped'
+        env:
+          TWILIO_ACCOUNT_SID: ${{ secrets.TWILIO_ACCOUNT_SID }}
+          TWILIO_AUTH_TOKEN: ${{ secrets.TWILIO_AUTH_TOKEN }}
+          TWILIO_NUMBER: ${{ secrets.TWILIO_NUMBER }}
         run: ./test.sh quality
-      - name: Keep the transcript
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: live-transcript
-          path: reports/
-          if-no-files-found: ignore
-          retention-days: 14

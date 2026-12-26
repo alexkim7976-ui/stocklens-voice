@@ -10,12 +10,21 @@ from twilio.rest import Client
 from app import db
 from app.agent.llm import GeminiLLM
 from app.agent.tools import declarations
-from app import dashboard, status, webcall
+from app import dashboard, privacypage, status, webcall
 from app.config import get_settings
+from app.limits import RequestGuard
 from app.logutil import setup_logging
 from app.voice import routes as voice_routes
 from app.voice import ws as voice_ws
 from app.worker import alert_watcher
+
+
+def twilio_client(s) -> Client:
+    """With an API key when there is one: unlike the account's auth token it can be revoked on its
+    own and can't manage the account. The auth token stays for checking Twilio's signatures."""
+    if s.twilio_api_key_sid and s.twilio_api_key_secret:
+        return Client(s.twilio_api_key_sid, s.twilio_api_key_secret, s.twilio_account_sid)
+    return Client(s.twilio_account_sid, s.twilio_auth_token)
 
 
 @asynccontextmanager
@@ -26,7 +35,7 @@ async def lifespan(app: FastAPI):
     if not hasattr(app.state, "llm"):
         app.state.llm = GeminiLLM(declarations())
     if not hasattr(app.state, "twilio"):
-        app.state.twilio = Client(s.twilio_account_sid, s.twilio_auth_token)
+        app.state.twilio = twilio_client(s)
     watcher = asyncio.create_task(alert_watcher.run_forever(app)) if s.watcher_enabled else None
     yield
     if watcher is not None:
@@ -43,6 +52,8 @@ def create_app() -> FastAPI:
     app.include_router(dashboard.router)
     app.include_router(status.router)
     app.include_router(webcall.router)
+    app.include_router(privacypage.router)
+    app.add_middleware(RequestGuard)
 
     @app.get("/", response_class=PlainTextResponse)
     async def index():

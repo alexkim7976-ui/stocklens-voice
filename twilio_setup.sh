@@ -6,8 +6,9 @@
 #   ./twilio_setup.sh --apply            # set webhook + geo permissions
 #   ./twilio_setup.sh --apply --railway  # also push the 3 TWILIO_* vars to Railway
 #   ./twilio_setup.sh --web-call         # browser calls: create a TwiML App and an API key, save them in .env
-#   ./twilio_setup.sh --guest-alerts     # guest alert calls: create a Verify service, save it in .env
-#   (add --railway to either one to push its values to Railway too)
+#   ./twilio_setup.sh --guest-alerts     # guest alert calls: create a Verify service (or update it), save it in .env
+#   ./twilio_setup.sh --privacy-key      # make PRIVACY_KEY (keys the one-way codes for phone numbers), save it in .env
+#   (add --railway to any of them to push its values to Railway too)
 #   ./twilio_setup.sh --verify-signature # signed test POST to Railway: is the token right?
 #
 # Needs: curl, jq, openssl. --railway needs the Railway CLI, logged in and linked.
@@ -18,7 +19,7 @@ ENV_FILE="${ENV_FILE:-.env}"
 WEBHOOK_URL="${WEBHOOK_URL:-https://stocklens-voice-production.up.railway.app/voice/incoming}"
 GEO_COUNTRIES="${GEO_COUNTRIES:-US KR}"
 
-APPLY=0; RAILWAY=0; VERIFY=0; WEBCALL=0; GUESTS=0
+APPLY=0; RAILWAY=0; VERIFY=0; WEBCALL=0; GUESTS=0; PRIVACY=0
 for arg in "$@"; do
   case "$arg" in
     --apply) APPLY=1 ;;
@@ -26,7 +27,8 @@ for arg in "$@"; do
     --verify-signature) VERIFY=1 ;;
     --web-call) WEBCALL=1 ;;
     --guest-alerts) GUESTS=1 ;;
-    -h|--help) sed -n '2,13p' "$0"; exit 0 ;;
+    --privacy-key) PRIVACY=1 ;;
+    -h|--help) sed -n '2,14p' "$0"; exit 0 ;;
     *) echo "unknown option: $arg" >&2; exit 2 ;;
   esac
 done
@@ -133,14 +135,27 @@ if [ $GUESTS = 1 ]; then
   echo "== Guest alert calls"
   svc="$(getenv TWILIO_VERIFY_SERVICE_SID || true)"
   if [ -n "$svc" ]; then
+    tw -X POST "https://verify.twilio.com/v2/Services/$svc" -d DoNotShareWarningEnabled=true >/dev/null
     ok "Verify service already in $ENV_FILE"
   else
     svc="$(tw -X POST "https://verify.twilio.com/v2/Services" --data-urlencode "FriendlyName=StockLens Voice" \
-            -d CodeLength=6 | jq -r .sid)"
+            -d CodeLength=6 -d DoNotShareWarningEnabled=true | jq -r .sid)"
     setenv TWILIO_VERIFY_SERVICE_SID "$svc"
     ok "Verify service created and saved in $ENV_FILE"
   fi
+  ok "Texts end with Twilio's warning not to share the code"
   PUSH+=(--set "TWILIO_VERIFY_SERVICE_SID=$svc")
+fi
+
+if [ $PRIVACY = 1 ]; then
+  echo "== Privacy key"
+  if [ -n "$(getenv PRIVACY_KEY || true)" ]; then
+    ok "PRIVACY_KEY already in $ENV_FILE (kept: a new one would forget who opted out)"
+  else
+    setenv PRIVACY_KEY "$(openssl rand -hex 32)"
+    ok "PRIVACY_KEY made and saved in $ENV_FILE (not shown here)"
+  fi
+  PUSH+=(--set "PRIVACY_KEY=$(getenv PRIVACY_KEY)")
 fi
 
 if [ $RAILWAY = 1 ]; then

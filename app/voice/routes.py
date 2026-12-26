@@ -1,10 +1,12 @@
 """Twilio webhooks (all signature-verified), outbound calls and admin demo controls."""
 import logging
+import re
 import time
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response
 
-from app import db
+from app import db, judges
+from app.agent.i18n import line
 from app.agent.tools import normalize_symbol
 from app.config import get_settings
 from app.logutil import log_event
@@ -12,14 +14,31 @@ from app.privacy import PhoneNumber
 from app.market.mock import BASE, STOCKS
 from app.security import require_admin, require_twilio_form
 from app.voice.outbound import OutboundError, place_call
-from app.voice.session import GREETINGS, resume_greeting
-from app.voice.twiml import hangup, relay_twiml, say_and_hangup
+from app.voice.session import GREETINGS, judge_greeting, resume_greeting
+from app.voice.twiml import ask_for_code, hangup, relay_twiml, say_and_hangup
 from app.worker import briefing
 from app.worker.alert_watcher import alert_greeting, check_once
 
 router = APIRouter()
 log = logging.getLogger("voice")
 DAY = 86_400
+GATE_PER_PHONE_PER_DAY = 5      # so one phone can't use up the judges' door
+
+
+def caller_of(form: dict) -> PhoneNumber:
+    """Who is calling. A call that came through the browser page's TwiML App has no phone number,
+    whatever its fields say."""
+    claimed = PhoneNumber(form.get("From", ""))
+    if form.get("ApplicationSid") and not claimed.is_browser:
+        return PhoneNumber("client:web-unknown")
+    return claimed
+
+
+def vouched_for(form: dict) -> bool:
+    """The phone network signed this caller ID at the highest level (STIR/SHAKEN "A"): the caller
+    really holds the number. Calls from abroad and many VoIP calls carry no such proof."""
+    return not caller_of(form).is_browser and re.fullmatch(r"TN-Validation-Passed(-Diverted|-Passthrough)?-A(-Diverted|-Passthrough)?",
+                        form.get("StirVerstat", "")) is not None
 
 
 def xml(body: str) -> Response:
@@ -31,25 +50,53 @@ def xml(body: str) -> Response:
 @router.post("/voice/incoming")
 async def incoming(form: dict = Depends(require_twilio_form)):
     s = get_settings()
-    caller, call_sid = PhoneNumber(form.get("From", "")), form.get("CallSid", "")
+    caller, call_sid = caller_of(form), form.get("CallSid", "")
     if form.get("AccountSid") != s.twilio_account_sid or not call_sid:
         raise HTTPException(status_code=403)
     # A browser token is good for ten minutes; two calls cover a retry without letting it loop.
     per_caller = 2 if caller.is_browser else s.inbound_per_caller_per_day
     if not (await db.rate_allow(caller.rate_key("inbound:caller"), per_caller, DAY)
-            and await db.rate_allow("inbound:global", s.inbound_global_per_day, DAY)):
+            and await db.rate_allow("inbound:global", s.inbound_global_per_day, DAY)
+            and await db.inbound_seconds(time.time(), s.max_call_seconds) < s.inbound_minutes_per_day * 60):
         log_event(log, "inbound_limited", caller=caller.masked)
-        return xml(say_and_hangup("The daily demo limit has been reached. Please try again tomorrow."))
+        # A judge can still get in, so nobody can close the demo to them by calling a lot.
+        # Numbers the phone network vouches for wait in their own line: faked ones can't use it up.
+        line_key = "judge:gate:vouched" if vouched_for(form) else "judge:gate"
+        if (s.judge_code and not caller.is_browser
+                and await db.rate_allow(caller.rate_key("judge:gate"), GATE_PER_PHONE_PER_DAY, DAY)
+                and await db.rate_allow(line_key, s.judge_gate_per_day, DAY)):
+            return xml(ask_for_code(line("gate")))
+        return xml(say_and_hangup(line("gate_closed")))
     # Caller ID can be spoofed, so the owner's number only OFFERS the PIN; the call stays a
     # guest call until the PIN is typed (CallSession.on_dtmf).
     mode = "owner_inbound" if s.owner_pin and caller == s.owner_phone else "inbound"
     key, resumed = None, []
+    attested = vouched_for(form)
     if mode == "inbound" and s.resume_minutes and caller.identifies_one_caller:
         key = caller.rate_key("resume")
-        resumed = await db.take_resume(key, time.time())
-    await db.register_call(call_sid, "inbound", mode, caller_key=key, resume_symbols=resumed)
+        # Only a proven number hears what was talked about: caller ID can be faked.
+        resumed = await db.take_resume(key, time.time()) if attested else []
+    await db.register_call(call_sid, "inbound", mode, caller_key=key, resume_symbols=resumed, attested=attested,
+                           from_browser=caller.is_browser)
     log_event(log, "inbound_call", call=call_sid, caller=caller.masked, mode=mode)
     return xml(relay_twiml(resume_greeting(resumed) if resumed else GREETINGS[mode], {"mode": mode}))
+
+
+@router.post("/voice/judge-gate")
+async def judge_gate(request: Request, form: dict = Depends(require_twilio_form)):
+    """Keypad digits from a caller who was told the public demo is used up."""
+    s = get_settings()
+    caller, call_sid = caller_of(form), form.get("CallSid", "")
+    if form.get("AccountSid") != s.twilio_account_sid or not call_sid or caller.is_browser:
+        raise HTTPException(status_code=403)
+    result = await judges.check_code(caller, form.get("Digits", ""))
+    if result == "wrong":
+        return xml(ask_for_code(line("gate_wrong")))
+    if result != "ok" or not await db.rate_allow("inbound:judges", s.judge_inbound_per_day, DAY):
+        return xml(say_and_hangup(line("gate_closed")))
+    await db.register_call(call_sid, "inbound", "judge_inbound", attested=vouched_for(form))
+    log_event(log, "judge_let_in", call=call_sid)
+    return xml(relay_twiml(await judge_greeting(caller, _twilio_client(request)), {"mode": "judge_inbound"}))
 
 
 # ---------------- outbound ----------------

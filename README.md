@@ -167,14 +167,21 @@ stateDiagram-v2
 |---|---|
 | Forged webhooks | `X-Twilio-Signature` validated against `PUBLIC_BASE_URL` + path + query (correct behind proxies) |
 | Forged WebSocket connections | Signature validated on the exact `wss://` URL **before** `accept()`; `setup` must match a registered, unfinished call and our Account SID; one live socket per call; 64 KB message cap |
+| Huge or slow requests from strangers | `app/limits.py` refuses a body over 64 KB, or one that takes over 10 seconds, before anything parses it or checks a token |
+| Locking the judges out by using up the demo | Judges have their own budgets for texts and calls. When the public limits are reached, callers may still type the judge code on a keypad prompt that costs no conversation. Wrong codes are counted per phone, so a stranger can't lock everyone out. Numbers the phone network vouches for have a line of their own at that prompt, which faked numbers can't use up |
+| Faked caller ID | A dropped call is resumed only when the phone network vouches for the number (STIR/SHAKEN level A). "Stop calling me" always stops calls, but is remembered for 30 days only when the request is proven |
+| Tricking someone out of a texted code | A phone gets at most one text a minute and three a day, each ending with Twilio's warning not to share the code. A code works only on the call that asked for it, and allows at most two alert calls a day for a week; pressing 9 ends them |
+| Guessing the admin token, the judge code or the owner's PIN | A few tries, counted atomically so that guesses sent at the same moment all count: 20 tokens per address in 15 minutes, 5 judge codes per phone per day, 5 PINs per day |
+| A web page that adds its own fields to a browser call | Twilio signs those fields too, so a call from the browser page never has a phone number or a vouched-for caller ID, whatever it says, and a repeated field is refused |
 | Prompt injection via tools | The model never chooses whose data it touches: user identity is bound by the server. Headlines are marked as untrusted text. Tool inputs are validated with Pydantic. Each tool has a 3-second timeout. |
 | Cross-caller data access | A throwaway guest user per inbound call. Other users' alerts return `not_found`, which never reveals that they exist. |
-| Outbound abuse / toll fraud | Every outbound call goes through one function: valid number, allowed country, **`OWNER_PHONE` only**, global daily cap, admin bearer token (`hmac.compare_digest`) for manual triggers |
+| Outbound abuse / toll fraud | Every outbound call goes through one function: an ordinary phone (no premium, shared-cost or toll-free ranges) in an allowed country (`1` means the US and Canada only), **`OWNER_PHONE` or a verified guest only**, global daily cap, admin bearer token (`hmac.compare_digest`) for manual triggers |
 | Replay of outbound answer URLs | Random one-time job token, claimed atomically |
 | Voicemail | Answering machine detection. Machines hear a generic message with no financial details, and the call counts as unanswered. |
-| Runaway cost | Calls are limited to 5 min / 20 turns (Twilio `time_limit` plus an app timer). Daily caps apply to inbound (per caller and global) and outbound calls. |
+| Runaway cost | Calls are limited to 5 min / 20 turns (Twilio `time_limit` plus an app timer). Daily caps apply to inbound (per caller, global, and total minutes) and outbound calls. |
+| Stolen credentials | Calls and texts use a Twilio API key when one is set, which can be revoked on its own. In GitHub Actions, secrets reach only the steps that make the test call, and actions are pinned to exact commits. Python packages are pinned with hashes |
 | Unsafe configuration | The app refuses to start with missing settings, or with signature checks disabled in prod |
-| Privacy | Phone numbers are masked in logs. No recordings or transcripts are stored. Secrets live only in environment variables, and a gitleaks pre-commit config is included. |
+| Privacy | Phone numbers are masked in logs, even inside error messages. No recordings or transcripts are stored. Call records are deleted after 30 days. The `/privacy` page tells callers that Twilio and Google process the call. `PRIVACY_KEY` keys the one-way codes that stand in for numbers. Secrets live only in environment variables, and a gitleaks pre-commit config is included. |
 
 ## Run locally (no phone needed)
 
@@ -208,6 +215,7 @@ repository secrets).
 | `scripts/e2e_fake_phone.py` | Starts the real server and plays Twilio's part end to end: signed webhooks, the WebSocket, barge-in, consent, an alert call placed by the background watcher, lost-reply handling. No keys or network needed |
 | `scripts/ws_simulator.py` | Acts like Twilio ConversationRelay, so you can test conversations without a phone |
 | `scripts/gemini_smoke.py` | Checks your Gemini key and model, and prints the time to first token |
+| `scripts/attack_local.py` | Used by `./test.sh attack`. Starts a private copy with a pretend Twilio and attacks it 40 ways, including a language model under an attacker's control; lists what got through |
 | `scripts/thinking_check.py` | Used by `./test.sh thinking`. Compares Gemini thinking settings: time to first words, hidden reasoning, empty replies |
 | `scripts/call_me.py` | Asks the deployed server to call `OWNER_PHONE` |
 | `scripts/demo_alert.py NVDA -6.2` | Sets a market event and runs the watcher now, so the alert call arrives immediately |

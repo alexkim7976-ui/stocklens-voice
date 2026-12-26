@@ -24,6 +24,7 @@ def _connect() -> sqlite3.Connection:
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA busy_timeout=5000")
     conn.execute("PRAGMA foreign_keys=ON")
+    conn.execute("PRAGMA secure_delete=ON")     # a deleted number is overwritten, not just unlinked
     return conn
 
 
@@ -73,19 +74,22 @@ def migrate():
 
 # ---------- calls ----------
 
-def _register_call(conn, call_sid, direction, mode, job_token, caller_key, resume_symbols):
+def _register_call(conn, call_sid, direction, mode, job_token, caller_key, resume_symbols, attested,
+                   from_browser):
     with tx(conn):
         conn.execute(
             "INSERT OR IGNORE INTO calls (call_sid, direction, mode, job_token, created_at, caller_key, "
-            "resume_symbols) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "resume_symbols, attested, from_browser) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (call_sid, direction, mode, job_token, time.time(), caller_key,
-             json.dumps(resume_symbols) if resume_symbols else None),
+             json.dumps(resume_symbols) if resume_symbols else None, int(attested), int(from_browser)),
         )
 
 
 async def register_call(call_sid: str, direction: str, mode: str, job_token: str | None = None,
-                        caller_key: str | None = None, resume_symbols: list[str] | None = None):
-    await run(_register_call, call_sid, direction, mode, job_token, caller_key, resume_symbols)
+                        caller_key: str | None = None, resume_symbols: list[str] | None = None,
+                        attested: bool = False, from_browser: bool = False):
+    await run(_register_call, call_sid, direction, mode, job_token, caller_key, resume_symbols, attested,
+              from_browser)
 
 
 async def take_resume(caller_key: str, now: float) -> list[str]:
@@ -140,6 +144,19 @@ async def calls_since(since: float, limit: int = 5000) -> list[dict]:
             "DESC LIMIT ?",
             (since, limit)).fetchall()
         return [dict(r) for r in rows]
+    return await run(q)
+
+
+async def inbound_seconds(now: float, max_call_s: int) -> float:
+    """Talk time of the last 24 hours' incoming calls. A row that never closed is a caller who hung up
+    before the conversation began (or a server restart): it counts as a minute, not a full call, so
+    quick hang-ups can't use up the day."""
+    def q(conn):
+        return conn.execute(
+            "SELECT COALESCE(SUM(CASE WHEN ended_at IS NULL AND created_at < ? THEN 60 "
+            "ELSE MIN(?, MAX(0, COALESCE(ended_at, ?) - created_at)) END), 0) FROM calls "
+            "WHERE direction='inbound' AND created_at > ?",
+            (now - max_call_s - 60, max_call_s, now, now - 86_400)).fetchone()[0]
     return await run(q)
 
 
@@ -223,6 +240,16 @@ async def rate_count(key: str, window_s: int) -> int:
         return conn.execute("SELECT COUNT(*) FROM rate_events WHERE key=? AND created_at>?",
                             (key, time.time() - window_s)).fetchone()[0]
     return await run(q)
+
+
+async def rate_refund(key: str) -> None:
+    """Give back one use. For guesses: take a try first (rate_allow, atomic), give it back if the
+    guess was right. Checking the count first and recording a failure afterwards would let many
+    guesses sent at the same moment all see a low count."""
+    def q(conn):
+        with tx(conn):
+            conn.execute("DELETE FROM rate_events WHERE rowid = (SELECT MAX(rowid) FROM rate_events WHERE key=?)", (key,))
+    await run(q)
 
 
 async def rate_record(key: str) -> None:
@@ -393,9 +420,8 @@ async def finish_alert_call(ids: list[int], answered: bool, max_attempts: int, r
     callback is then a late one from an older call (for example after a demo reset).
     "Newer" uses the jobs table's insertion order (rowid), not clock time, so equal
     timestamps or a clock that steps backwards can't confuse old and new calls.
-    rowid stays increasing because jobs are never deleted and the app never runs VACUUM
-    (VACUUM may renumber rowids in tables without an INTEGER PRIMARY KEY). If job cleanup
-    is ever added, keep the newest job per alert or switch this check to a sequence column.
+    rowid stays increasing because purge_old always keeps the newest job and the app never
+    runs VACUUM (it may renumber rowids in tables without an INTEGER PRIMARY KEY).
     The new job is created in the same transaction as the claim (claim_alerts_with_job),
     so there is no moment where an alert is 'calling' without its newer job existing."""
     def q(conn):
@@ -977,8 +1003,8 @@ async def verified_phone(user_id: int) -> str | None:
     return await run(q)
 
 
-def _forget_phone(conn, user_id: int, now: float) -> None:
-    conn.execute("UPDATE alerts SET status='deleted', updated_at=? WHERE user_id=?", (now, user_id))
+def _forget_phone(conn, user_id: int) -> None:
+    conn.execute("DELETE FROM alerts WHERE user_id=?", (user_id,))
     conn.execute("DELETE FROM verified_phones WHERE user_id=?", (user_id,))
 
 
@@ -1000,21 +1026,26 @@ async def verify_phone(user_id: int, phone: str, phone_key: str, now: float, exp
     return await run(q)
 
 
-async def opt_out(phone: str, phone_key: str) -> None:
-    """Stop calling this phone: delete the number and its alerts, and remember only its hash."""
+async def opt_out(phone: str, phone_key: str, remember: bool = True) -> None:
+    """Stop calling this phone: delete the number and its alerts, and remember only its hash. Without
+    `remember`, the calls stop but the phone can be verified again: used when only a caller ID,
+    which can be faked, says who is asking."""
     def q(conn):
         now = time.time()
         with tx(conn):
             r = conn.execute("SELECT user_id FROM verified_phones WHERE phone=?", (phone,)).fetchone()
             if r is not None:
-                _forget_phone(conn, r["user_id"], now)
-            conn.execute("INSERT OR REPLACE INTO opt_outs (phone_key, created_at) VALUES (?, ?)", (phone_key, now))
+                _forget_phone(conn, r["user_id"])
+            if remember:
+                conn.execute("INSERT OR REPLACE INTO opt_outs (phone_key, created_at) VALUES (?, ?)", (phone_key, now))
     await run(q)
 
 
-async def opted_out(phone_key: str, since: float) -> bool:
-    return await run(lambda c: c.execute("SELECT 1 FROM opt_outs WHERE phone_key=? AND created_at > ?",
-                                         (phone_key, since)).fetchone() is not None)
+async def opted_out(phone_keys: str | list[str], since: float) -> bool:
+    keys = [phone_keys] if isinstance(phone_keys, str) else phone_keys
+    marks = ",".join("?" * len(keys))
+    return await run(lambda c: c.execute(f"SELECT 1 FROM opt_outs WHERE phone_key IN ({marks}) AND created_at > ?",
+                                         (*keys, since)).fetchone() is not None)
 
 
 async def purge_expired(now: float) -> None:
@@ -1023,10 +1054,36 @@ async def purge_expired(now: float) -> None:
     def q(conn):
         with tx(conn):
             for r in conn.execute("SELECT user_id FROM verified_phones WHERE expires_at <= ?", (now,)).fetchall():
-                _forget_phone(conn, r["user_id"], now)
+                _forget_phone(conn, r["user_id"])
             conn.execute("DELETE FROM resume_points WHERE expires_at <= ?", (now,))
             conn.execute("DELETE FROM user_events WHERE expires_at <= ?", (time.time(),))
             conn.execute("UPDATE calls SET caller_key=NULL WHERE caller_key IS NOT NULL AND created_at < ?", (now - 3600,))
+    await run(q)
+
+
+async def purge_old(now: float, days: int) -> None:
+    """Records nobody needs any more: calls and their timelines, answered proposals, used counters,
+    expired opt-outs, finished call jobs, and guests with everything they saved. The owner's own
+    data and guests whose phone is still verified are kept."""
+    old = now - days * 86_400
+    guests = ("SELECT id FROM users WHERE kind='guest' AND created_at < ? "
+              "AND id NOT IN (SELECT user_id FROM verified_phones)")
+
+    def q(conn):
+        with tx(conn):
+            conn.execute("DELETE FROM call_events WHERE call_sid IN (SELECT call_sid FROM calls WHERE created_at < ?)", (old,))
+            conn.execute("DELETE FROM calls WHERE created_at < ?", (old,))
+            conn.execute("DELETE FROM operations WHERE created_at < ?", (old,))
+            conn.execute("DELETE FROM missed_alerts WHERE created_at < ?", (old,))
+            conn.execute("DELETE FROM opt_outs WHERE created_at < ?", (now - 30 * 86_400,))
+            conn.execute("DELETE FROM rate_events WHERE created_at < ?", (now - 2 * 86_400,))   # limits look back one day
+            # The newest job stays, so rowids keep growing (finish_alert_call orders jobs by them).
+            conn.execute("DELETE FROM outbound_jobs WHERE created_at < ? AND state != 'queued' "
+                         "AND rowid < (SELECT MAX(rowid) FROM outbound_jobs)", (old,))
+            for table in ("alerts", "holdings", "watchlist", "user_events", "operations", "missed_alerts",
+                          "owner_prefs", "scheduled_briefings"):
+                conn.execute(f"DELETE FROM {table} WHERE user_id IN ({guests})", (old,))
+            conn.execute(f"DELETE FROM users WHERE id IN ({guests})", (old,))
     await run(q)
 
 

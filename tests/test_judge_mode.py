@@ -10,6 +10,7 @@ from pydantic import ValidationError
 
 from app import db
 from app.config import get_settings
+from app.privacy import PhoneNumber
 from app.worker.alert_watcher import check_once
 from tests.test_owner_pin import base_settings
 from tests.test_verified_guests import CODE, Call, FakeVerify, Model
@@ -87,9 +88,9 @@ def test_a_wrong_code_opens_nothing_and_closes_after_three(on, app):
 
 
 def test_guessing_is_locked_for_the_day(on, app, monkeypatch):
-    monkeypatch.setattr("app.voice.session.JUDGE_FAILS_PER_DAY", 5)
+    monkeypatch.setattr("app.judges.FAILS_PER_PHONE_PER_DAY", 5)
     for _ in range(5):
-        asyncio.run(db.rate_record("judge:fail"))
+        asyncio.run(db.rate_record(PhoneNumber(ME).rate_key("judge:fail")))
     c = Call(on)
     c.say("Judge demo")
     assert "can't check" in c.keys(JUDGE)

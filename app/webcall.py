@@ -16,7 +16,7 @@ from twilio.jwt.access_token.grants import VoiceGrant
 from app import db
 from app.config import get_settings
 from app.fiction import to_fiction
-from app.privacy import keyed
+from app.security import visitor_key
 
 router = APIRouter()
 HERE = Path(__file__).parent
@@ -31,9 +31,11 @@ async def token(request: Request):
     s = get_settings()
     if not s.web_call_enabled:
         raise HTTPException(status_code=503, detail="browser calls are not switched on")
-    # Railway's proxy sets X-Real-IP. The address is only used as a keyed hash.
-    visitor = request.headers.get("x-real-ip") or (request.client.host if request.client else "unknown")
-    if not (await db.rate_allow(keyed("web:visitor", visitor), s.web_calls_per_visitor_per_day, DAY)
+    # Browsers say which site a request comes from. Someone else's page could otherwise make its
+    # visitors spend the day's browser calls.
+    if request.headers.get("sec-fetch-site", "same-origin") != "same-origin":
+        raise HTTPException(status_code=403, detail="open this site's own page to call")
+    if not (await db.rate_allow(visitor_key(request, "web:visitor"), s.web_calls_per_visitor_per_day, DAY)
             and await db.rate_allow("web:global", s.web_calls_per_day, DAY)):
         raise HTTPException(status_code=429, detail="the daily limit for browser calls has been reached")
     t = AccessToken(s.twilio_account_sid, s.twilio_api_key_sid, s.twilio_api_key_secret,

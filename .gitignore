@@ -4,6 +4,10 @@
 data/
 *.db
 *.db-*
+*.sqlite
+*.sqlite3
+security-update*.sh
+*.patch
 __pycache__/
 *.pyc
 .pytest_cache/

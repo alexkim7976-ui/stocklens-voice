@@ -12,7 +12,7 @@ from app import db, live, mailer
 from app.config import get_settings
 from app.logutil import log_event
 from app.security import websocket_signature_ok
-from app.voice.session import CallSession, resume_greeting
+from app.voice.session import CallSession, judge_greeting, phone_blocker, resume_greeting
 from app.privacy import PhoneNumber
 from app.worker.alert_watcher import OWNER_ON_LINE, USERS_ON_LINE, alert_greeting, alert_note
 from app.worker.briefing import briefing_greeting, briefing_note
@@ -23,6 +23,7 @@ log = logging.getLogger("ws")
 SETUP_TIMEOUT_S = 5
 WARM_TIMEOUT_S = 8
 MAX_MESSAGE_BYTES = 64_000
+MAX_PROMPT_CHARS = 2000         # over two minutes of speech; more is not a question
 OWNER_MODES = ("alert", "briefing", "outbound_test")   # calls placed to OWNER_PHONE
 ACTIVE: dict[str, WebSocket] = {}  # call_sid -> live socket (one lease per call)
 
@@ -52,7 +53,9 @@ async def ws_endpoint(ws: WebSocket):
     except Exception:
         await ws.close(code=1008)
         return
-    call_sid = setup.get("callSid") or ""
+    setup = setup if isinstance(setup, dict) else {}
+    call_sid = setup.get("callSid")
+    call_sid = call_sid if isinstance(call_sid, str) else ""
     call = await db.get_call(call_sid) if setup.get("type") == "setup" else None
     if (call is None or call["ended_at"] is not None
             or setup.get("accountSid") != get_settings().twilio_account_sid):
@@ -69,11 +72,15 @@ async def ws_endpoint(ws: WebSocket):
 
     greeting, note, symbols = None, "", []
     caller = PhoneNumber(setup.get("from") if call["direction"] == "inbound" else None)
+    if call.get("from_browser"):
+        caller = PhoneNumber("client:web-unknown")      # decided at /voice/incoming, not by this message
     resumed = json.loads(call["resume_symbols"]) if call.get("resume_symbols") else []
-    if call["mode"] in ("inbound", "owner_inbound"):
+    if call["mode"] in ("inbound", "owner_inbound", "judge_inbound"):
         user_id = await db.guest_user(call_sid)       # throwaway user per demo call
         if resumed:
             greeting, symbols = resume_greeting(resumed), resumed
+        if call["mode"] == "judge_inbound":
+            greeting = await judge_greeting(caller, ws.app.state.twilio)
     elif call["mode"] == "guest_alert":
         job = await db.get_job(call["job_token"])
         user_id = job["context"]["user_id"]
@@ -96,12 +103,15 @@ async def ws_endpoint(ws: WebSocket):
                                                        key=lambda q: -abs(q["change_pct"]))]
     session = CallSession(ws, call_sid, call["mode"], ws.app.state.llm, user_id=user_id,
                           can_call=call["mode"] in OWNER_MODES or (call["mode"] == "guest_alert" and bool(caller)),
-                          caller=caller, twilio=ws.app.state.twilio,
+                          caller=caller, twilio=ws.app.state.twilio, attested=bool(call.get("attested")),
                           is_owner=call["mode"] in OWNER_MODES, resumed=bool(resumed),
                           pin_entry=call["mode"] == "owner_inbound",
                           greeting=greeting, extra_note=note, recent_symbols=symbols)
     if call["mode"] in OWNER_MODES:
         await session.apply_prefs(user_id)
+    if call["mode"] == "judge_inbound":           # the code was typed at /voice/judge-gate
+        session.judge = True
+        session.judge_offer = await phone_blocker(caller, ws.app.state.twilio) is None
     warm = getattr(ws.app.state.llm, "warm", None)
     warmer = asyncio.create_task(_warm(warm, session.system)) if warm and get_settings().llm_warmup else None
     writer = asyncio.create_task(session.writer())
@@ -123,16 +133,18 @@ async def ws_endpoint(ws: WebSocket):
                 msg = json.loads(raw)
             except json.JSONDecodeError:
                 continue
+            if not isinstance(msg, dict):
+                continue
             kind = msg.get("type")
             if kind == "prompt":
                 if msg.get("last", True):
-                    await session.on_prompt(msg.get("voicePrompt", ""))
+                    await session.on_prompt(str(msg.get("voicePrompt") or "")[:MAX_PROMPT_CHARS])
                     if session.verified_guest:      # the code can be spoken too
                         USERS_ON_LINE.add(user_id)
                 else:   # partialPrompts: the caller is still talking (lookups only, see on_partial)
-                    await session.on_partial(str(msg.get("voicePrompt", ""))[:2000])
+                    await session.on_partial(str(msg.get("voicePrompt", ""))[:MAX_PROMPT_CHARS])
             elif kind == "interrupt":
-                await session.on_interrupt(msg.get("utteranceUntilInterrupt", ""))
+                await session.on_interrupt(str(msg.get("utteranceUntilInterrupt") or "")[:MAX_PROMPT_CHARS])
             elif kind == "info":
                 # Twilio's 'info' messages (tokens played, config updates). Their format isn't fully
                 # documented yet, so only the name and size are recorded, never the text.

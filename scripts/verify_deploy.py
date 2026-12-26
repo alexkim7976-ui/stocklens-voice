@@ -198,6 +198,11 @@ def _server_config(base, get, auth, env):
                 "judge tour ON" if cfg["judge_mode"] else "judge tour OFF (set JUDGE_CODE, 6 digits)",
                 "made-up company names ON (switch off before ./test.sh live or quality)" if cfg["fictional_companies"]
                 else "real company names (FICTIONAL_COMPANIES=true while recording the video)"])))
+        if "privacy_key_set" in cfg:
+            out.append(Check("secrets", "info" if cfg["privacy_key_set"] else "warn", ", ".join([
+                "PRIVACY_KEY is set" if cfg["privacy_key_set"]
+                else "no PRIVACY_KEY: changing ADMIN_TOKEN would forget who opted out (./twilio_setup.sh --privacy-key)",
+                "Twilio calls use an API key" if cfg["api_key_for_calls"] else "Twilio calls use the account's auth token"])))
         if "model_fallback" in cfg:
             out.append(Check("model_fallback", "info", "a second Gemini model takes over if the first one fails"
                              if cfg["model_fallback"] else "no backup model (set GEMINI_FALLBACK_MODEL)"))

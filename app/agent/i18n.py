@@ -19,6 +19,7 @@ LINES = {
     "code_sent": ("I texted a six digit code to this phone. Enter it on your keypad to agree to automated alert calls "
                   "here, at most {per_day} a day for {days} days. You can stop them any time."),
     "code_not_sent": "Sorry, I couldn't send a code to this phone. You can still ask about any stock.",
+    "code_wait": "I just texted a code to this phone. Please wait a minute before asking for another one.",
     "code_limit": "This phone has asked for too many codes today. Please try again tomorrow.",
     "code_wrong": "That code didn't match. Try again.",
     "code_closed": "That code didn't match, and I can't check any more codes on this call. You can still ask about any stock.",
@@ -38,6 +39,10 @@ LINES = {
                    "percent. You can talk over me at any time. What would you like first?"),
     "judge_ready": ("Your phone is verified, and a simulated drop is ready. Hang up now, and I'll call you within about "
                     "30 seconds. On that call, ask why it moved, or just talk over me."),
+    "gate": ("Today's public demo calls are used up. If you are a hackathon judge, type your six digit judge code now. "
+             "Otherwise, please try again tomorrow."),
+    "gate_wrong": "That judge code didn't match. Try again.",
+    "gate_closed": "The daily demo limit has been reached. Please try again tomorrow.",
     "pin_locked": "PIN entry is locked for today. You can still ask about any stock.",
     "pin_ok": ("PIN accepted. You're managing your own alerts now, and alerts you save will call your phone. "
                "Which stock are you curious about?"),

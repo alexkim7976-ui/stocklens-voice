@@ -35,6 +35,10 @@ class Settings(BaseSettings):
     owner_phone: str
     owner_pin: str = ""   # 4-8 digits; a call from OWNER_PHONE becomes the owner's only after this PIN
     admin_token: str  # long random string; protects POST /admin/call
+    # Keys the one-way codes that stand in for phone numbers (app/privacy.py). Its own secret, so that
+    # changing ADMIN_TOKEN doesn't forget who asked not to be called. Falls back to ADMIN_TOKEN.
+    privacy_key: str = ""
+    data_retention_days: int = 30        # call records and guests' demo data
 
     db_path: str = "./data/app.db"
     allowed_country_codes: str = "1"  # comma separated, e.g. "1,82"
@@ -45,6 +49,7 @@ class Settings(BaseSettings):
     inbound_per_caller_per_day: int = 10
     inbound_global_per_day: int = 150
     outbound_global_per_day: int = 20
+    inbound_minutes_per_day: int = 300   # everyone's talk time together: the ceiling on a day's cost
 
     # Week 3: alert watcher
     watcher_enabled: bool = True
@@ -101,6 +106,10 @@ class Settings(BaseSettings):
     # that ends with a real alert call to their own, verified phone. Off unless set. Six digits.
     judge_code: str = ""
     judge_calls_per_day: int = 40        # to all judges, apart from the guests' budget
+    judge_codes_per_day: int = 60        # texts to all judges, apart from the guests' budget
+    # When the public demo is used up, callers may still type the judge code (/voice/judge-gate).
+    judge_gate_per_day: int = 300        # times that short keypad prompt is offered, to vouched-for numbers and to others
+    judge_inbound_per_day: int = 60      # judges let in that way
 
     # Call summary email after owner calls (Twilio SendGrid). Off unless all three are set.
     sendgrid_api_key: str = ""
@@ -134,6 +143,10 @@ class Settings(BaseSettings):
                 raise ValueError("PUBLIC_BASE_URL must start with https:// in prod")
         if len(self.admin_token) < 24:
             raise ValueError("ADMIN_TOKEN must be at least 24 characters")
+        if self.privacy_key and len(self.privacy_key) < 24:
+            raise ValueError("PRIVACY_KEY must be at least 24 characters")
+        if self.data_retention_days < 8:
+            raise ValueError("DATA_RETENTION_DAYS must be at least 8 (alert history covers a week)")
         if not (0 <= self.quiet_start_hour <= 23 and 0 <= self.quiet_end_hour <= 23):
             raise ValueError("quiet hours must be 0-23")
         if self.watch_interval_s < 5:

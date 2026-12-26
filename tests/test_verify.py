@@ -154,9 +154,9 @@ def test_ci_states():
 
 
 def test_railway_using_another_number_fails():
-    cfg = {**CONFIG, "twilio_number": "+19342217610"}
+    cfg = {**CONFIG, "twilio_number": "+12025550188"}
     c = by_name(run(get=fake_get(config=cfg)))["server_number"]
-    assert c.status == "fail" and "+19342217610" in c.detail and "Railway" in c.detail
+    assert c.status == "fail" and "+12025550188" in c.detail and "Railway" in c.detail
 
 
 def test_owner_phone_problems_fail():

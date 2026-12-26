@@ -87,10 +87,10 @@ OPEN: list = []
 
 
 class Call:
-    def __init__(self, client, frm=GUEST, sid=None, dial=True):
+    def __init__(self, client, frm=GUEST, sid=None, dial=True, **form):
         self.sid = sid or "CA" + uuid.uuid4().hex
         if dial:
-            post_signed(client, "/voice/incoming", {"CallSid": self.sid, "AccountSid": ACCOUNT, "From": frm})
+            post_signed(client, "/voice/incoming", {"CallSid": self.sid, "AccountSid": ACCOUNT, "From": frm, **form})
         self.ctx = client.websocket_connect("/ws", headers={"x-twilio-signature": sign("wss://example.test/ws", {})})
         self.ws = self.ctx.__enter__()
         OPEN.append(self)
@@ -207,12 +207,18 @@ def test_off_web_hidden_and_foreign_callers_can_not(on, app, monkeypatch):
     assert app.state.twilio.verify.sent == []
 
 
+def a_minute_later():
+    """One text a minute per phone: let that minute pass."""
+    asyncio.run(db.run(lambda c: c.execute("UPDATE rate_events SET created_at = created_at - 61")))
+
+
 def test_codes_are_limited_per_number_and_a_failed_sms_is_admitted(on, app):
     for _ in range(3):
         c = Call(on)
         c.say("Call my phone")
         c.say("Yes")
         c.end()
+        a_minute_later()
     c = Call(on)
     c.say("Call my phone")
     assert "too many codes" in c.say("Yes")
@@ -315,7 +321,7 @@ def test_pressing_nine_on_the_call_stops_everything(on, app):
 def test_stop_calling_me_works_on_any_call(on):
     c, _ = verify(on)
     c.end()
-    c = Call(on)
+    c = Call(on, StirVerstat="TN-Validation-Passed-A")       # the network vouches for the number: remembered
     assert "won't call you again" in c.say("Please stop calling me")
     c.end()
     assert phones() == []
@@ -341,6 +347,7 @@ def test_the_number_is_deleted_when_it_expires(on, app):
 def test_verifying_again_moves_the_alerts_to_the_new_call(on, app):
     c, _ = verify(on)
     c.end()
+    a_minute_later()
     c = Call(on)
     c.say("Call my phone")
     c.say("Yes")

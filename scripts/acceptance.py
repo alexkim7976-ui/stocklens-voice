@@ -90,7 +90,7 @@ class Phone:
     async def dial(self, frm: str, forged: bool = False) -> tuple[str, httpx.Response]:
         call_sid, url = "CA" + secrets.token_hex(16), f"{self.base}/voice/incoming"
         form = {"CallSid": call_sid, "AccountSid": self.sid, "From": frm, "To": self.to, "CallStatus": "ringing",
-                "Direction": "inbound"}
+                "Direction": "inbound", "StirVerstat": "TN-Validation-Passed-A"}     # a caller ID the network vouches for
         sig = "forged" if forged else self.sign.compute_signature(url, form)
         return call_sid, await self.http.post(url, data=form, headers={"X-Twilio-Signature": sig})
 
@@ -120,6 +120,11 @@ async def pages_and_security(r: Results, p: Phone, env: dict) -> dict:
     s = await get(f"{p.base}/status.json")
     r.add("A2", "The public status page shows totals only",
           s.status_code == 200 and "+1" not in s.text and (await get(f"{p.base}/status")).status_code == 200)
+    big = await p.http.post(f"{p.base}/voice/incoming", data={"From": "x" * 100_000})
+    r.add("A8", "A huge request from a stranger is refused unread", big.status_code == 413, f"HTTP {big.status_code}")
+    notice = await get(f"{p.base}/privacy")
+    r.add("A9", "The privacy page and the security headers are there", notice.status_code == 200 and "Google" in notice.text
+          and "max-age" in notice.headers.get("strict-transport-security", "" if p.base.startswith("https") else "max-age"))
     _, forged = await p.dial("+12125550100", forged=True)
     r.add("A3", "A forged Twilio request is refused", forged.status_code == 403, f"HTTP {forged.status_code}")
     codes = {path: (await get(p.base + path)).status_code

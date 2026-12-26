@@ -1,0 +1,27 @@
+# Once a week (and when the packages change): are there newly published security holes in the exact
+# packages this app runs? A failure here is worth reading. No secrets, and nothing is deployed.
+name: package audit
+
+on:
+  schedule:
+    - cron: "23 3 * * 1"      # Mondays, 03:23 UTC
+  workflow_dispatch:
+  push:
+    paths: ["requirements*.txt", ".github/workflows/audit.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1      # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version-file: .python-version
+      - run: pip install pip-audit==2.10.1
+      - run: pip-audit --require-hashes --disable-pip -r requirements.txt

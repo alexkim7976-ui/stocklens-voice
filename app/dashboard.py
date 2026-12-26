@@ -101,7 +101,9 @@ async def stats(days: int = Query(default=7, ge=1, le=30)):
     rows = await db.calls_since(now - days * DAY)
     s = get_settings()
     limits = {"outbound_used": await db.rate_count("outbound:global", DAY), "outbound_max": s.outbound_global_per_day,
-              "inbound_used": await db.rate_count("inbound:global", DAY), "inbound_max": s.inbound_global_per_day}
+              "inbound_used": await db.rate_count("inbound:global", DAY), "inbound_max": s.inbound_global_per_day,
+              "minutes_used": round(await db.inbound_seconds(now, s.max_call_seconds) / 60, 1),
+              "minutes_max": s.inbound_minutes_per_day}
     return JSONResponse({**summarize(rows, await db.alert_counts(), now, days), "limits": limits},
                         headers={"Cache-Control": "no-store"})
 
@@ -139,6 +141,8 @@ async def config():
         "web_call": s.web_call_enabled,
         "guest_alerts": bool(s.twilio_verify_service_sid),
         "fictional_companies": s.fictional_companies,
+        "privacy_key_set": bool(s.privacy_key),      # whether, never the key
+        "api_key_for_calls": bool(s.twilio_api_key_sid and s.twilio_api_key_secret),
         "judge_mode": bool(s.judge_code),            # whether, never the code
         "silence_seconds": s.silence_seconds,
         "model_fallback": bool(s.gemini_fallback_model),

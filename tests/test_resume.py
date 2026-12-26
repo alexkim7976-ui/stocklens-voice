@@ -21,7 +21,8 @@ def clean(client):
 
 
 def dial(client, sid, frm=ME):
-    return post_signed(client, "/voice/incoming", {"CallSid": sid, "AccountSid": ACCOUNT, "From": frm}).text
+    return post_signed(client, "/voice/incoming", {"CallSid": sid, "AccountSid": ACCOUNT, "From": frm,
+                                                      "StirVerstat": "TN-Validation-Passed-A"}).text
 
 
 def talk(client, sid, *lines):

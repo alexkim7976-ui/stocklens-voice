@@ -37,6 +37,8 @@ STUCK_CALLING_S = 15 * 60
 # Call ids of the owner's live calls (kept by the WebSocket endpoint). Dialing a phone that is
 # already on a call with us gets a busy signal and burns the alert as "missed".
 OWNER_ON_LINE: set[str] = set()
+PURGE_EVERY_S = 3600
+_last_purge = 0.0
 USERS_ON_LINE: set[int] = set()        # verified guests on a live call, by user id
 
 
@@ -233,6 +235,10 @@ async def check_once(client, force: bool = False, now: float | None = None) -> l
     s = get_settings()
     now = time.time() if now is None else now
     await db.purge_expired(now)
+    global _last_purge
+    if now - _last_purge >= PURGE_EVERY_S:
+        _last_purge = now
+        await db.purge_old(now, s.data_retention_days)
     await db.rearm_alerts(day_start(now, s.quiet_tz), now - STUCK_CALLING_S)
     scenario = await db.active_overrides()
     today = datetime.fromtimestamp(now, timezone.utc).date()

@@ -5,6 +5,7 @@
 #   ./test.sh tdd [pytest args]    TDD loop: re-runs on every save, last failure first
 #   ./test.sh new <name>           TDD step 1: create tests/test_<name>.py with a red test
 #   ./test.sh e2e                  real server + simulated Twilio, full call flows   ~1 min
+#   ./test.sh attack               attack a private copy of the server on this computer; lists what got through   ~30 s
 #   ./test.sh regression           unit + e2e, compared with the saved baseline
 #   ./test.sh baseline             accept current results as the new baseline
 #   ./test.sh live                 talk to the DEPLOYED server as Twilio would (real Gemini)
@@ -63,6 +64,9 @@ PYEOF
   e2e)
     exec "$PY" scripts/e2e_fake_phone.py ;;
 
+  attack)
+    exec "$PY" scripts/attack_local.py ;;
+
   regression)
     exec "$PY" scripts/regression.py ;;
 
@@ -94,5 +98,5 @@ PYEOF
     exec "$PY" scripts/live_call.py ;;
 
   *)
-    sed -n '2,16p' "$0"; exit 2 ;;
+    sed -n '2,17p' "$0"; exit 2 ;;
 esac

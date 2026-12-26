@@ -38,9 +38,9 @@ def callable_number(number: str, verified: bool = False) -> PhoneNumber:
         num = phonenumbers.parse(number, None)
     except phonenumbers.NumberParseException:
         raise OutboundError(400, "invalid number")
-    if not phonenumbers.is_valid_number(num) or num.country_code not in s.allowed_countries:
-        raise OutboundError(403, "country not allowed")
     e164 = PhoneNumber(phonenumbers.format_number(num, phonenumbers.PhoneNumberFormat.E164))
+    if not e164.may_be_called(s.allowed_countries):
+        raise OutboundError(403, "country not allowed")
     if e164 != s.owner_phone and not verified:
         raise OutboundError(403, "only OWNER_PHONE can be called")
     return e164

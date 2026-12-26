@@ -52,6 +52,17 @@ def relay_twiml(greeting: str, params: dict[str, str], greeting_interruptible: s
     return str(vr)
 
 
+def ask_for_code(text: str) -> str:
+    """Six keypad digits, without starting a conversation (or its cost)."""
+    vr = VoiceResponse()
+    gather = vr.gather(input="dtmf", num_digits=6, timeout=8, method="POST",
+                       action=f"{get_settings().public_base_url}/voice/judge-gate")
+    gather.say(text)
+    vr.say("Goodbye.")
+    vr.hangup()
+    return str(vr)
+
+
 def say_and_hangup(text: str) -> str:
     vr = VoiceResponse()
     vr.say(text)

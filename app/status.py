@@ -64,7 +64,7 @@ dl {{ background:var(--card); border:1px solid var(--line); border-radius:12px; 
 dl div {{ display:flex; justify-content:space-between; gap:16px; padding:10px 0; border-bottom:1px solid var(--line); }}
 dl div:last-child {{ border-bottom:0; }} dt,p {{ color:var(--muted); }} dd {{ margin:0; font-weight:600; text-align:right; }}
 </style></head><body><main><h1>StockLens Voice status</h1><dl>{body}</dl>
-<p>Market data in this demo is simulated. Totals only: no caller information is shown here.</p></main></body></html>"""
+<p>Market data in this demo is simulated. Totals only: no caller information is shown here. <a href="/privacy">Privacy</a></p></main></body></html>"""
     return HTMLResponse(page, headers={
         "Content-Security-Policy": f"default-src 'none'; style-src 'nonce-{nonce}'; base-uri 'none'; frame-ancestors 'none'",
         "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer"})
