@@ -26,7 +26,7 @@ REPEATS = 3
 
 def settings(types) -> dict:
     t = types.ThinkingConfig
-    return {"budget 0 (now)": t(thinking_budget=0), "level low": t(thinking_level="LOW"), "model default": None}
+    return {"budget 0": t(thinking_budget=0), "level low (now)": t(thinking_level="LOW"), "model default": None}
 
 
 def summary(rows: list[dict]) -> str:

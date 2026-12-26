@@ -2,6 +2,7 @@
 plug in a fake model and run without network access."""
 import asyncio
 import logging
+import re
 from dataclasses import dataclass
 from typing import AsyncIterator, Awaitable, Callable, Protocol
 
@@ -38,6 +39,17 @@ FILLER = "One sec. "
 TOO_MANY_STEPS = "Sorry, that took too many steps. Could you ask that a simpler way?"
 
 
+_BUDGET_MODELS = re.compile(r"(models/)?gemini-[12]\b")
+
+
+def least_thinking(model: str) -> types.ThinkingConfig:
+    """The setting for the fastest answer. Gemini 3 and later take a level (low is the lowest that
+    3.8 Flash accepts); Gemini 2.x takes a budget."""
+    if _BUDGET_MODELS.match(model):
+        return types.ThinkingConfig(thinking_budget=0)
+    return types.ThinkingConfig(thinking_level=types.ThinkingLevel.LOW)
+
+
 class GeminiLLM:
     """Streams text from Gemini and runs tool calls in a bounded loop.
 
@@ -55,10 +67,10 @@ class GeminiLLM:
             if tool_declarations else None
 
     def _config(self, system: str, thinking_off: bool, with_tools: bool,
-                max_tokens: int = MAX_OUTPUT_TOKENS) -> types.GenerateContentConfig:
+                max_tokens: int = MAX_OUTPUT_TOKENS, model: str | None = None) -> types.GenerateContentConfig:
         kwargs = dict(system_instruction=system, max_output_tokens=max_tokens, temperature=0.4)
         if thinking_off:
-            kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
+            kwargs["thinking_config"] = least_thinking(model or self._model)
         if with_tools and self._tools:
             kwargs["tools"] = self._tools
             kwargs["automatic_function_calling"] = types.AutomaticFunctionCallingConfig(disable=True)
@@ -67,10 +79,10 @@ class GeminiLLM:
     async def _open(self, contents, system: str, thinking_off: bool, with_tools: bool, model: str | None = None,
                     max_tokens: int = MAX_OUTPUT_TOKENS):
         """Start a stream and pull the first chunk. Request errors (e.g. a model that
-        rejects thinking_budget=0) can surface only once iteration starts."""
+        rejects the thinking setting) can surface only once iteration starts."""
         stream = await self._client.aio.models.generate_content_stream(
             model=model or self._model, contents=contents,
-            config=self._config(system, thinking_off, with_tools, max_tokens))
+            config=self._config(system, thinking_off, with_tools, max_tokens, model))
         it = stream.__aiter__()
         try:
             first = await it.__anext__()
@@ -83,7 +95,7 @@ class GeminiLLM:
         try:
             return await self._open(contents, system, self._disable_thinking, with_tools, model, max_tokens)
         except errors.ClientError as e:
-            # Some models reject thinking_budget=0 with a 400. Retry once without it and
+            # Some models reject the thinking setting with a 400. Retry once without it and
             # remember. Other errors (network, auth, quota) are raised unchanged.
             if not (self._disable_thinking and e.code == 400):
                 raise

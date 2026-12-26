@@ -4,10 +4,15 @@
 """
 import asyncio
 import os
+import sys
 import time
+from pathlib import Path
 
 from google import genai
 from google.genai import errors, types
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from app.agent.llm import least_thinking  # noqa: E402
 
 
 async def main():
@@ -18,7 +23,7 @@ async def main():
         first = None
         out = ""
         cfg = types.GenerateContentConfig(max_output_tokens=120,
-                                          thinking_config=types.ThinkingConfig(thinking_budget=0))
+                                          thinking_config=least_thinking(model))
         prompt = "In one sentence, what does a stock market index measure?"
         try:
             async for chunk in await client.aio.models.generate_content_stream(
@@ -29,7 +34,7 @@ async def main():
         except errors.ClientError as e:
             if e.code != 400:
                 raise
-            print("thinking_budget=0 rejected, retrying without it")
+            print("thinking setting rejected, retrying without it")
             t0 = time.perf_counter()
             async for chunk in await client.aio.models.generate_content_stream(model=model, contents=prompt):
                 if chunk.text:
