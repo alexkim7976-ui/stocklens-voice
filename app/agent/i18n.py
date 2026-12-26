@@ -8,6 +8,7 @@ LINES = {
     "slow_2": "Still checking.",
     "still_there": "Are you still there?",
     "still_there_unsaved": "Are you still there? I haven't saved that change.",
+    "goodbye_voicemail": "Goodbye.",
     "goodbye_silence": "I can't hear anyone, so I'll let you go. Call back any time. Goodbye!",
     "expired": "Sorry, that request timed out. Want me to set it up again?",
     "alert_limit_reached": "You already have five alerts. Want to delete one first?",

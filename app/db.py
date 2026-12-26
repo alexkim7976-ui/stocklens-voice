@@ -204,6 +204,23 @@ async def claim_job(token: str, call_sid: str, new_state: str) -> bool:
     return await run(q)
 
 
+async def start_screening(call_sid: str) -> None:
+    await run(lambda c: c.execute("UPDATE calls SET screening=1 WHERE call_sid=?", (call_sid,)))
+
+
+async def end_screening(call_sid: str) -> None:
+    await run(lambda c: c.execute("UPDATE calls SET screening=2 WHERE call_sid=? AND screening=1", (call_sid,)))
+
+
+async def save_verdict(call_sid: str, token: str, answered_by: str) -> bool:
+    """Twilio's "person or voicemail?" for a call we placed. False if that call isn't this job's."""
+    def q(conn):
+        with tx(conn):
+            return conn.execute("UPDATE calls SET answered_by=? WHERE call_sid=? AND job_token=?",
+                                (answered_by[:40], call_sid, token)).rowcount == 1
+    return await run(q)
+
+
 async def set_job_state(token: str, state: str):
     def q(conn):
         with tx(conn):

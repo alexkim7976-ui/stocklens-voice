@@ -150,7 +150,7 @@ def test_the_whole_path_from_guest_to_a_real_call(on, app):
     assert dialed["to"] == GUEST
     job = dialed["url"].split("job=")[1]
     sid = "CA" + uuid.uuid4().hex
-    twiml = post_signed(on, "/voice/outbound-answer", {"CallSid": sid, "AccountSid": ACCOUNT}, f"job={job}").text
+    twiml = post_signed(on, "/voice/outbound-answer", {"CallSid": sid, "AccountSid": ACCOUNT, "AnsweredBy": "human"}, f"job={job}").text
     assert "Nvidia is down 6.2 percent" in twiml and "Press 9 to stop these calls" in twiml
     assert asyncio.run(db.get_call(sid))["mode"] == "guest_alert"
 
@@ -305,7 +305,7 @@ def test_pressing_nine_on_the_call_stops_everything(on, app):
     crash(app)
     job = app.state.twilio.calls.created[0]["url"].split("job=")[1]
     sid = "CA" + uuid.uuid4().hex
-    post_signed(on, "/voice/outbound-answer", {"CallSid": sid, "AccountSid": ACCOUNT}, f"job={job}")
+    post_signed(on, "/voice/outbound-answer", {"CallSid": sid, "AccountSid": ACCOUNT, "AnsweredBy": "human"}, f"job={job}")
     c = Call(on, frm=get_settings().twilio_number, sid=sid, dial=False)
     assert "won't call you again" in c.keys("9")
     c.end()

@@ -129,6 +129,7 @@ Caller ──► Twilio Voice ──► POST /voice/incoming        signed webho
                        SQLite: calls · users · alerts · operations · outbound jobs · rate limits
 
 Alert watcher (every 30 s) ──► place_call() ──► Twilio ──► POST /voice/outbound-answer ──► same /ws session
+                                                       ├─► POST /voice/answered-by  (person or voicemail?)
                                                        └─► POST /voice/status  (answered? retry?)
 ```
 
@@ -177,7 +178,7 @@ stateDiagram-v2
 | Cross-caller data access | A throwaway guest user per inbound call. Other users' alerts return `not_found`, which never reveals that they exist. |
 | Outbound abuse / toll fraud | Every outbound call goes through one function: an ordinary phone (no premium, shared-cost or toll-free ranges) in an allowed country (`1` means the US and Canada only), **`OWNER_PHONE` or a verified guest only**, global daily cap, admin bearer token (`hmac.compare_digest`) for manual triggers |
 | Replay of outbound answer URLs | Random one-time job token, claimed atomically |
-| Voicemail | Answering machine detection. Machines hear a generic message with no financial details, and the call counts as unanswered. |
+| Voicemail | Answering machine detection runs in the background. The call says who it is the moment it is picked up; the stock and the numbers wait until Twilio reports a person (or a key is pressed, or 8 seconds pass). Machines hear only a goodbye, and the call counts as unanswered. |
 | Runaway cost | Calls are limited to 5 min / 20 turns (Twilio `time_limit` plus an app timer). Daily caps apply to inbound (per caller, global, and total minutes) and outbound calls. |
 | Stolen credentials | Calls and texts use a Twilio API key when one is set, which can be revoked on its own. In GitHub Actions, secrets reach only the steps that make the test call, and actions are pinned to exact commits. Python packages are pinned with hashes |
 | Unsafe configuration | The app refuses to start with missing settings, or with signature checks disabled in prod |

@@ -133,7 +133,7 @@ def test_price_alert_calls_once_and_is_not_rearmed_the_next_day(client, app):
     created = app.state.twilio.calls.created
     assert len(created) == 1
     job = created[0]["url"].split("job=")[1]
-    twiml = post_signed(client, "/voice/outbound-answer", {"CallSid": "CAprice1", "AccountSid": ACCOUNT},
+    twiml = post_signed(client, "/voice/outbound-answer", {"CallSid": "CAprice1", "AccountSid": ACCOUNT, "AnsweredBy": "human"},
                         f"job={job}").text
     assert "past your alert at " in twiml and " cents" in twiml
     post_signed(client, "/voice/status", {"CallSid": "CAprice1", "CallStatus": "completed"}, f"job={job}")

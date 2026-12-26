@@ -36,10 +36,9 @@ def run_pass(app, now):
     return asyncio.run(check_once(app.state.twilio, now=now))
 
 
-def answer(client, created, sid, answered_by=None):
-    params = {"CallSid": sid, "AccountSid": ACCOUNT}
-    if answered_by:
-        params["AnsweredBy"] = answered_by
+def answer(client, created, sid, answered_by="human"):
+    """The verdict is known at pickup here; tests/test_no_dead_air.py covers it arriving later."""
+    params = {"CallSid": sid, "AccountSid": ACCOUNT, "AnsweredBy": answered_by}
     return post_signed(client, "/voice/outbound-answer", params, f"job={job_of(created)}").text
 
 

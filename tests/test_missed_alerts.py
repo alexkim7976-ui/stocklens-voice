@@ -62,7 +62,7 @@ def test_voicemail_counts_as_missed_but_an_answered_call_does_not(pin_on, app, o
     asyncio.run(db.reset_demo_alerts(OWNER, "NVDA"))
     job2 = fire(pin_on, app)
     sid2 = new_sid()
-    post_signed(pin_on, "/voice/outbound-answer", {"CallSid": sid2, "AccountSid": ACCOUNT}, query=f"job={job2}")
+    post_signed(pin_on, "/voice/outbound-answer", {"CallSid": sid2, "AccountSid": ACCOUNT, "AnsweredBy": "human"}, query=f"job={job2}")
     post_signed(pin_on, "/voice/status", {"CallSid": sid2, "CallStatus": "completed"}, query=f"job={job2}")
     assert asyncio.run(db.unheard_missed(owner_id(), 0)) == []
 

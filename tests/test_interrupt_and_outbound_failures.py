@@ -196,7 +196,7 @@ def test_lost_twilio_response_keeps_the_call_answerable_and_no_second_call(clien
     assert asyncio.run(db.get_job(job))["state"] == "queued"
 
     sid = "CA" + uuid.uuid4().hex
-    twiml = post_signed(client, "/voice/outbound-answer", {"CallSid": sid, "AccountSid": ACCOUNT},
+    twiml = post_signed(client, "/voice/outbound-answer", {"CallSid": sid, "AccountSid": ACCOUNT, "AnsweredBy": "human"},
                         query=f"job={job}").text
     assert "ConversationRelay" in twiml                 # the owner hears the alert, not a hang-up
     post_signed(client, "/voice/status", {"CallSid": sid, "CallStatus": "completed"}, query=f"job={job}")
@@ -209,7 +209,7 @@ def test_lost_callback_after_an_answered_call_does_not_call_again(client, app, o
     _arm(client)
     check(client)
     job = job_of(calls(app)[0])
-    post_signed(client, "/voice/outbound-answer", {"CallSid": "CA" + uuid.uuid4().hex, "AccountSid": ACCOUNT},
+    post_signed(client, "/voice/outbound-answer", {"CallSid": "CA" + uuid.uuid4().hex, "AccountSid": ACCOUNT, "AnsweredBy": "human"},
                 query=f"job={job}")
     # The final status callback never arrives. 16 minutes later, recovery runs.
     asyncio.run(check_once(app.state.twilio, force=True, now=time.time() + 16 * 60))

@@ -14,7 +14,7 @@ from app.privacy import PhoneNumber
 from app.market.mock import BASE, STOCKS
 from app.security import require_admin, require_twilio_form
 from app.voice.outbound import OutboundError, place_call
-from app.voice.session import GREETINGS, judge_greeting, resume_greeting
+from app.voice.session import GREETINGS, OPENINGS, SESSIONS, judge_greeting, resume_greeting
 from app.voice.twiml import ask_for_code, hangup, relay_twiml, say_and_hangup
 from app.worker import briefing
 from app.worker.alert_watcher import alert_greeting, check_once
@@ -132,6 +132,11 @@ async def outbound_answer(job: str = "", form: dict = Depends(require_twilio_for
         return xml(say_and_hangup("Hello, this is StockLens Voice. Goodbye."))
     mode = "guest_alert" if info["context"].get("guest") else info["mode"]
     await db.register_call(call_sid, "outbound", mode, job_token=job)
+    if mode in OPENINGS and s.machine_detection == "Enable" and "AnsweredBy" not in form:
+        # Twilio is still deciding whether a person picked up: say who is calling now, and the rest
+        # when /voice/answered-by knows.
+        await db.start_screening(call_sid)
+        return xml(relay_twiml(OPENINGS[mode], {"mode": mode}, greeting_interruptible="none"))
     if mode in ("alert", "guest_alert"):
         greeting = alert_greeting(info["context"])
     elif mode == "briefing":
@@ -141,6 +146,21 @@ async def outbound_answer(job: str = "", form: dict = Depends(require_twilio_for
     return xml(relay_twiml(greeting, {"mode": mode}, greeting_interruptible="none"))
 
 
+@router.post("/voice/answered-by", status_code=204)
+async def answered_by(job: str = "", form: dict = Depends(require_twilio_form)):
+    """Twilio's verdict on a call we placed, while the call is already going on."""
+    call_sid, verdict = form.get("CallSid", ""), form.get("AnsweredBy", "unknown")
+    if form.get("AccountSid") != get_settings().twilio_account_sid or not job \
+            or not await db.save_verdict(call_sid, job, verdict):
+        return Response(status_code=204)
+    if verdict.startswith("machine") or verdict == "fax":
+        await db.set_job_state(job, "machine")             # so the alert counts as not heard
+    log_event(log, "answered_by", call=call_sid, verdict=verdict[:20])
+    if (session := SESSIONS.get(call_sid)) is not None:
+        await session.on_verdict(verdict)
+    return Response(status_code=204)
+
+
 @router.post("/voice/status")
 async def status(job: str = "", form: dict = Depends(require_twilio_form)):
     s = get_settings()
@@ -148,6 +168,9 @@ async def status(job: str = "", form: dict = Depends(require_twilio_form)):
     info = await db.get_job(job) if job else None
     if info is not None:
         answered = info["state"] == "answered"      # a person picked up (not voicemail, not no-answer)
+        if answered and info["call_sid"]:
+            call = await db.get_call(info["call_sid"])
+            answered = call is None or call["screening"] != 1      # hung up before hearing why we called
         if info["state"] == "queued":               # never answered: busy / no-answer / failed
             await db.set_job_state(job, "failed")
         elif answered and final == "completed":

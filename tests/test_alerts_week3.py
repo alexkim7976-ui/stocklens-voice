@@ -78,7 +78,7 @@ def test_market_event_fires_one_call_then_answered_closes_it(client, app, owner_
 
     job = job_of(calls(app)[0])
     sid = "CA" + "9" * 32
-    twiml = post_signed(client, "/voice/outbound-answer", {"CallSid": sid, "AccountSid": ACCOUNT},
+    twiml = post_signed(client, "/voice/outbound-answer", {"CallSid": sid, "AccountSid": ACCOUNT, "AnsweredBy": "human"},
                         query=f"job={job}").text
     assert "Nvidia is down 6.2 percent today" in twiml and "ConversationRelay" in twiml
     assert asyncio.run(db.get_call(sid))["mode"] == "alert"
@@ -184,7 +184,7 @@ def _fire_and_answer(client, app, change=-6.2):
     check(client)
     job = job_of(calls(app)[-1])
     sid = "CA" + uuid.uuid4().hex                              # unique across tests (shared DB)
-    twiml = post_signed(client, "/voice/outbound-answer", {"CallSid": sid, "AccountSid": ACCOUNT},
+    twiml = post_signed(client, "/voice/outbound-answer", {"CallSid": sid, "AccountSid": ACCOUNT, "AnsweredBy": "human"},
                         query=f"job={job}").text
     return job, sid, twiml
 

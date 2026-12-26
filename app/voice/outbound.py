@@ -73,7 +73,11 @@ async def place_call(client, to: str, mode: str, context: dict | None = None,
         status_callback_event=["completed"], status_callback_method="POST",
     )
     if s.machine_detection == "Enable":
-        kwargs["machine_detection"] = "Enable"
+        # In the background: otherwise Twilio holds the call in silence until it has decided, and
+        # people hang up. What is private waits for the verdict (see CallSession.on_verdict).
+        kwargs.update(machine_detection="Enable", async_amd="true", async_amd_status_callback_method="POST",
+                      async_amd_status_callback=f"{s.public_base_url}/voice/answered-by?job={token}",
+                      machine_detection_silence_timeout=3000)
     try:
         call = await asyncio.to_thread(client.calls.create, **kwargs)
     except TwilioRestException as e:

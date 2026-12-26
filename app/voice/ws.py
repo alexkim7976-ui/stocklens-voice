@@ -12,7 +12,7 @@ from app import db, live, mailer
 from app.config import get_settings
 from app.logutil import log_event
 from app.security import websocket_signature_ok
-from app.voice.session import CallSession, judge_greeting, phone_blocker, resume_greeting
+from app.voice.session import OPENINGS, SESSIONS, CallSession, judge_greeting, phone_blocker, resume_greeting
 from app.privacy import PhoneNumber
 from app.worker.alert_watcher import OWNER_ON_LINE, USERS_ON_LINE, alert_greeting, alert_note
 from app.worker.briefing import briefing_greeting, briefing_note
@@ -106,7 +106,8 @@ async def ws_endpoint(ws: WebSocket):
                           caller=caller, twilio=ws.app.state.twilio, attested=bool(call.get("attested")),
                           is_owner=call["mode"] in OWNER_MODES, resumed=bool(resumed),
                           pin_entry=call["mode"] == "owner_inbound",
-                          greeting=greeting, extra_note=note, recent_symbols=symbols)
+                          greeting=greeting, extra_note=note, recent_symbols=symbols,
+                          opening=OPENINGS.get(call["mode"]) if call.get("screening") == 1 else None)
     if call["mode"] in OWNER_MODES:
         await session.apply_prefs(user_id)
     if call["mode"] == "judge_inbound":           # the code was typed at /voice/judge-gate
@@ -117,6 +118,7 @@ async def ws_endpoint(ws: WebSocket):
     writer = asyncio.create_task(session.writer())
     timer = asyncio.create_task(session.call_timer())
     quiet = asyncio.create_task(session.silence_watch())
+    screen = asyncio.create_task(session.screen_watch()) if session.held is not None else None
     log_event(log, "call_connected", call=call_sid, mode=call["mode"])
 
     if call["mode"] == "guest_alert":
@@ -124,6 +126,11 @@ async def ws_endpoint(ws: WebSocket):
     if call["mode"] in OWNER_MODES:
         live.start(call_sid, call["mode"], session.last_reply or "")
         OWNER_ON_LINE.add(call_sid)           # the watcher holds its calls until this one ends
+    SESSIONS[call_sid] = session
+    if call["mode"] in (*OPENINGS, "outbound_test"):      # the verdict may have come before this conversation
+        verdict = (await db.get_call(call_sid))["answered_by"]
+        if verdict:
+            await session.on_verdict(verdict)
     try:
         while True:
             raw = await ws.receive_text()
@@ -172,6 +179,10 @@ async def ws_endpoint(ws: WebSocket):
             live.end(call_sid)
         timer.cancel()
         quiet.cancel()
+        if screen is not None:
+            screen.cancel()
+        if SESSIONS.get(call_sid) is session:
+            SESSIONS.pop(call_sid, None)
         if warmer is not None:
             warmer.cancel()
         await session.close()

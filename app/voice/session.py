@@ -70,6 +70,17 @@ GREETINGS = {
 }
 
 
+# The first words of a call we place, said the moment it is picked up. They say who is calling and
+# nothing private, because a voicemail box may be listening; the rest waits for the verdict.
+OPENINGS = {
+    "alert": "Hi, this is StockLens Voice, an AI assistant, with the stock alert you asked for.",
+    "guest_alert": "Hi, this is StockLens Voice, an AI assistant, with the stock alert you asked for.",
+    "briefing": "Hello, this is StockLens Voice, an AI assistant, with your market briefing.",
+}
+_INTRO = re.compile(r"^(StockLens demo alert|[^.]*this is your StockLens demo briefing)\. ")
+SCREEN_MAX_S = 8.0           # no verdict by then: go on, as for "unknown"
+SESSIONS: dict[str, "CallSession"] = {}      # call_sid -> live conversation, for Twilio's verdict
+
 CODE_DIGITS = 6
 CODE_TRIES = 3
 CODES_PER_NUMBER_PER_DAY = 3
@@ -126,7 +137,8 @@ class CallSession:
                  greeting: str | None = None, extra_note: str = "",
                  recent_symbols: list[str] | None = None, pin_entry: bool = False,
                  is_owner: bool = False, resumed: bool = False,
-                 caller: PhoneNumber | None = None, twilio=None, attested: bool = False) -> None:
+                 caller: PhoneNumber | None = None, twilio=None, attested: bool = False,
+                 opening: str | None = None) -> None:
         self.ws = ws
         self.user_id = user_id
         self.call_sid = call_sid
@@ -170,7 +182,10 @@ class CallSession:
         self.judge, self.judge_entry, self.judge_offer = False, False, False
         self.judge_digits, self.judge_failures = "", 0
         # What "say that again" repeats: the last reply that was finished, or the greeting.
-        self.last_reply: str | None = clean(greeting or GREETINGS.get(mode, GREETINGS["inbound"]))
+        said = clean(greeting or GREETINGS.get(mode, GREETINGS["inbound"]))
+        # The opening already said who is calling, so the rest starts at the news.
+        self.held: str | None = _INTRO.sub("", said) if opening else None         # waits until a person is on the line
+        self.last_reply: str | None = opening or said
         self.silence_s: float = s.silence_seconds
         self.silence_asked = False
         self.nudge_s: tuple[float, ...] = NUDGE_AFTER_S
@@ -254,6 +269,12 @@ class CallSession:
         if self.ending or not text:
             return
         self._heard_caller()
+        if self.held is not None:
+            # "Hello?", or a voicemail greeting. Only a clear "stop" or "goodbye" means something now.
+            if not (confirm.classify_opt_out(text) and self._can_opt_out()) and not confirm.classify_goodbye(text):
+                return
+            self.held = None
+            await db.end_screening(self.call_sid)
         if self.code_entry and (m := _SPOKEN_CODE.fullmatch(text)):
             await self._check_code(re.sub(r"\D", "", m[1]))     # never kept, logged or shown to the model
             return
@@ -310,7 +331,13 @@ class CallSession:
             await self._pin_key((digit or "").strip())
             return
         if self.mode == "guest_alert" and (digit or "").strip() == "9" and not self.ending:
+            if self.held is not None:
+                self.held = None
+                await db.end_screening(self.call_sid)
             await self._opt_out()
+            return
+        if self.held is not None and not self.ending:
+            await self._say_held()                             # voicemail doesn't press keys
             return
         if self.judge_entry and not self.ending:
             await self._judge_key((digit or "").strip())
@@ -559,6 +586,36 @@ class CallSession:
         self._add("assistant", spoken)
         self._spoke(spoken)
 
+    # ---------------- a person, or voicemail? ----------------
+
+    async def on_verdict(self, answered_by: str) -> None:
+        """Twilio's answer. "unknown" counts as a person, as it always has."""
+        waiting = self.held is not None or (self.mode == "outbound_test" and not self.history)
+        if self.ending or not waiting:                         # a conversation has started: leave it
+            return
+        if answered_by.startswith("machine") or answered_by == "fax":
+            self.event("voicemail")
+            await self.end("voicemail")
+            return
+        await self._say_held()
+
+    async def _say_held(self) -> None:
+        text, self.held = self.held, None
+        if text is None:
+            return
+        await db.end_screening(self.call_sid)
+        self.event("person")
+        # Like a greeting, it can't be cut off: people say "Hello?" while it starts.
+        live.agent(self.call_sid, None, text)
+        live.close_line(self.call_sid)
+        self.out.put_nowait((None, {"type": "text", "token": text, "last": True, "interruptible": False}))
+        self._spoke(text)
+
+    async def screen_watch(self) -> None:
+        await asyncio.sleep(SCREEN_MAX_S)
+        if not self.ending:
+            await self._say_held()
+
     # ---------------- silence and "say that again" ----------------
 
     def _heard_caller(self) -> None:
@@ -588,6 +645,8 @@ class CallSession:
         while not self.ending:
             await asyncio.sleep(min(0.5, self.silence_s / 5))
             now = time.monotonic()
+            if self.held is not None:
+                continue                                       # we are the ones who are waiting
             if self.speaking_since is not None and now - self.speaking_since < SPEAKING_CAP_S:
                 continue
             if self.task is not None and not self.task.done():
@@ -914,7 +973,8 @@ class CallSession:
         self.end_reason = reason
         self.generation += 1
         await self._stop_current()
-        self._emit(None, line({"caller_goodbye": "goodbye_caller", "silence": "goodbye_silence"}.get(reason, "goodbye")), True)
+        self._emit(None, line({"caller_goodbye": "goodbye_caller", "silence": "goodbye_silence",
+                               "voicemail": "goodbye_voicemail"}.get(reason, "goodbye")), True)
         self.out.put_nowait((None, {"type": "end", "handoffData": json.dumps({"reason": reason})}))
 
     def metrics(self) -> dict:

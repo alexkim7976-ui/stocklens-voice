@@ -106,7 +106,7 @@ def _set_times(job_token, job_created, alert_id, alert_updated):
 
 def _answer(client, job):
     sid = "CA" + uuid.uuid4().hex
-    post_signed(client, "/voice/outbound-answer", {"CallSid": sid, "AccountSid": ACCOUNT}, query=f"job={job}")
+    post_signed(client, "/voice/outbound-answer", {"CallSid": sid, "AccountSid": ACCOUNT, "AnsweredBy": "human"}, query=f"job={job}")
     return sid
 
 
@@ -143,7 +143,7 @@ def test_greeting_the_caller_hears_is_the_one_the_model_is_told(client, app, own
     check(client)
     job = job_of(calls(app)[0])
     twiml = post_signed(client, "/voice/outbound-answer", {"CallSid": "CA" + uuid.uuid4().hex,
-                                                           "AccountSid": ACCOUNT}, query=f"job={job}").text
+                                                           "AccountSid": ACCOUNT, "AnsweredBy": "human"}, query=f"job={job}").text
     ctx = asyncio.run(db.get_job(job))["context"]
     heard = alert_greeting(ctx)
     assert f'welcomeGreeting="{heard}"' in twiml

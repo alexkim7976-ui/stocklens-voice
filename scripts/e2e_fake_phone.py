@@ -264,6 +264,16 @@ async def answer(http, created, answered_by=None):
     return job, call_sid, twiml
 
 
+async def person_hears(http, job, call_sid, mode) -> tuple["Relay", str]:
+    """The opening is playing; Twilio decides it is a person, and the reason for the call follows."""
+    c = await Relay.open(call_sid, mode)
+    await asyncio.sleep(0.2)
+    await c.ws.send(json.dumps({"type": "prompt", "voicePrompt": "Hello?", "last": True}))
+    await post_signed(http, "/voice/answered-by",
+                      {"CallSid": call_sid, "AccountSid": ACCOUNT, "AnsweredBy": "human"}, f"job={job}")
+    return c, await c.reply()
+
+
 # ---------------- scenarios ----------------
 
 async def inbound(http):
@@ -370,9 +380,10 @@ async def owner_and_alert_call(http, fake):
         await asyncio.sleep(0.5)
     check(len(fake.calls.created) == before + 1, "background watcher placed the alert call by itself")
     job, sid, twiml = await answer(http, fake.calls.created[-1])
-    check("Nvidia is down 6.2 percent today, past your 5 percent alert" in twiml,
-          "alert call opens with why it called")
-    c = await Relay.open(sid, "alert")
+    opening = twiml.split('welcomeGreeting="')[1].split('"')[0]      # not the speech hints, which list every stock
+    check("an AI assistant" in opening and "Nvidia" not in opening, "the call speaks at pickup, with nothing private yet")
+    c, a = await person_hears(http, job, sid, "alert")
+    check("Nvidia is down 6.2 percent today, past your 5 percent alert" in a, f"a person hears why it called: {a!r}")
     a = await c.say("Yes")
     check("NVDA is -6.2%" in a.replace(" percent", "%") or "-6.2" in a or "6.2" in a,
           f"'yes' to the offer gives the market comparison with the same numbers: {a!r}")
@@ -390,7 +401,13 @@ async def owner_and_alert_call(http, fake):
     check(len(fake.calls.created) == before + 2, "the demo can run again")
 
     print("\n[3] Twilio's reply is lost while dialing")
-    job, sid, _ = await answer(http, fake.calls.created[-1], answered_by="machine_start")
+    job, sid, _ = await answer(http, fake.calls.created[-1])
+    c = await Relay.open(sid, "alert")
+    await post_signed(http, "/voice/answered-by",
+                      {"CallSid": sid, "AccountSid": ACCOUNT, "AnsweredBy": "machine_start"}, f"job={job}")
+    a = await c.reply()
+    check(a == "Goodbye.", f"voicemail hears nothing private: {a!r}")
+    await c.close()
     await post_signed(http, "/voice/status", {"CallSid": sid, "CallStatus": "completed"}, f"job={job}")
     fake.calls.fail_next_with_timeout = True
     for _ in range(40):                                    # retry is 10 min away; force it via reset
@@ -430,7 +447,9 @@ async def price_alert_call(http, fake):
         await asyncio.sleep(0.5)
     check(len(fake.calls.created) == before + 1, "price reached: the watcher placed the call by itself")
     job, sid, twiml = await answer(http, fake.calls.created[-1])
-    check("past your alert at 140 dollars" in twiml, "the call opens with the price and the target")
+    c, a = await person_hears(http, job, sid, "alert")
+    await c.close()
+    check("past your alert at 140 dollars" in a, "the call opens with the price and the target")
     await post_signed(http, "/voice/status", {"CallSid": sid, "CallStatus": "completed"}, f"job={job}")
     await asyncio.sleep(6)
     check(len(fake.calls.created) == before + 1, "a fired price alert doesn't call again")
@@ -478,10 +497,10 @@ async def briefing_and_dashboard(http, fake):
     check(r.status_code == 200 and len(fake.calls.created) == before + 1 and fake.calls.created[-1]["to"] == OWNER,
           "briefing call goes to OWNER_PHONE")
     job, sid, twiml = await answer(http, fake.calls.created[-1])
-    check("Meta is" in twiml, "the briefing covers the owner's watchlist first")
-    check("StockLens demo briefing" in twiml and "simulated" in twiml and 'welcomeGreetingInterruptible="none"' in twiml,
-          "briefing opens with the day's moves and can't be cut off")
-    c = await Relay.open(sid, "briefing")
+    check('welcomeGreetingInterruptible="none"' in twiml, "the briefing's opening can't be cut off")
+    c, a = await person_hears(http, job, sid, "briefing")
+    check("Meta is" in a, "the briefing covers the owner's watchlist first")
+    check("briefing" in twiml and "simulated" in a, "it says the numbers are simulated")
     a = await c.say("Yes")
     check("percent" in a and "the S and P 500" in a, f"'yes' to the briefing offer gives the market comparison: {a!r}")
     await c.close()
@@ -608,7 +627,9 @@ async def owner_extras(http, fake):
         await asyncio.sleep(0.1)
     check(len(fake.calls.created) == before + 1, "after the hang-up, the background watcher calls the owner")
     job, sid, twiml = await answer(http, fake.calls.created[-1])
-    check("Alphabet is down 6.2 percent" in twiml, "the demo call says why it called")
+    c, a = await person_hears(http, job, sid, "alert")
+    await c.close()
+    check("Alphabet is down 6.2 percent" in a, "the demo call says why it called")
     await post_signed(http, "/voice/status", {"CallSid": sid, "CallStatus": "completed"}, f"job={job}")
 
     c, a = await pin_call()
@@ -669,8 +690,8 @@ async def reach_more_people(http, fake):
         await asyncio.sleep(0.1)
     check(len(mine) == 1, "after the hang-up, the watcher calls the guest's verified phone")
     job, asid, twiml = await answer(http, mine[0])
-    check("4.5 percent below the market" in twiml and "Press 9 to stop these calls" in twiml, "the call says why, and how to stop")
-    c = await Relay.open(asid, "guest_alert")
+    c, a = await person_hears(http, job, asid, "guest_alert")
+    check("4.5 percent below the market" in a and "Press 9 to stop these calls" in a, "the call says why, and how to stop")
     await c.ws.send(json.dumps({"type": "dtmf", "digit": "9"}))
     a = await c.reply()
     check("won't call you again" in a, f"pressing 9 stops the calls: {a!r}")
@@ -743,8 +764,8 @@ async def judge_tour(http, fake):
     mine = fake.calls.created[before:]
     check(len(mine) == 1 and mine[0]["to"] == judge, "after the hang-up, the judge's phone rings")
     job, asid, twiml = await answer(http, mine[0])
-    check("Nvidia is down 6.2 percent" in twiml, "the call says why")
-    c = await Relay.open(asid, "guest_alert")
+    c, a = await person_hears(http, job, asid, "guest_alert")
+    check("Nvidia is down 6.2 percent" in a, "the call says why")
     a = await c.say("Yes")
     check("down 6.2 percent" in a or "6.2" in a, f"and its answers use the judge's own market: {a!r}")
     await c.close()

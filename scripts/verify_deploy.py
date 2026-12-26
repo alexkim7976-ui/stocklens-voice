@@ -317,13 +317,16 @@ def _real_call(base, auth, client, place, post, sleep, timeout_s, get=None):
     if (c.answered_by or "").startswith("machine") or c.answered_by == "fax":
         return Check("real_call", "warn", f"{place} call went to voicemail ({c.answered_by}), so it heard only "
                                           "the short goodbye", data)
-    detail = f"{place} call answered by {c.answered_by or 'a person'}, {c.duration} s long"
+    # Twilio decides "person or voicemail" while the call goes on, so a quick hang-up has no verdict.
+    by = c.answered_by if c.answered_by not in (None, "unknown") else "someone (no verdict from Twilio)"
+    detail = f"{place} call answered by {by}, {c.duration} s long"
     if get is None:
         return Check("real_call", "pass", detail, data)
     row = _server_record(base, get, auth, sid, sleep)
     if row is None:
         return Check("real_call", "warn", detail + ", but the server has no record of a conversation for it: the "
-                                                   "audio WebSocket may not have connected (see Railway logs)", data)
+                                                   "audio may not have connected, or it was hung up before the first word "
+                                                   "(see Railway logs)", data)
     data["server"] = row
     p50 = "–" if row.get("p50_ms") is None else f"{row['p50_ms'] / 1000:.2f} s"
     return Check("real_call", "pass", detail + f"; server: {row.get('turns', 0)} turns, first words {p50}, "
