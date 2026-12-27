@@ -94,8 +94,9 @@ by itself, because there is no phone to call back.
   reuses them if it asks the same thing. Only read-only market lookups start early.
 - **Personal information is encapsulated.** `app/privacy.py` wraps phone numbers and the caller's words so that
   printing, logging or serializing them never shows the real value. Per-caller limits are stored under a keyed hash.
-- **Backup model (optional).** With `GEMINI_FALLBACK_MODEL` set, a reply the first model can't start is started
-  on the second one.
+- **Backup model.** `GEMINI_FALLBACK_MODEL` (default `gemini-3.5-flash-lite`) answers when the first model fails, or
+  says nothing for 3 seconds: both are then asked, and the first answer is used. It can finish a turn the first model
+  began, without looking anything up twice. `./test.sh thinking` tries that with the real models.
 - **Public status page.** `/status` shows whether the demo is up and how fast it answers. Totals only.
 - **Call from the browser (optional).** `/call` starts a call with the Twilio Voice SDK, so nobody needs an
   international call. Its tokens last ten minutes, can only reach this app, and are limited per visitor and per day.
@@ -103,7 +104,7 @@ by itself, because there is no phone to call back.
   Entering it is their consent to automated alert calls: two a day at most, never at night in their time zone, for
   seven days. Then the number and its alerts are deleted. Pressing 9 on a call, or "stop calling me", deletes them at
   once. A verified guest never gets owner tools, and guest calls have their own daily budget.
-- **Slow answers.** If the model takes more than 2.5 seconds, the server says "One moment" instead of leaving dead air. After 4 seconds it sends the question a second time and uses whichever answer comes first, and an empty reply is asked again once.
+- **Slow answers.** If the model takes more than 2.5 seconds, the server says "One moment" instead of leaving dead air. After 3 seconds it also asks the backup model and uses whichever answer comes first, and an empty reply is asked again once.
 - **A market that adds up.** Sectors follow their stocks and the indexes follow the sectors, also during a demo event.
 - **Made-up company names (optional).** `FICTIONAL_COMPANIES=true` swaps every company and index name a caller or viewer
   can hear or see, for a demo video without other companies' trademarks.

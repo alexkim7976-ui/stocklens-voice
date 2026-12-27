@@ -14,6 +14,7 @@ os.environ.update({
     "TWILIO_NUMBER": "+12025550100",
     "GEMINI_API_KEY": "test",
     "GEMINI_MODEL": "test-model",
+    "GEMINI_FALLBACK_MODEL": "",
     "OWNER_PHONE": "+12025550123",
     "ADMIN_TOKEN": "a" * 32,
     "DB_PATH": os.path.join(_tmp, "test.db"),

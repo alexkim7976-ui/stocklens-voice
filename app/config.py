@@ -28,7 +28,7 @@ class Settings(BaseSettings):
     gemini_api_key: str
     gemini_model: str  # model id copied from Google AI Studio
     gemini_disable_thinking: bool = True  # lower latency on Flash models
-    gemini_fallback_model: str = ""  # used when the primary model errors (quota, outage); off if empty
+    gemini_fallback_model: str = "gemini-3.5-flash-lite"  # answers when the first model fails or hangs; empty = off
     llm_warmup: bool = True  # one tiny model request when a call connects (faster first answer)
 
     # Week-1 outbound test: calls may only go to this number

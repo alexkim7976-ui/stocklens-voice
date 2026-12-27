@@ -1,5 +1,6 @@
 """Which thinking setting suits a phone call? Asks your Gemini model the same questions with each one
 and prints the time to the first words, the hidden reasoning used, and how often the reply was empty.
+Then it tries the backup model: how fast it is, and whether it can finish an answer the first model began.
 
     ./test.sh thinking        (uses GEMINI_API_KEY and GEMINI_MODEL from .env; about 2 minutes)
 
@@ -65,13 +66,49 @@ async def ask(client, types, model: str, question: str, thinking, system: str, t
     return row
 
 
+async def handover(client, types, model: str, backup: str) -> str:
+    """The first model looks something up and then "fails"; the backup has to finish the answer."""
+    from app.agent.llm import GeminiLLM, Turn
+    from app.agent.tools import declarations
+    real, asked = client.aio.models.generate_content_stream, []
+
+    async def flaky(model, contents, config):
+        asked.append(model)
+        if model != backup and len(asked) > 1:
+            raise RuntimeError("pretend outage")
+        return await real(model=model, contents=contents, config=config)
+
+    llm = GeminiLLM.__new__(GeminiLLM)
+    models = type("Models", (), {"generate_content_stream": staticmethod(flaky)})()
+    llm._client = type("Client", (), {"aio": type("Aio", (), {"models": models})()})()
+    llm._model, llm._fallback, llm._disable_thinking = model, backup, True
+    llm._tools = [types.Tool(function_declarations=[types.FunctionDeclaration(**d) for d in declarations()])]
+    looked_up = []
+
+    async def run_tool(name, args):
+        looked_up.append(name)
+        return {"symbol": "NVDA", "price_usd": 123.4, "change_pct_today": -6.2, "simulated": True}
+    try:
+        async with asyncio.timeout(30):
+            said = "".join([t async for t in llm.stream(
+                "You are on a phone call. Use get_quote for prices. Answer in one sentence.",
+                [Turn("user", "What is the price of Nvidia right now?")], run_tool)])
+    except Exception as e:  # noqa: BLE001
+        return f"FAILED: {type(e).__name__} {str(e)[:160]}"
+    if not looked_up or backup not in asked:
+        return "not tried: the first model answered without looking anything up"
+    return ("ok" if "123" in said else "WRONG ANSWER") + f": {said.strip()[:160]!r}"
+
+
 async def main() -> int:
     from dotenv import dotenv_values
     from google import genai
     from google.genai import types
 
+    from app.agent.llm import least_thinking
     from app.agent.prompt import SYSTEM_PROMPT
     from app.agent.tools import declarations
+    from app.config import Settings
     env = {**dotenv_values(ROOT / ".env"), **os.environ}
     key, model = env.get("GEMINI_API_KEY"), env.get("GEMINI_MODEL")
     if not key or not model:
@@ -87,6 +124,12 @@ async def main() -> int:
             for name, thinking in configs.items():
                 rows[name].append(await ask(client, types, model, q, thinking, SYSTEM_PROMPT, tools))
     lines = [f"{name:<16} {summary(r)}" for name, r in rows.items()]
+    backup = env.get("GEMINI_FALLBACK_MODEL") or Settings.model_fields["gemini_fallback_model"].default
+    if backup:
+        found = [await ask(client, types, backup, q, least_thinking(backup), SYSTEM_PROMPT, tools)
+                 for _ in range(REPEATS) for q in QUESTIONS]
+        lines += [f"backup model     {backup}: {summary(found)}",
+                  f"handover         {await handover(client, types, model, backup)}"]
     print("\n".join(lines))
     out = ROOT / "reports" / f"thinking-{datetime.datetime.now():%Y%m%d-%H%M%S}.md"
     out.parent.mkdir(exist_ok=True)
