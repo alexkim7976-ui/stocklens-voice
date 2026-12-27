@@ -95,21 +95,43 @@ def _move_words(item: dict) -> str:
     return f"{item['symbol']} is {'down' if item['change_pct'] < 0 else 'up'} {pct:.1f}%"
 
 
-GREETING_OFFER = "Want me to compare it with the market?"
+GREETING_OFFER = "Want the details?"
+FLAT_PCT = 0.05                 # said as "unchanged"
+
+
+def market_words(fired: list[dict]) -> str:
+    """"Is it just this stock, or everything?" One sentence worked out from the two moves: how big the
+    market's move is next to the stock's. Only what the numbers say: never a cause, never advice."""
+    a = fired[0] if fired else {}
+    mk = a.get("market_pct")
+    if mk is None or a.get("kind") == "relative" or a.get("earnings_date") is not None or a.get("symbol") == "SPY":
+        return ""                                       # said already, or nothing to compare with
+    way = "unchanged" if abs(mk) < FLAT_PCT else f"{'down' if mk < 0 else 'up'} {abs(mk):.1f}%"
+    fact, stock = f"the S and P 500 is {way}", a["change_pct"]
+    if len(fired) > 1 or abs(stock) < FLAT_PCT:
+        return f"T{fact[1:]}."
+    if way == "unchanged" or mk * stock < 0:
+        return f"That's this stock, not the market: {fact}."
+    share, word = abs(mk) / abs(stock), "down" if mk < 0 else "up"
+    if share >= 0.5:
+        return f"The whole market is {word} too: {fact}."
+    if share >= 0.25:
+        return f"The market is {word} as well, but less: {fact}."
+    return f"That's mostly this stock: the S and P 500 is {word} only {abs(mk):.1f}%."
 
 
 def alert_greeting(context: dict) -> str:
-    """What the caller hears first on an alert call. This part can't be interrupted (so
-    "Hello?" doesn't cut it off), so it holds only why we called and one question.
+    """What the caller hears first on an alert call: why we called, whether the whole market moved
+    too, and one question. CallSession lets only the first part resist a "Hello?".
     The no-advice rule is enforced by the system prompt for the whole call."""
     fired = context.get("alerts", [])
+    market_too = " " + said if (said := market_words(fired)) else ""
     if not fired:
         return clean("StockLens demo alert. How can I help?")
     if context.get("callback"):
         now = " and ".join(_move_words(a) for a in fired[:3])
         stop = " Press 9 to stop these calls." if context.get("guest") else ""
-        return clean(f"StockLens demo alert. I'm calling back, as you asked. In simulated data, {now} right now.{stop} "
-                     + (GREETING_OFFER if len(fired) == 1 else "Want me to compare them with the market?"))
+        return clean(f"StockLens demo alert. I'm calling back, as you asked. In simulated data, {now} right now.{stop}{market_too} {GREETING_OFFER}")
     moves = " and ".join(_move_words(a) for a in fired[:3])
     if len(fired) == 1:
         a = fired[0]
@@ -121,14 +143,12 @@ def alert_greeting(context: dict) -> str:
             why = f"past your alert at ${a['target_price']:.2f}"
         else:
             why = f"past your {a['threshold_pct']:g}% alert"
-        offer = GREETING_OFFER
     else:
         why = "past your alerts"
-        offer = "Want me to compare them with the market?"
     stop = " Press 9 to stop these calls." if context.get("guest") else ""
     today = " today" if any(x.get("target_price") is None and x.get("earnings_date") is None
                             for x in fired[:3]) else ""
-    return clean(f"StockLens demo alert. In simulated data, {moves}{today}, {why}.{stop} {offer}")
+    return clean(f"StockLens demo alert. In simulated data, {moves}{today}, {why}.{stop}{market_too} {GREETING_OFFER}")
 
 
 def missed_summary(items: list[dict]) -> str:
@@ -172,12 +192,12 @@ def alert_note(context: dict) -> str:
 def _fired(a: dict, scenario: dict[str, float], today) -> dict | None:
     """The alert with the numbers that fired it, or None."""
     q = market.quote(a["symbol"], scenario)
-    out = {**a, "change_pct": q.change_pct, "price": q.price}
+    spy = market.quote("SPY", scenario).change_pct
+    out = {**a, "change_pct": q.change_pct, "price": q.price, "market_pct": spy}
     if a.get("kind") == "earnings":
         e = market.earnings(a["symbol"], today=today)       # the day before (or the day of) the simulated date
         return {**out, "earnings_date": e["date"], "days_until": e["days_until"]} if e["days_until"] <= 1 else None
     if a.get("kind") == "relative":
-        spy = market.quote("SPY", scenario).change_pct
         met = condition_met(a["direction"], a["threshold_pct"], round(q.change_pct - spy, 2))
         return {**out, "spy_change_pct": spy} if met else None
     met = condition_met(a["direction"], a["threshold_pct"], q.change_pct, q.price, a.get("target_price"))
@@ -255,7 +275,8 @@ async def _place_callbacks(client, now: float, scenario: dict[str, float]) -> li
         alerts = []
         for a in row["alerts"]:
             q = market.quote(a["symbol"], own)
-            alerts.append({**a, "change_pct": q.change_pct, "price": q.price})
+            alerts.append({**a, "change_pct": q.change_pct, "price": q.price,
+                           "market_pct": market.quote("SPY", own).change_pct})
         token = secrets.token_urlsafe(24)
         await db.create_job(token, PhoneNumber(phone).masked if guest else phone, "alert",
                             {"alerts": alerts, "callback": True, **({"guest": True, "user_id": uid} if guest else {})})

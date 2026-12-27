@@ -30,6 +30,11 @@
   #log p { margin:0 0 10px; overflow-wrap:anywhere; } #log b { display:block; font-size:13px; color:var(--muted); font-weight:600; }
   #log .me { padding-left:24px; text-align:right; }
   #log i { color:var(--muted); font-size:14px; }
+  #log .tech { margin-left:2px; padding-left:10px; border-left:3px solid var(--line); color:var(--muted); font-size:13px; line-height:1.4; }
+  #log .tech b, #log.plain .tech { display:none; }
+  .switch { display:flex; gap:10px; align-items:center; min-height:44px; cursor:pointer; }
+  .switch input { width:20px; height:20px; margin:0; accent-color:var(--go); }
+  .switch input:focus-visible { outline:3px solid #257de0; outline-offset:2px; }
   ul { margin:0; padding-left:20px; } li { margin:4px 0; }
   [hidden] { display:none !important; }
 </style>
@@ -46,6 +51,7 @@
   <section id="captions" hidden aria-labelledby="ch">
     <h2 id="ch">Captions</h2>
     <div id="log" class="card" role="log" aria-live="polite" tabindex="0"></div>
+    <label class="switch"><input type="checkbox" id="behind" checked> Behind the scenes: show what the app is doing</label>
     <p class="muted">Only you can see these. They stay on this page until you close it.</p>
   </section>
   <div id="keys" class="card" hidden>
@@ -97,13 +103,16 @@
     lines.forEach((x, i) => {
       let p = log.children[i];
       if (!p) { p = document.createElement("p"); p.append(document.createElement("b"), "", document.createElement("i")); log.append(p); }
-      p.className = x.who === "caller" ? "me" : "";
-      p.children[0].textContent = x.who === "caller" ? "You" : "StockLens Voice";
+      const tech = x.who === "tech";                    // for the eye only: a screen reader would talk over the call
+      p.className = tech ? "tech" : x.who === "caller" ? "me" : "";
+      if (tech) p.setAttribute("aria-hidden", "true"); else p.removeAttribute("aria-hidden");
+      p.children[0].textContent = tech ? "" : x.who === "caller" ? "You" : "StockLens Voice";
       p.childNodes[1].textContent = x.text.trim();
       p.children[1].textContent = x.cut ? " (you cut in)" : "";
     });
     if (atEnd) log.scrollTop = log.scrollHeight;
   }
+  $("behind").addEventListener("change", (e) => $("log").classList.toggle("plain", !e.target.checked));
   function watch(key) {
     $("log").replaceChildren(); shown = ""; $("captions").hidden = false;
     const ask = async () => {

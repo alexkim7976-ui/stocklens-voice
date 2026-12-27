@@ -15,7 +15,7 @@ KR = "+821012345678"
 
 def test_twiml_declares_no_other_language(client):
     t = relay_twiml("Hi", {"mode": "inbound"})
-    assert 'language="en-US"' in t and "ko-KR" not in t and "<Language" not in t
+    assert 'language="en-US"' in t and "ko-KR" not in t and t.count("<Language") == t.count('<Language code="en-US"')
 
 
 def test_a_korean_number_gets_the_english_call(client):

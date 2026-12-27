@@ -13,6 +13,7 @@ from app.config import get_settings
 from app.logutil import log_event
 from app.security import websocket_signature_ok
 from app.voice.session import OPENINGS, SESSIONS, CallSession, judge_greeting, phone_blocker, resume_greeting
+from app.voice.twiml import NOT_CONNECTED
 from app.privacy import PhoneNumber
 from app.worker.alert_watcher import OWNER_ON_LINE, USERS_ON_LINE, alert_greeting, alert_note
 from app.worker.briefing import briefing_greeting, briefing_note
@@ -25,6 +26,11 @@ WARM_TIMEOUT_S = 8
 MAX_MESSAGE_BYTES = 64_000
 MAX_PROMPT_CHARS = 2000         # over two minutes of speech; more is not a question
 OWNER_MODES = ("alert", "briefing", "outbound_test")   # calls placed to OWNER_PHONE
+# Twilio comes back after these, up to three quick tries. 1005 is how our own web server reports a
+# connection that broke without a goodbye (found with scripts/e2e_fake_phone.py, not in any manual).
+RECONNECT_CODES = {1001, 1005, 1006, 1011, 1012, 1013}
+GRACE_S = 12.0                                           # a little longer than those tries can take
+_BACKGROUND: set[asyncio.Task] = set()                   # keeps a reference, or a task may vanish mid-way
 ACTIVE: dict[str, WebSocket] = {}  # call_sid -> live socket (one lease per call)
 
 
@@ -63,12 +69,86 @@ async def ws_endpoint(ws: WebSocket):
         await ws.close(code=1008)
         return
 
-    # 3) One live socket per call: a reconnect replaces the old one.
-    old = ACTIVE.get(call_sid)
-    if old is not None:
-        with contextlib.suppress(Exception):
-            await old.close(code=1000)
+    NOT_CONNECTED.pop(call_sid, None)
+
+    # 3) One live socket per call. Twilio coming back after a broken connection picks up the
+    # conversation; any other second setup starts a new one.
+    back = setup.get("connectionType") == "reconnect" and get_settings().application_reconnect
+    session = SESSIONS.get(call_sid)
+    try:
+        if back and session is not None and not session.finished:
+            await _attach(session, ws)
+            session.event("reconnected")
+            log_event(log, "call_reconnected", call=call_sid, attempt=str(setup.get("reconnectAttempt"))[:4])
+        else:
+            session = await _start(ws, setup, call, after_restart=back)
+    except BaseException:                     # it broke again before anyone listened: a call must belong to someone
+        session = SESSIONS.get(call_sid)
+        if session is not None and session.ws is ws and not session.finished:
+            _detach(session)
+        raise
+    await _listen(session, ws)
+
+
+# ---------------- a conversation and the sockets it lives on ----------------
+
+def _later(coro) -> asyncio.Task:
+    task = asyncio.create_task(coro)
+    _BACKGROUND.add(task)
+    task.add_done_callback(_BACKGROUND.discard)
+    return task
+
+
+async def _hang_up_socket(ws: WebSocket) -> None:
+    with contextlib.suppress(Exception):
+        await asyncio.wait_for(ws.close(code=1000), 5)
+
+
+async def _attach(session: CallSession, ws: WebSocket) -> None:
+    old, session.ws, session.detached = session.ws, ws, False      # first: the old handler must see it was replaced
+    if session.grace is not None:
+        session.grace.cancel()
+    if session.pen is not None:
+        session.pen.cancel()
+        await asyncio.wait({session.pen}, timeout=1)
+    session.quiet_since = max(session.quiet_since, time.monotonic())
+    ACTIVE[session.call_sid] = ws
+    session.pen = asyncio.create_task(session.writer())
+    if old is not None and old is not ws:
+        _later(_hang_up_socket(old))
+
+
+def _detach(session: CallSession) -> None:
+    """The socket broke, but the caller is probably still on the phone. The conversation waits for Twilio to
+    come back; a reply that is being prepared goes on, and what it says is kept."""
+    session.detached = True
+    session.event("dropped")
+    session.pen.cancel()
+    session.grace = asyncio.create_task(_give_up_after(session, GRACE_S))
+
+
+async def _give_up_after(session: CallSession, seconds: float) -> None:
+    await asyncio.sleep(seconds)
+    _later(finish(session))
+
+
+async def call_is_over(call_sid: str) -> None:
+    """Twilio says the phone call has ended: nobody is coming back."""
+    session = SESSIONS.get(call_sid)
+    if session is not None and session.detached:
+        with contextlib.suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(asyncio.shield(_later(finish(session))), 5)
+
+
+async def _start(ws: WebSocket, setup: dict, call: dict, after_restart: bool = False) -> CallSession:
+    call_sid = call["call_sid"]
+    old_ws, old = ACTIVE.get(call_sid), SESSIONS.pop(call_sid, None)
     ACTIVE[call_sid] = ws
+    if old_ws is not None:
+        _later(_hang_up_socket(old_ws))
+    if old is not None:
+        old.ws = None                                    # so its handler leaves the call open for this one
+        _later(finish(old))
 
     greeting, note, symbols, alerts = None, "", [], []
     caller = PhoneNumber(setup.get("from") if call["direction"] == "inbound" else None)
@@ -103,6 +183,11 @@ async def ws_endpoint(ws: WebSocket):
                 # Biggest move first, the same order the greeting used.
                 symbols = [q["symbol"] for q in sorted(job["context"].get("quotes", []),
                                                        key=lambda q: -abs(q["change_pct"]))]
+    if after_restart:
+        # Only the database is left. A question asked before must not be answered now, and nobody is
+        # taken for the owner or a judge again without typing the code.
+        await db.cancel_open_operations(call_sid)
+        symbols = json.loads(call["live_symbols"]) if call.get("live_symbols") else symbols
     session = CallSession(ws, call_sid, call["mode"], ws.app.state.llm, user_id=user_id,
                           can_call=call["mode"] in OWNER_MODES or (call["mode"] == "guest_alert" and bool(caller)),
                           caller=caller, twilio=ws.app.state.twilio, attested=bool(call.get("attested")),
@@ -112,15 +197,18 @@ async def ws_endpoint(ws: WebSocket):
                           opening=OPENINGS.get(call["mode"]) if call.get("screening") == 1 else None)
     if call["mode"] in OWNER_MODES:
         await session.apply_prefs(user_id)
-    if call["mode"] == "judge_inbound":           # the code was typed at /voice/judge-gate
+    session.call = call
+    if after_restart:
+        session.max_seconds = max(0, session.max_seconds - (time.time() - call["created_at"]))
+    if call["mode"] == "judge_inbound" and not after_restart:           # the code was typed at /voice/judge-gate
         session.judge = True
         session.judge_offer = await phone_blocker(caller, ws.app.state.twilio) is None
     warm = getattr(ws.app.state.llm, "warm", None)
     warmer = asyncio.create_task(_warm(warm, session.system)) if warm and get_settings().llm_warmup else None
-    writer = asyncio.create_task(session.writer())
-    timer = asyncio.create_task(session.call_timer())
-    quiet = asyncio.create_task(session.silence_watch())
-    screen = asyncio.create_task(session.screen_watch()) if session.held is not None else None
+    session.jobs = [t for t in (
+        warmer, asyncio.create_task(session.call_timer()), asyncio.create_task(session.silence_watch()),
+        asyncio.create_task(session.screen_watch()) if session.held is not None else None) if t is not None]
+    session.pen = asyncio.create_task(session.writer())
     log_event(log, "call_connected", call=call_sid, mode=call["mode"])
 
     if call["mode"] == "guest_alert":
@@ -135,6 +223,16 @@ async def ws_endpoint(ws: WebSocket):
         verdict = (await db.get_call(call_sid))["answered_by"]
         if verdict:
             await session.on_verdict(verdict)
+    if after_restart:
+        session.event("reconnected")
+        if session.held is None and not session.ending:
+            await session.back_after_restart()
+    return session
+
+
+async def _listen(session: CallSession, ws: WebSocket) -> None:
+    call_sid, user_id = session.call_sid, session.line_user
+    kept = False
     try:
         while True:
             raw = await ws.receive_text()
@@ -174,40 +272,51 @@ async def ws_endpoint(ws: WebSocket):
             elif kind == "error":
                 log.warning("relay error call=%s: %s", call_sid, str(msg.get("description"))[:300])
             # setup repeats and info messages are ignored
-    except WebSocketDisconnect:
-        pass
+    except WebSocketDisconnect as e:
+        if (session.ws is ws and e.code in RECONNECT_CODES and not session.ending and not session.finished
+                and get_settings().application_reconnect):
+            _detach(session)
+            log_event(log, "call_dropped", call=call_sid, code=e.code)
+            kept = True
     finally:
-        if ACTIVE.get(call_sid) is ws:
-            OWNER_ON_LINE.discard(call_sid)
-            USERS_ON_LINE.discard(user_id)
-            live.end(call_sid)
-        timer.cancel()
-        quiet.cancel()
-        if screen is not None:
-            screen.cancel()
-        if SESSIONS.get(call_sid) is session:
-            SESSIONS.pop(call_sid, None)
-        if warmer is not None:
-            warmer.cancel()
-        await session.close()
+        if session.ws is ws and not kept:                # a replaced socket has nothing left to end
+            await asyncio.shield(_later(finish(session)))    # written down even if this handler is cancelled
+
+
+async def finish(session: CallSession) -> None:
+    """The conversation is over: stop its timers, write down the numbers, forget the rest. Once only."""
+    if session.finished:
+        return
+    session.finished = True
+    call_sid, call = session.call_sid, session.call
+    current = SESSIONS.get(call_sid) is session          # not when a newer conversation took over the call
+    if current:
+        SESSIONS.pop(call_sid, None)
+        ACTIVE.pop(call_sid, None)
+        OWNER_ON_LINE.discard(call_sid)
+        USERS_ON_LINE.discard(session.line_user)
+        live.end(call_sid)
+    for job in (*session.jobs, *([session.grace] if session.grace is not None else [])):
+        job.cancel()
+    await session.close()
+    if session.pen is not None:
+        with contextlib.suppress(Exception, asyncio.CancelledError):
+            await asyncio.wait_for(session.pen, 1)
+    m = session.metrics()
+    if current:
+        await db.finish_call(call_sid, m["turns"], m["interrupts"], m["p50"], m["p95"], m["end_reason"],
+                             prefetch_hits=m["prefetch_hits"])
+        # Only a call that just stopped is worth picking up, not one that said goodbye.
+        dropped = m["end_reason"] == "caller_hangup" and m["turns"] > 0
+        await db.close_resume(call_sid, list(dict.fromkeys(reversed(session.discussed)))[:2] if dropped else [],
+                              time.time() + get_settings().resume_minutes * 60)
         with contextlib.suppress(Exception):
-            await asyncio.wait_for(writer, 1)
-        m = session.metrics()
-        if ACTIVE.get(call_sid) is ws:  # a replaced (reconnected) socket doesn't close the call
-            ACTIVE.pop(call_sid, None)
-            await db.finish_call(call_sid, m["turns"], m["interrupts"], m["p50"], m["p95"], m["end_reason"],
-                                 prefetch_hits=m["prefetch_hits"])
-            # Only a call that just stopped is worth picking up, not one that said goodbye.
-            dropped = m["end_reason"] == "caller_hangup" and m["turns"] > 0
-            await db.close_resume(call_sid, list(dict.fromkeys(reversed(session.discussed)))[:2] if dropped else [],
-                                  time.time() + get_settings().resume_minutes * 60)
-            with contextlib.suppress(Exception):
-                await db.save_events(call_sid, session.events)
-            if mailer.enabled() and (session.verified_owner or call["mode"] in OWNER_MODES):
-                changes = [mailer.change_line(o["kind"], o["payload"])
-                           for o in await db.committed_operations(call_sid)]
-                await mailer.send_call_summary({
-                    "mode": call["mode"], "seconds": time.time() - call["created_at"], "turns": m["turns"],
-                    "interrupts": m["interrupts"], "p50": m["p50"], "symbols": session.discussed,
-                    "changes": changes})
-        log_event(log, "call_finished", call=call_sid, **m)
+            await db.save_events(call_sid, session.events)
+        if mailer.enabled() and (session.verified_owner or call["mode"] in OWNER_MODES):
+            changes = [mailer.change_line(o["kind"], o["payload"])
+                       for o in await db.committed_operations(call_sid)]
+            await mailer.send_call_summary({
+                "mode": call["mode"], "seconds": time.time() - call["created_at"], "turns": m["turns"],
+                "interrupts": m["interrupts"], "p50": m["p50"], "symbols": session.discussed,
+                "changes": changes})
+    log_event(log, "call_finished", call=call_sid, **m)

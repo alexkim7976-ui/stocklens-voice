@@ -1,6 +1,7 @@
 """LLM adapters. The voice layer only depends on the `LLM` protocol, so tests can
 plug in a fake model and run without network access."""
 import asyncio
+import contextvars
 import json
 import logging
 import re
@@ -69,6 +70,10 @@ def for_another_model(contents: list[types.Content]) -> list[types.Content]:
         else:
             out.append(types.Content(role=c.role, parts=list(parts)))
     return out
+
+
+# Called when an answer comes from the backup model. Set per reply, so each call hears only about its own.
+ON_BACKUP: contextvars.ContextVar = contextvars.ContextVar("on_backup", default=None)
 
 
 class GeminiLLM:
@@ -189,7 +194,7 @@ class GeminiLLM:
             types.Content(role="user" if t.role == "user" else "model", parts=[types.Part(text=t.text)])
             for t in history
         ]
-        said_filler = False
+        said_filler = told = False
         model = self._model
         max_tokens, rounds = MAX_OUTPUT_TOKENS, 0
         signed_by = None                                  # the model whose tool calls are in `contents`
@@ -198,6 +203,9 @@ class GeminiLLM:
                 contents, system, run_tool is not None, model, max_tokens, signed_by)
             if signed_by not in (None, model):
                 contents = for_another_model(contents)
+            if model != self._model and not told and (tell := ON_BACKUP.get()) is not None:
+                told = True
+                tell()
             model_parts, calls, spoke = [], [], False
 
             async def chunks():

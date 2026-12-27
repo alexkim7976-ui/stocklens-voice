@@ -40,7 +40,7 @@ def test_a_visitor_sees_their_own_call(web, app):  # noqa: F811
     c.say("How is Nvidia?")
     d = read(web, key).json()
     assert d["live"] is True and d["lines"][0]["who"] == "agent"                 # the greeting
-    assert [(x["who"], x["text"].strip()) for x in d["lines"][-2:]] == \
+    assert [(x["who"], x["text"].strip()) for x in d["lines"] if x["who"] != "tech"][-2:] == \
         [("caller", "How is Nvidia?"), ("agent", "Nvidia is up 1.2 percent today.")]
     c.ws.send_text(json.dumps({"type": "interrupt", "utteranceUntilInterrupt": "Nvidia is"}))
     c.say("Wait")

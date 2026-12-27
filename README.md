@@ -35,6 +35,8 @@ Google Gemini and FastAPI.
 | "What is an ETF?" | A short, reviewed explanation of a common term |
 | "Say that again." | The last reply, word for word |
 | (on an alert call) "I'm driving, call me back in 10 minutes." | Says when, hangs up, and rings once more with the numbers of that moment |
+| (on any call) "Call me again if it drops another 2 percent." | Works out the price from the price now, reads it back, and saves it after your yes |
+| (on an alert call) "How do I know it's really you?" | Your two safe words (see below), and what this agent never asks for |
 | "How much does Nvidia usually move?" | The typical day and how often 1, 2, 3 and 5 percent were reached in 60 simulated days, to help pick an alert level. Facts, never a recommendation |
 | "Explain that simply." | The last answer again in everyday words, and simple words for the rest of the call |
 | "Call my phone." | Real alert calls on your own phone, after a texted code (see below). "Stop calling me" ends them |
@@ -116,6 +118,20 @@ by itself, because there is no phone to call back.
   kept, under a keyed hash, and they are read once.
 - **Live captions.** On the browser page a visitor reads their own call as it happens, including where they cut in. Only
   their page has the key. The dashboard shows the owner's own calls, never a guest's. Both are in memory only.
+- **Safe words.** Fake "your bank is calling" calls are common, so an alert call proves itself first: it opens with two random
+  words that only you and this server know. You hear them when you verify your phone, and can ask for them or change them on a
+  call we placed. They are never told to someone who calls in, never sent to the model, and never said to a voicemail box.
+- **"Is it just this stock?"** An alert says by itself whether the whole market moved too, worked out from the two moves: *"That's
+  mostly this stock: the S and P 500 is down only 0.3 percent."* A comparison of numbers, never a cause.
+- **Behind the scenes.** On the browser page, small notes between the captions show what the app is doing: what it looked up and
+  how fast, that nothing is saved before a yes, when the backup model took over. Fixed words and numbers only, with a switch.
+- **Pauses.** ConversationRelay's `turnDetection` decides from what was said, not only from the silence, whether the caller is
+  finished. `TURN_DETECTION=false` switches it off.
+- **A broken connection doesn't end the call.** With `applicationReconnect`, Twilio keeps the caller on the line and connects
+  again. The conversation goes on with its open question, and what was being said is not lost or repeated. If the server itself
+  restarted and Twilio still reaches it, the agent says it was cut off, remembers the stock, and treats nothing as agreed. If the
+  voice or the speech recognition is down, `<Failover>` lets Twilio switch to a backup. If Twilio can't start a conversation with
+  these settings, the server asks once more without them.
 - **Call me back later.** On an alert call, "call me back in 10 minutes" (2 minutes to 3 hours) books one more call to the
   same phone. It counts toward the same daily limits, a guest is not called at night, and "stop calling me" cancels it.
 - **Many calls at once.** `./test.sh load 100` starts 100 calls at the same moment on this computer and checks that nobody
@@ -124,7 +140,8 @@ by itself, because there is no phone to call back.
   numbers must match the server's data, and any investment advice fails the run. It also runs daily in GitHub Actions.
 - **Alert calls.** A background watcher checks alerts every 30 seconds. When one fires, StockLens calls the
   owner and opens with the reason: *"StockLens demo alert. In simulated data, Nvidia is down 6.2 percent
-  today, past your 5 percent alert. Want me to compare it with the market?"*
+  today, past your 5 percent alert. That's mostly this stock: the S and P 500 is down only 0.3 percent. Want the
+  details?"*
 
 ## How a call works
 
@@ -170,7 +187,8 @@ stateDiagram-v2
 | A late callback from an earlier call changes the current one | A callback is ignored when a newer alert job covers the same alert. "Newer" is the jobs table's insertion order, not clock time, and the claim and the new job are written in one transaction, so there is no gap for an old callback to slip into. |
 | Twilio's reply is lost, or its final callback never arrives | A timeout is treated as "the phone may be ringing": the job stays answerable instead of failing. An alert stuck in `calling` is closed after 15 minutes by what its job shows, so a call the owner already answered is never placed twice. |
 | Duplicate or night-time alert calls | Alerts are claimed with `armed → calling` before dialing. One call covers all of a phone's fired alerts. Quiet hours run 22:00–08:00 owner time, with retries and a daily give-up. Alerts stuck in `calling` recover after 15 minutes. |
-| The callee's "Hello?" cuts off why we called | On outbound calls the opening line is not interruptible (`welcomeGreetingInterruptible="none"`); everything after it is. |
+| The callee's "Hello?" cuts off why we called | On outbound calls the opening line and the news itself are not interruptible (`interruptible: false`); everything after them is. |
+| A broken connection looked like a hang-up | The conversation belongs to the call, not to the socket. After close codes that Twilio comes back from, it waits 12 seconds with its timers, open question and unsent words, and the next socket takes over. A hang-up reported by Twilio ends the wait at once. `tests/test_real_restart.py` stops a real server in the middle of a call and starts another |
 | The model could invent why a stock fell | The prompt forbids causes that no tool states. For an admin market event the news tool says plainly that no news explains the simulated move. |
 | Simulated market never moves 5% | An admin **market event** (e.g. NVDA −6.2% for 30 minutes) is applied to the watcher *and* to every call's tools, so the alert call and the follow-up questions quote the same numbers. |
 
@@ -179,12 +197,13 @@ stateDiagram-v2
 | Threat | Mitigation |
 |---|---|
 | Forged webhooks | `X-Twilio-Signature` validated against `PUBLIC_BASE_URL` + path + query (correct behind proxies) |
-| Forged WebSocket connections | Signature validated on the exact `wss://` URL **before** `accept()`; `setup` must match a registered, unfinished call and our Account SID; one live socket per call; 64 KB message cap |
+| Forged WebSocket connections | Signature validated on the exact `wss://` URL **before** `accept()`; `setup` must match a registered, unfinished call and our Account SID; one live socket per call, also when Twilio reconnects; 64 KB message cap |
 | Huge or slow requests from strangers | `app/limits.py` refuses a body over 64 KB, or one that takes over 10 seconds, before anything parses it or checks a token |
 | Locking the judges out by using up the demo | Judges have their own budgets for texts and calls. When the public limits are reached, callers may still type the judge code on a keypad prompt that costs no conversation. Wrong codes are counted per phone, so a stranger can't lock everyone out. Numbers the phone network vouches for have a line of their own at that prompt, which faked numbers can't use up |
 | Faked caller ID | A dropped call is resumed only when the phone network vouches for the number (STIR/SHAKEN level A). "Stop calling me" always stops calls, but is remembered for 30 days only when the request is proven |
 | Tricking someone out of a texted code | A phone gets at most one text a minute and three a day, each ending with Twilio's warning not to share the code. A code works only on the call that asked for it, and allows at most two alert calls a day for a week; pressing 9 ends them |
 | Writing one number in several ways to get several shares of a limit | Every number is reduced to one spelling before it is counted, compared or dialed. Found by `tests/test_fuzz_calls.py`, which plays random callers and a hostile model against the call logic and checks after every step that no secret is said, nobody unverified is texted or called, and the owner's alerts don't change |
+| A scammer who pretends to be this agent | Safe words that only our own calls know. Someone who calls in, even with your number as a faked caller ID, is told only that they are never given out this way |
 | Guessing the admin token, the judge code or the owner's PIN | A few tries, counted atomically so that guesses sent at the same moment all count: 20 tokens per address in 15 minutes, 5 judge codes per phone per day, 5 PINs per day |
 | A web page that adds its own fields to a browser call | Twilio signs those fields too, so a call from the browser page never has a phone number or a vouched-for caller ID, whatever it says, and a repeated field is refused |
 | Prompt injection via tools | The model never chooses whose data it touches: user identity is bound by the server. Headlines are marked as untrusted text. Tool inputs are validated with Pydantic. Each tool has a 3-second timeout. |
@@ -229,7 +248,7 @@ repository secrets).
 | `scripts/e2e_fake_phone.py` | Starts the real server and plays Twilio's part end to end: signed webhooks, the WebSocket, barge-in, consent, an alert call placed by the background watcher, lost-reply handling. No keys or network needed |
 | `scripts/ws_simulator.py` | Acts like Twilio ConversationRelay, so you can test conversations without a phone |
 | `scripts/gemini_smoke.py` | Checks your Gemini key and model, and prints the time to first token |
-| `scripts/attack_local.py` | Used by `./test.sh attack`. Starts a private copy with a pretend Twilio and attacks it 41 ways, including a language model under an attacker's control; lists what got through |
+| `scripts/attack_local.py` | Used by `./test.sh attack`. Starts a private copy with a pretend Twilio and attacks it 44 ways, including a language model under an attacker's control; lists what got through |
 | `scripts/thinking_check.py` | Used by `./test.sh thinking`. Compares Gemini thinking settings: time to first words, hidden reasoning, empty replies |
 | `scripts/call_me.py` | Asks the deployed server to call `OWNER_PHONE` |
 | `scripts/demo_alert.py NVDA -6.2` | Sets a market event and runs the watcher now, so the alert call arrives immediately |

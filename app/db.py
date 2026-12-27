@@ -124,12 +124,18 @@ async def get_call(call_sid: str):
     return await run(q, call_sid)
 
 
+async def save_live_symbols(call_sid: str, symbols: list[str]) -> None:
+    """What the call is about right now, so it can go on after a server restart. finish_call empties it."""
+    await run(lambda c: c.execute("UPDATE calls SET live_symbols=? WHERE call_sid=? AND ended_at IS NULL",
+                                  (json.dumps(symbols), call_sid)))
+
+
 async def finish_call(call_sid, turns, interrupts, p50, p95, end_reason, prefetch_hits=None):
     def q(conn):
         with tx(conn):
             conn.execute(
                 "UPDATE calls SET ended_at=?, turns=?, interrupts=?, p50_first_token_ms=?, "
-                "p95_first_token_ms=?, end_reason=?, prefetch_hits=? WHERE call_sid=? AND ended_at IS NULL",
+                "p95_first_token_ms=?, end_reason=?, prefetch_hits=?, live_symbols=NULL WHERE call_sid=? AND ended_at IS NULL",
                 (time.time(), turns, interrupts, p50, p95, end_reason, prefetch_hits, call_sid),
             )
     await run(q)
@@ -366,7 +372,7 @@ async def claim_alerts_with_job(fired: list[dict], token: str, to_number: str,
             if won:
                 context = {"alerts": [{k: a.get(k) for k in ("id", "symbol", "direction", "threshold_pct", "kind", "target_price",
                                                            "change_pct", "price", "earnings_date", "days_until",
-                                                           "spy_change_pct")}
+                                                           "spy_change_pct", "market_pct")}
                                       for a in won],
                            **({"guest": True, "user_id": guest_user_id} if guest_user_id is not None else {})}
                 conn.execute(
@@ -613,6 +619,11 @@ async def create_operation(op_id, user_id, call_sid, kind, payload_json, turn, t
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 (op_id, user_id, call_sid, kind, payload_json, turn, now, now + ttl_s))
     await run(q)
+
+
+async def cancel_open_operations(call_sid: str) -> None:
+    """Nothing this call asked before is waiting for an answer any more."""
+    await run(lambda c: c.execute("UPDATE operations SET state='cancelled' WHERE call_sid=? AND state='proposed'", (call_sid,)))
 
 
 async def commit_operation(op_id: str, user_id: int, call_sid: str, current_turn: int, max_alerts: int,
@@ -1020,7 +1031,18 @@ async def verified_phone(user_id: int) -> str | None:
     return await run(q)
 
 
+async def safe_words(user_id: int, fresh: str, replace: bool = False) -> str:
+    """This person's safe words. `fresh` is kept if they have none yet, or want new ones."""
+    def q(conn):
+        with tx(conn):
+            conn.execute(f"INSERT OR {'REPLACE' if replace else 'IGNORE'} INTO safe_words (user_id, words, created_at) "
+                         "VALUES (?, ?, ?)", (user_id, fresh, time.time()))
+            return conn.execute("SELECT words FROM safe_words WHERE user_id=?", (user_id,)).fetchone()["words"]
+    return await run(q)
+
+
 def _forget_phone(conn, user_id: int) -> None:
+    conn.execute("DELETE FROM safe_words WHERE user_id=?", (user_id,))
     conn.execute("DELETE FROM alerts WHERE user_id=?", (user_id,))
     conn.execute("DELETE FROM callbacks WHERE user_id=?", (user_id,))
     conn.execute("DELETE FROM verified_phones WHERE user_id=?", (user_id,))
@@ -1036,6 +1058,7 @@ async def verify_phone(user_id: int, phone: str, phone_key: str, now: float, exp
                                (phone, user_id)).fetchone()
             if old is not None:
                 conn.execute("UPDATE alerts SET user_id=? WHERE user_id=?", (user_id, old["user_id"]))
+                conn.execute("UPDATE OR REPLACE safe_words SET user_id=? WHERE user_id=?", (user_id, old["user_id"]))
                 conn.execute("DELETE FROM verified_phones WHERE user_id=?", (old["user_id"],))
             conn.execute("INSERT OR REPLACE INTO verified_phones (user_id, phone, verified_at, expires_at) "
                          "VALUES (?, ?, ?, ?)", (user_id, phone, now, expires_at))
@@ -1091,6 +1114,7 @@ async def purge_old(now: float, days: int) -> None:
         with tx(conn):
             conn.execute("DELETE FROM call_events WHERE call_sid IN (SELECT call_sid FROM calls WHERE created_at < ?)", (old,))
             conn.execute("DELETE FROM calls WHERE created_at < ?", (old,))
+            conn.execute("UPDATE calls SET live_symbols=NULL WHERE created_at < ? AND live_symbols IS NOT NULL", (now - 3600,))
             conn.execute("DELETE FROM operations WHERE created_at < ?", (old,))
             conn.execute("DELETE FROM missed_alerts WHERE created_at < ?", (old,))
             conn.execute("DELETE FROM opt_outs WHERE created_at < ?", (now - 30 * 86_400,))
@@ -1099,7 +1123,7 @@ async def purge_old(now: float, days: int) -> None:
             conn.execute("DELETE FROM outbound_jobs WHERE created_at < ? AND state != 'queued' "
                          "AND rowid < (SELECT MAX(rowid) FROM outbound_jobs)", (old,))
             for table in ("alerts", "holdings", "watchlist", "user_events", "operations", "missed_alerts",
-                          "owner_prefs", "scheduled_briefings", "callbacks"):
+                          "owner_prefs", "scheduled_briefings", "callbacks", "safe_words"):
                 conn.execute(f"DELETE FROM {table} WHERE user_id IN ({guests})", (old,))
             conn.execute(f"DELETE FROM users WHERE id IN ({guests})", (old,))
     await run(q)

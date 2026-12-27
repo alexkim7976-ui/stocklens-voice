@@ -65,7 +65,7 @@ def agent(call_sid: str, gen: int | None, token: str) -> None:
     c = CALLS.get(call_sid)
     if c is None or not token:
         return
-    last = c["lines"][-1] if c["lines"] else None
+    last = _last_said(c)
     if last is not None and last["who"] == "agent" and last.get("open") and last.get("gen") == gen:
         last["text"] += token
     else:
@@ -73,9 +73,20 @@ def agent(call_sid: str, gen: int | None, token: str) -> None:
 
 
 def close_line(call_sid: str) -> None:
+    if (c := CALLS.get(call_sid)) is not None and (last := _last_said(c)) is not None:
+        last["open"] = False
+
+
+def _last_said(c: dict) -> dict | None:
+    """The newest line somebody said (notes about the app may come between the pieces of an answer)."""
+    return next((x for x in reversed(c["lines"]) if x["who"] != "tech"), None)
+
+
+def tech(call_sid: str, text: str) -> None:
+    """What the app is doing (app/behind.py). For the visitor's own page only, not the dashboard."""
     c = CALLS.get(call_sid)
-    if c is not None and c["lines"]:
-        c["lines"][-1]["open"] = False
+    if c is not None and c["key"] is not None:
+        c["lines"].append({"who": "tech", "text": text, "cut": False})
 
 
 def cut(call_sid: str) -> None:

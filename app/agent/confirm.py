@@ -154,6 +154,47 @@ def classify_call_later(text: str | None) -> int | None:
     return CALL_LATER_DEFAULT_MIN if m["back"] or m["later"] else None
 
 
+_N = r"(?P<n{0}>\d{{1,3}}(?:\.\d+)?|[a-z]+(?: [a-z]+)?)"
+_ANOTHER = re.compile(
+    r"(?:(?:sorry|um|uh|oh|hey|okay|ok|yes|yeah|no|well|and|please|then) )*(?:(?:can|could|would|will) you )?(?:please )?(?:just )?"
+    r"(?:(?:call|ring|phone|tell|alert|warn|notify|remind) me(?: back)?(?: again)?|let me know(?: again)?|give me (?:a|another) call)"
+    r" (?:if|when|once) (?P<what>[a-z0-9 ]{1,30}?) (?P<verb>drops?|falls?|goes down|is down|sinks?|loses?|slips?|declines?|dips?|"
+    r"rises?|goes up|is up|climbs?|gains?|jumps?)(?: by)? "
+    r"(?:(?:another|a further|an additional|an extra) (?:" + _N.format(1) + r" )?percent(?: more| again)?"
+    r"|" + _N.format(2) + r" percent (?:more|further|again)|" + _N.format(3) + r" more percent)"
+    r"(?: (?:from here|from now|than now|please|thanks|thank you|okay|ok|too))*")
+_UPWARD = ("rise", "goes up", "is up", "climb", "gain", "jump")
+_THE_STOCK = {"it", "that", "this", "that one", "this one", "that stock", "this stock", "the stock", "the price", "the share price"}
+
+
+def classify_another(text: str | None) -> tuple[str, float, str | None] | None:
+    """"Call me again if it drops another 2 percent": the direction, the percent, and the stock's name if one
+    was said. An alert without "another" or "more" is an ordinary one, and the model's job."""
+    t = (text or "").lower().replace("%", " percent").replace("’", "'")
+    t = re.sub(r"(?<!\d)\.|\.(?!\d)|[^a-z0-9.' ]", " ", t)
+    m = _ANOTHER.fullmatch(re.sub(r"\s+", " ", t).strip())
+    if m is None:
+        return None
+    said = m["n1"] or m["n2"] or m["n3"]
+    n = 1.0 if said is None else float(said) if said[0].isdigit() else _number(said)
+    if n is None:
+        return None
+    what = m["what"].strip()
+    return ("up" if m["verb"].startswith(_UPWARD) else "down", float(n), None if what in _THE_STOCK else what)
+
+
+_SAFE_CHANGE = re.compile(r"\b(?:change|new|different|other|reset) (?:my |me )?(?:the )?safe words?\b")
+_SAFE_ASK = re.compile(
+    r"\bsafe words?\b|\bhow (?:do|can|would) i (?:know|be sure|tell)\b.*\b(?:you|this|real|really|stocklens|scam|fake)\b"
+    r"|\b(?:is|are) (?:this|you) (?:a |an )?(?:scam|scammer|fake|fraud)\b|\bprove (?:it's|it is|that it's|this is|you're|you are)\b")
+
+
+def classify_safe_words(text: str | None) -> str | None:
+    """"What are my safe words?" / "How do I know it's really you?" -> "ask"; "change my safe words" -> "change"."""
+    t = re.sub(r"\s+", " ", re.sub(r"[^a-z' ]", " ", (text or "").lower())).strip()
+    return "change" if _SAFE_CHANGE.search(t) else "ask" if _SAFE_ASK.search(t) else None
+
+
 _PLAIN_ON = re.compile(
     r"\b(?:simple mode|(?:simple|simpler|easy|easier|plain|everyday) (?:words|english|terms|language)|make (?:it|that) simpler"
     r"|i'm (?:a beginner|new to this)|i am (?:a beginner|new to this)|like i'm (?:five|new|a beginner)"

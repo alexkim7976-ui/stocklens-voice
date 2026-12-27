@@ -21,15 +21,15 @@ import time
 from fastapi import WebSocket
 
 from app.agent.glossary import asked_term, lookup
-from app.agent.llm import FILLER, LLM, Turn
+from app.agent.llm import FILLER, LLM, ON_BACKUP, Turn
 from app.agent.prompt import build_system_prompt
 from app.agent.i18n import line
 from app.agent.speech import SpeechFilter, clean
-from app import db, fiction, judges, live
+from app import behind, db, fiction, judges, live, safewords
 from app.agent import confirm
 from app.agent import router as router_mod
-from app.agent.router import plan, prefetch
-from app.market.mock import NAMES
+from app.agent.router import find_symbols, plan, prefetch
+from app.market.mock import NAMES, MockMarket
 from app.agent.tools import MAX_ALERTS, MAX_HOLDINGS, MAX_WATCHLIST, WRITE_TOOLS, ToolContext, run_tool
 from app.config import get_settings
 from app.logutil import log_event
@@ -82,6 +82,10 @@ SCREEN_MAX_S = 8.0           # no verdict by then: go on, as for "unknown"
 SESSIONS: dict[str, "CallSession"] = {}      # call_sid -> live conversation, for Twilio's verdict
 
 CALL_LATER_MIN = (2, 180)
+ANOTHER_PCT = (1, 50)        # "another N percent", the same range as an ordinary alert
+_NEWS = re.compile(r"^.*?simulated data.*?[.!?](?= )(?: Press 9[^.]*\.)?")      # why we called, up to its full stop
+SAFE_WORDS_WAIT_S = 1.0
+SAFE_WORDS_SAID = "(The server told the caller their safe words.)"
 PLAIN_NOTE = """
 The caller asked for everyday words, until they say otherwise. One short sentence, two at most, with words a
 twelve-year-old knows. Say what a market word means instead of using it ("the whole market" for an index, "similar
@@ -146,6 +150,14 @@ class CallSession:
                  caller: PhoneNumber | None = None, twilio=None, attested: bool = False,
                  opening: str | None = None, alerts: list[dict] | None = None) -> None:
         self.ws = ws
+        self.unsent: tuple | None = None       # taken from the queue, not yet handed to a working socket
+        self.detached = False                  # the socket broke and Twilio may be coming back (ws.py)
+        self.finished = False
+        self.pen: asyncio.Task | None = None       # the writer, one per socket
+        self.grace: asyncio.Task | None = None     # ends the call if nobody comes back
+        self.jobs: list[asyncio.Task] = []         # timers that belong to the call, not to a socket
+        self.call: dict = {}                       # its row in the database when it connected
+        self.line_user = user_id
         self.user_id = user_id
         self.call_sid = call_sid
         self.mode = mode
@@ -173,6 +185,7 @@ class CallSession:
         self.info_counts: dict[str, int] = {}
         self.pin_entry, self.pin_digits, self.pin_failures, self.verified_owner = pin_entry, "", 0, False   # Twilio 'info' messages by name (see ws.py)
         self.recent_symbols: list[str] = list(recent_symbols or [])   # alert calls start with the alerted stocks
+        self.saved_symbols = list(self.recent_symbols)
         self.discussed: list[str] = list(self.recent_symbols)            # for the call summary email
         self.events: list[dict] = []
         self.early: dict[str, tuple[float, asyncio.Task]] = {}
@@ -188,6 +201,7 @@ class CallSession:
         self.judge, self.judge_entry, self.judge_offer = False, False, False
         self.judge_digits, self.judge_failures = "", 0
         self.alerts = list(alerts or [])       # what this alert call is about, for "call me back later"
+        self.private_words: list[str] = []     # safe words said on this call, kept from the model
         self.plain = False                     # "explain it simply": everyday words for the rest of the call
         self.pressed = False                   # a key was pressed: a person is on the line
         # What "say that again" repeats: the last reply that was finished, or the greeting.
@@ -210,7 +224,14 @@ class CallSession:
         if name in WRITE_TOOLS and gen != self.generation:
             log_event(log, "stale_write_blocked", call=self.call_sid, gen=gen, tool=name)
             return {"error": "reply_cancelled"}
-        return fiction.data_to_fiction(await run_tool(ctx, name, fiction.args_from_fiction(args)))
+        t0 = time.perf_counter()
+        result = await run_tool(ctx, name, fiction.args_from_fiction(args))
+        if gen == self.generation:
+            if result.get("status") == "awaiting_caller_confirmation":
+                self.event("proposed")
+            elif name not in WRITE_TOOLS and "error" not in result:
+                self.event("tool", page_only={"name": name}, ms=round((time.perf_counter() - t0) * 1000))
+        return fiction.data_to_fiction(result)
 
     def _turn_ctx(self, turn: int, text: str) -> ToolContext:
         """Tool context bound to ONE caller turn. A reply that is still running after the
@@ -220,24 +241,34 @@ class CallSession:
 
     # ---------------- timeline ----------------
 
-    def event(self, kind: str, **detail) -> None:
+    def event(self, kind: str, *, page_only: dict | None = None, **detail) -> None:
         """One timeline entry: milliseconds since the call connected, a label and small numbers.
-        Never the caller's words, the model's words or keypad digits."""
+        Never the caller's words, the model's words or keypad digits. `page_only` (which lookups ran, so
+        roughly what was asked) is for the visitor's own page and is not kept."""
         if len(self.events) < MAX_EVENTS:
             self.events.append({"t_ms": round((time.monotonic() - self.started) * 1000), "kind": kind,
                                 "detail": detail})
+        if (note := behind.words(kind, {**detail, **(page_only or {})})) is not None:
+            live.tech(self.call_sid, note)                     # only on the visitor's own page
 
     # ---------------- writer ----------------
 
     async def writer(self) -> None:
-        """The only coroutine that sends on the socket. Drops tokens from stale generations."""
+        """The only coroutine that sends on the socket. Drops tokens from stale generations. If the socket
+        breaks, what it was sending stays in `unsent` for the writer of the next socket."""
         while True:
-            gen, payload = await self.out.get()
+            if self.unsent is None:
+                self.unsent = await self.out.get()
+            gen, payload = self.unsent
             if payload is None:
                 return
-            if gen is not None and gen != self.generation:
-                continue
-            await self.ws.send_json(payload)
+            if gen is None or gen == self.generation:
+                try:
+                    await self.ws.send_json(payload)
+                except Exception as e:  # noqa: BLE001 - the receiving side learns why, and decides
+                    log.info("send failed call=%s err=%s", self.call_sid, type(e).__name__)
+                    return
+            self.unsent = None
 
     def _emit(self, gen: int | None, token: str, last: bool) -> None:
         live.agent(self.call_sid, gen, token)         # no-op unless this is an owner call (app/live.py)
@@ -320,6 +351,9 @@ class CallSession:
         if self.alerts and (minutes := confirm.classify_call_later(text)) is not None:
             await self._call_later(minutes)
             return
+        if (wish := confirm.classify_safe_words(text)) is not None and self.user_id is not None:
+            await self._safe_words(wish)
+            return
         if (switch := confirm.classify_plain_words(text)) is not None:
             self.plain = switch == "on"
             self.event("plain_words", on=self.plain)
@@ -365,7 +399,7 @@ class CallSession:
             await self._opt_out()
             return
         if self.held is not None and not self.ending:
-            await self._say_held()                             # voicemail doesn't press keys
+            await self._say_held(sure=True)                    # voicemail doesn't press keys
             return
         if self.judge_entry and not self.ending:
             await self._judge_key((digit or "").strip())
@@ -519,11 +553,34 @@ class CallSession:
         when = f"{minutes} minutes" if minutes % 60 else "an hour" if minutes == 60 else f"{minutes // 60} hours"
         await self.end("call_later", line("call_later").format(when=when))
 
-    async def _interrupt_with(self, text: str) -> None:
+    async def _my_safe_words(self, replace: bool = False) -> str:
+        words = await db.safe_words(self.user_id, safewords.new(), replace)
+        self.private_words.append(words)
+        return words
+
+    def _without_private(self, text: str) -> str:
+        """For the model: whatever was said, cut off or repeated, it never gets the safe words."""
+        for w in self.private_words:
+            text = re.sub(re.escape(w), "(safe words)", text, flags=re.I)
+        return text
+
+    async def _safe_words(self, wish: str) -> None:
+        """"How do I know it's you?" The words are said only where nobody can fish for them: on a call we
+        placed, or on the call where this phone's code (or the owner's PIN) was just typed."""
+        trusted = self.mode in (*OPENINGS, "outbound_test") or self.verified_guest or self.verified_owner
+        self.event("safe_words", said=trusted)
+        if not trusted:
+            await self._interrupt_with(line("safe_words_not_here"))
+            return
+        words = await self._my_safe_words(replace=wish == "change")
+        await self._interrupt_with(line("safe_words_new" if wish == "change" else "safe_words_proof").format(words=words),
+                                   remember=SAFE_WORDS_SAID)
+
+    async def _interrupt_with(self, text: str, remember: str | None = None) -> None:
         """A fixed line that replaces whatever is being said."""
         self.generation += 1
         await self._stop_current()
-        await self._say(text)
+        await self._say(text, remember)
 
     async def _send_code(self) -> str:
         """The caller said yes. Checks again (the proposal may be minutes old), then texts the code."""
@@ -593,12 +650,15 @@ class CallSession:
         self.system += "\nThe caller verified this phone: alerts they save now will call it."
         log_event(log, "guest_verified", call=self.call_sid)
         self.event("code", result="ok")
+        learn = line("safe_words_learn").format(words=await self._my_safe_words())
         if self.judge:
             await db.arm_judge_demo(self.user_id, *JUDGE_DEMO, now + JUDGE_DEMO_S)
-            await self._interrupt_with(line("judge_ready"))
+            await self._interrupt_with(f"{learn} {line('judge_ready')}",
+                                       remember=f"{SAFE_WORDS_SAID} {line('judge_ready')}")
             return
-        await self._interrupt_with(line("code_ok").format(days=s.guest_alert_days, per_day=s.guest_calls_per_day,
-                                                          alerts="1 alert" if n == 1 else f"{n} alerts"))
+        done = line("code_ok").format(days=s.guest_alert_days, per_day=s.guest_calls_per_day,
+                                      alerts="1 alert" if n == 1 else f"{n} alerts")
+        await self._interrupt_with(f"{done} {learn}", remember=f"{done} {SAFE_WORDS_SAID}")
 
     # ---------------- the judges' tour ----------------
 
@@ -621,7 +681,9 @@ class CallSession:
                         "(simulated). If asked why it moved, use get_market_context and get_news, and never invent "
                         "a cause the tools don't state.")
         log_event(log, "judge_alert_here", call=self.call_sid, why=why)
-        alert = alert_greeting({"alerts": [{"symbol": symbol, "change_pct": change, "threshold_pct": threshold}]})
+        spy = MockMarket().quote("SPY", await db.active_overrides(self.user_id)).change_pct
+        alert = alert_greeting({"alerts": [{"symbol": symbol, "change_pct": change, "threshold_pct": threshold,
+                                            "market_pct": spy}]})
         await self._interrupt_with(f"{line(why)} {_INTRO.sub('', alert)}")
 
     async def _judge_key(self, key: str) -> None:
@@ -659,12 +721,13 @@ class CallSession:
         self.system += ("\nThe caller typed the owner's PIN: this is the owner. Their alerts are real and "
                         "will place calls to their phone.")
 
-    async def _say(self, text: str) -> None:
-        """A fixed line from the server (not the model)."""
+    async def _say(self, text: str, remember: str | None = None) -> None:
+        """A fixed line from the server (not the model). `remember`: what the model is told instead of the
+        exact words, for things it has no need to know."""
         gen, spoken = self.generation, clean(text)
         self._emit(gen, spoken, False)
         self._emit(gen, "", True)
-        self._add("assistant", spoken)
+        self._add("assistant", remember or spoken)
         self._spoke(spoken)
 
     # ---------------- a person, or voicemail? ----------------
@@ -681,17 +744,32 @@ class CallSession:
             self.event("voicemail")
             await self.end("voicemail")
             return
-        await self._say_held()
+        await self._say_held(sure=answered_by == "human")
 
-    async def _say_held(self) -> None:
-        text, self.held = self.held, None
+    async def _say_held(self, sure: bool = False) -> None:
+        """What waited for a person. Only when it surely is one do the safe words come first; otherwise a
+        voicemail box could be listening, and they are offered instead."""
+        if self.held is None:
+            return
+        words = None
+        if sure and self.user_id is not None:
+            try:
+                words = await asyncio.wait_for(self._my_safe_words(), SAFE_WORDS_WAIT_S)
+            except Exception as e:  # noqa: BLE001 - whatever is wrong there, the news still has to be told
+                log.warning("safe words not ready call=%s err=%s", self.call_sid, type(e).__name__)
+        text, self.held = self.held, None                      # after the wait: until then nothing else is answered
         if text is None:
             return
+        text = (line("safe_words").format(words=words) if words else line("safe_words_offer")) + " " + text
         self.event("person")
-        # Like a greeting, it can't be cut off: people say "Hello?" while it starts.
         live.agent(self.call_sid, None, text)
         live.close_line(self.call_sid)
-        self.out.put_nowait((None, {"type": "text", "token": text, "last": True, "interruptible": False}))
+        # Like a greeting, why we called can't be cut off: people say "Hello?" while it starts. The rest can.
+        m = _NEWS.match(text)
+        cut = m.end() if m else len(text)
+        self.out.put_nowait((None, {"type": "text", "token": text[:cut], "last": cut == len(text), "interruptible": False}))
+        if cut < len(text):
+            self.out.put_nowait((None, {"type": "text", "token": text[cut:], "last": True}))
         self._spoke(text)
         await db.end_screening(self.call_sid)      # last: nothing said meanwhile may be answered first
 
@@ -729,7 +807,7 @@ class CallSession:
         while not self.ending:
             await asyncio.sleep(min(0.5, self.silence_s / 5))
             now = time.monotonic()
-            if self.held is not None:
+            if self.held is not None or self.detached:
                 continue                                       # we are the ones who are waiting
             if self.speaking_since is not None and now - self.speaking_since < SPEAKING_CAP_S:
                 continue
@@ -901,6 +979,40 @@ class CallSession:
             return confirm.describe(op["kind"], op["payload"], self.tool_ctx.can_call, await self._call_note())
         return confirm.reply(status)
 
+    async def _save_symbols(self) -> None:
+        if self.recent_symbols[:4] != self.saved_symbols:
+            self.saved_symbols = self.recent_symbols[:4]
+            await db.save_live_symbols(self.call_sid, self.saved_symbols)
+
+    async def _another_alert(self, gen: int, text: str, turn: int) -> str | None:
+        """"Call me again if it drops another 2 percent": a price alert worked out from the price now, read
+        back like any change and saved only after a yes. None: not that, or not clear which stock."""
+        if self.tool_ctx is None or (wish := confirm.classify_another(text)) is None:
+            return None
+        direction, pct, name = wish
+        symbols = find_symbols(name) if name else self.recent_symbols
+        if len(symbols) != 1:
+            return None
+        self.recent_symbols = [symbol] = symbols
+        self.discussed.append(symbol)
+        await self._save_symbols()
+        self.event("another_alert", percent=pct)
+        if not ANOTHER_PCT[0] <= pct <= ANOTHER_PCT[1]:
+            return line("another_range")
+        self.tool_ctx.scenario = await db.active_overrides(self.tool_ctx.user_id)
+        price = MockMarket().quote(symbol, self.tool_ctx.scenario).price
+        target = round(price * (1 + (pct if direction == "up" else -pct) / 100), 2)
+        result = await self._guarded_tool(self._turn_ctx(turn, text), gen, "propose_alert",
+                                          {"symbol": symbol, "direction": direction, "target_price_usd": target})
+        if result.get("error") == "alert_limit_reached":
+            return line("alert_limit_reached")
+        if result.get("status") != "awaiting_caller_confirmation":
+            return None
+        return line("another_ask").format(
+            what="I can call you again" if self.tool_ctx.can_call else "I can save an alert for", stock=symbol,
+            verb="rises" if direction == "up" else "falls", pct=f"{pct:g}%", price=f"${target:.2f}",
+            side="more" if direction == "up" else "less")
+
     async def _respond(self, gen: int, text: str = "", turn: int | None = None) -> None:
         turn = self.turns if turn is None else turn
         t0 = time.perf_counter()
@@ -953,7 +1065,7 @@ class CallSession:
 
         nudger = asyncio.create_task(nudge())
         try:
-            direct = await self._answer_pending(text, turn)
+            direct = await self._answer_pending(text, turn) or await self._another_alert(gen, text, turn)
             if direct is not None:
                 if gen != self.generation:
                     return
@@ -969,6 +1081,7 @@ class CallSession:
                     if gen != self.generation:
                         return
                     log_event(log, "glossary", call=self.call_sid, gen=gen)
+                    self.event("glossary")
                     finish(clean(lookup(term)))
                     return
                 if op is not None:
@@ -987,9 +1100,10 @@ class CallSession:
                     calls = plan(text, self.recent_symbols)
                     if not calls and self.mode in ("alert", "guest_alert", "briefing") and self.turns == 1 \
                             and confirm.classify(text) == "yes":
-                        # The alert and briefing greetings end by offering a market comparison; a bare
-                        # "yes" to it should fetch that comparison right away.
-                        calls = [("get_market_context", {"symbol": sym}) for sym in self.recent_symbols[:2]]
+                        # An alert ends with "Want the details?", a briefing with the market comparison: a
+                        # bare "yes" should fetch what was offered right away.
+                        tools_offered = ["get_market_context"] + ([] if self.mode == "briefing" else ["get_news"])
+                        calls = [(t, {"symbol": sym}) for sym in self.recent_symbols[:2] for t in tools_offered]
                     if not calls and self.resumed and self.turns == 1 and confirm.classify(text) == "yes":
                         calls = [("get_quote", {"symbol": sym}) for sym in self.recent_symbols]   # "pick up there?"
                     speculative = False
@@ -1001,10 +1115,15 @@ class CallSession:
                         speculative = True
                     if calls:
                         ready = self._take_early(calls)
+                        t1 = time.perf_counter()
                         system += await prefetch(turn_ctx, calls, speculative, ready)
+                        if gen == self.generation:
+                            self.event("lookup", page_only={"tools": [n for n, _ in calls]}, count=len(calls), early=len(ready),
+                                       ms=round((time.perf_counter() - t1) * 1000))
                         syms = [v for _, a in calls for k, v in a.items() if k.startswith("symbol")]
                         self.recent_symbols = list(dict.fromkeys(syms)) or self.recent_symbols
                         self.discussed += syms
+                        await self._save_symbols()
                         log_event(log, "prefetch", call=self.call_sid, gen=gen, tools=[n for n, _ in calls],
                                   early=len(ready))
                         if ready:
@@ -1012,7 +1131,8 @@ class CallSession:
                     self._drop_early()
                 tools = (lambda name, args, c=turn_ctx, g=gen: self._guarded_tool(c, g, name, args)) \
                     if self.tool_ctx else None
-                window = [Turn(t.role, fiction.to_fiction(t.text)) for t in self._window()]
+                window = [Turn(t.role, fiction.to_fiction(self._without_private(t.text))) for t in self._window()]
+                ON_BACKUP.set(lambda: self.event("backup_model", turn=turn) if gen == self.generation else None)
                 async for chunk in self.llm.stream(fiction.to_fiction(system), window, tools):
                     if gen != self.generation:
                         return
@@ -1045,6 +1165,11 @@ class CallSession:
             nudger.cancel()
 
     # ---------------- limits & shutdown ----------------
+
+    async def back_after_restart(self) -> None:
+        """The server is new and knows only what the database kept. Say so, and don't pretend otherwise."""
+        names = " and ".join(NAMES[s] for s in self.recent_symbols[:2] if s in NAMES)
+        await self._say(line("cut_off_stock").format(stocks=names) if names else line("cut_off"))
 
     async def call_timer(self) -> None:
         await asyncio.sleep(self.max_seconds)

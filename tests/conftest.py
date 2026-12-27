@@ -1,5 +1,7 @@
 import asyncio
+import faulthandler
 import os
+import sys
 import tempfile
 from types import SimpleNamespace
 
@@ -30,7 +32,11 @@ from app.config import Settings, get_settings  # noqa: E402
 
 Settings.model_config["env_file"] = None      # never the real .env (see test_isolation.py)
 
+from app import live  # noqa: E402
 from app.main import create_app  # noqa: E402
+from app.voice.session import SESSIONS  # noqa: E402
+from app.voice.ws import ACTIVE  # noqa: E402
+from app.worker.alert_watcher import OWNER_ON_LINE, USERS_ON_LINE  # noqa: E402
 
 ACCOUNT = os.environ["TWILIO_ACCOUNT_SID"]
 
@@ -63,6 +69,8 @@ class FakeCalls:
 @pytest.fixture
 def app():
     get_settings.cache_clear()
+    for left in (SESSIONS, ACTIVE, live.CALLS, OWNER_ON_LINE, USERS_ON_LINE):
+        left.clear()                          # calls of an earlier test, whose server is gone
     a = create_app()
     a.state.llm = FakeLLM()
     a.state.twilio = SimpleNamespace(calls=FakeCalls())
@@ -73,6 +81,9 @@ def app():
 def client(app):
     with TestClient(app) as c:
         yield c
+        # pytest switches its own hang guard off once a test has failed, and a failed test may have left a socket open.
+        faulthandler.dump_traceback_later(60, exit=True, file=sys.__stderr__)
+    faulthandler.cancel_dump_traceback_later()
 
 
 def sign(url: str, params: dict) -> str:

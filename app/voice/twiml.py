@@ -1,5 +1,7 @@
 """TwiML builders. Always generated with the Twilio SDK so special characters are escaped."""
-from twilio.twiml.voice_response import Connect, VoiceResponse
+from collections import OrderedDict
+
+from twilio.twiml.voice_response import Connect, Language, VoiceResponse
 
 from app import fiction
 from app.config import get_settings
@@ -19,7 +21,19 @@ def stt_hints() -> str:
     return ", ".join(dict.fromkeys(words))
 
 
-def relay_twiml(greeting: str, params: dict[str, str], greeting_interruptible: str = "any") -> str:
+NOT_CONNECTED: OrderedDict[str, tuple] = OrderedDict()   # call_sid -> how its conversation was asked for
+
+
+def remember(call_sid: str, greeting: str, params: dict[str, str], greeting_interruptible: str) -> None:
+    """Until the conversation connects (then ws.py forgets it): if Twilio can't start it, /voice/ended
+    asks once more without the newest settings, so a setting Twilio refuses never costs a call."""
+    NOT_CONNECTED[call_sid] = (greeting, params, greeting_interruptible)
+    while len(NOT_CONNECTED) > 200:
+        NOT_CONNECTED.popitem(last=False)
+
+
+def relay_twiml(greeting: str, params: dict[str, str], greeting_interruptible: str = "any",
+                basic: bool = False) -> str:
     """greeting_interruptible="none" on outbound calls: people answer with "Hello?",
     which would otherwise cut off the first sentence that says why we called."""
     s = get_settings()
@@ -36,6 +50,11 @@ def relay_twiml(greeting: str, params: dict[str, str], greeting_interruptible: s
     events = (["speaker-events"] if s.silence_seconds else []) + (["tokens-played"] if s.report_tokens_played else [])
     if events:
         extra["events"] = " ".join(events)
+    if s.turn_detection and not basic:
+        extra["turn_detection"] = True
+        extra["turn_min_silence"] = s.turn_min_silence_ms
+    if s.application_reconnect and not basic:
+        extra["application_reconnect"] = True
     relay = connect.conversation_relay(
         url=s.ws_url,
         welcome_greeting=greeting,
@@ -46,6 +65,8 @@ def relay_twiml(greeting: str, params: dict[str, str], greeting_interruptible: s
         **extra,
         dtmf_detection=True,          # keypad: 1 = yes, 2 = no (see CallSession.on_dtmf)
     )
+    if s.speech_failover and not basic:
+        relay.failover().append(Language(code="en-US"))   # no provider named: Twilio picks its own backup
     for name, value in params.items():  # delivered as customParameters in the setup message
         relay.parameter(name=name, value=value)
     vr.append(connect)

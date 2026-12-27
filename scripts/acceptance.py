@@ -96,13 +96,14 @@ class Phone:
         sig = "forged" if forged else self.sign.compute_signature(url, form)
         return call_sid, await self.http.post(url, data=form, headers={"X-Twilio-Signature": sig})
 
-    async def connect(self, call_sid: str, frm: str, twiml: str) -> Relay:
+    async def connect(self, call_sid: str, frm: str, twiml: str, back: bool = False) -> Relay:
         url = relay_url(twiml)
         if not url:
             raise RuntimeError("the server didn't start a conversation (daily call limit reached?): " + twiml[:160])
         ws = await websockets.connect(url, open_timeout=15, additional_headers={
             "x-twilio-signature": self.sign.compute_signature(url, {})})
-        await ws.send(json.dumps({"type": "setup", "callSid": call_sid, "accountSid": self.sid, "from": frm}))
+        await ws.send(json.dumps({"type": "setup", "callSid": call_sid, "accountSid": self.sid, "from": frm,
+                                  **({"connectionType": "reconnect", "reconnectAttempt": 1} if back else {})}))
         report = Report()
         report.log = report.lines.append            # the transcript goes to the report file only
         return Relay(ws, report)
@@ -260,9 +261,26 @@ async def after_the_call(r: Results, p: Phone, cfg: dict, env: dict, sid: str, f
         mine, guess = await captions(p.pass_["captions"]), await captions(web.removeprefix("client:"))
         r.add("C7", "The browser page gets captions of its own call, and nobody else does",
               any(x["who"] == "caller" and "Call my phone" in x["text"] for x in mine) and guess == [], f"{len(mine)} lines")
+        techs = [x["text"] for x in mine if x["who"] == "tech"]
+        r.add("C8", "'Behind the scenes' shows what the app does, never a stock or a code",
+              bool(techs) and not re.search(r"Nvidia|NVDA|\d{6}", " ".join(techs)), " / ".join(techs))
     else:
         r.add("C7", "The browser page gets captions of its own call, and nobody else does", None, "no browser call token today")
     r.add("C5", "A browser caller is told to use a real phone for alert calls", "phone" in a and "?" not in a.split(".")[0], a)
+    a = await c.say("How do I know it's really you?")
+    r.add("C9", "Safe words are never told to someone who calls in", "only on calls I place" in a and "words are" not in a, a)
+    a = await c.say("Alert me if Tesla drops another 2 percent")
+    r.add("C10", "'Another 2 percent' becomes a price, and is read back first",
+          "Tesla" in a and "or less" in a and a.endswith("Should I save that?"), a)
+    c.ws.transport.abort()                                  # the connection breaks, as if the network did
+    await asyncio.sleep(1.0)
+    try:
+        c = await p.connect(sid3, web, res.text, back=True)
+        a = await c.say("No")
+        r.add("C11", "After a broken connection the same call goes on, with its question still open",
+              a.startswith("Okay, I won't make that change"), a)
+    except Exception as e:  # noqa: BLE001
+        r.add("C11", "After a broken connection the same call goes on, with its question still open", False, type(e).__name__)
     a = await c.say("Goodbye")
     r.add("C6", "'Goodbye' ends the call at once", a.endswith("Goodbye!"), a)
     await c.ws.close()
@@ -285,6 +303,7 @@ async def submission(r: Results, http: httpx.AsyncClient, repo: str, cfg: dict) 
              "hang up: the alert call comes within about 30 seconds")
     r.manual("M2", "Sound and interrupting", "on that call ask 'Why did it move?' and talk over the answer: it stops at once")
     r.manual("M3", "Pressing 9 on an alert call stops the calls", "the agent confirms, and no more calls come")
+    r.manual("M7", "A pause in the middle of a sentence", "say 'How is...', wait a second, then 'Nvidia doing?': it lets you finish")
     r.manual("M4", "Browser call", "open /call, press Start call, allow the microphone, and talk")
     r.manual("M5", "Demo video", "under 3 minutes, public on YouTube, recorded with made-up company names")
     r.manual("M6", "The server stays up until the judging ends (February 16)", "the Railway trial ends before that: choose a plan")

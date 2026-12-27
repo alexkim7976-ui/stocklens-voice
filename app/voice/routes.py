@@ -14,14 +14,16 @@ from app.privacy import PhoneNumber
 from app.market.mock import BASE, STOCKS
 from app.security import require_admin, require_twilio_form
 from app.voice.outbound import OutboundError, place_call
+from app.voice.ws import call_is_over
 from app.voice.session import GREETINGS, OPENINGS, SESSIONS, judge_greeting, resume_greeting
-from app.voice.twiml import ask_for_code, hangup, relay_twiml, say_and_hangup
+from app.voice.twiml import NOT_CONNECTED, ask_for_code, hangup, relay_twiml, remember, say_and_hangup
 from app.worker import briefing
 from app.worker.alert_watcher import alert_greeting, check_once
 
 router = APIRouter()
 log = logging.getLogger("voice")
 DAY = 86_400
+FINAL = {"completed", "busy", "failed", "no-answer", "canceled"}
 GATE_PER_PHONE_PER_DAY = 5      # so one phone can't use up the judges' door
 
 
@@ -39,6 +41,12 @@ def vouched_for(form: dict) -> bool:
     really holds the number. Calls from abroad and many VoIP calls carry no such proof."""
     return not caller_of(form).is_browser and re.fullmatch(r"TN-Validation-Passed(-Diverted|-Passthrough)?-A(-Diverted|-Passthrough)?",
                         form.get("StirVerstat", "")) is not None
+
+
+def talk(call_sid: str, greeting: str, params: dict[str, str], greeting_interruptible: str = "any") -> Response:
+    """Start the conversation."""
+    remember(call_sid, greeting, params, greeting_interruptible)
+    return xml(relay_twiml(greeting, params, greeting_interruptible))
 
 
 def xml(body: str) -> Response:
@@ -81,7 +89,7 @@ async def incoming(form: dict = Depends(require_twilio_form)):
     if caller.is_browser:
         live.expect(call_sid, live.captions_key(caller.e164.removeprefix("client:")))
     log_event(log, "inbound_call", call=call_sid, caller=caller.masked, mode=mode)
-    return xml(relay_twiml(resume_greeting(resumed) if resumed else GREETINGS[mode], {"mode": mode}))
+    return talk(call_sid, resume_greeting(resumed) if resumed else GREETINGS[mode], {"mode": mode})
 
 
 @router.post("/voice/judge-gate")
@@ -98,7 +106,7 @@ async def judge_gate(request: Request, form: dict = Depends(require_twilio_form)
         return xml(say_and_hangup(line("gate_closed")))
     await db.register_call(call_sid, "inbound", "judge_inbound", attested=vouched_for(form))
     log_event(log, "judge_let_in", call=call_sid)
-    return xml(relay_twiml(await judge_greeting(caller, _twilio_client(request)), {"mode": "judge_inbound"}))
+    return talk(call_sid, await judge_greeting(caller, _twilio_client(request)), {"mode": "judge_inbound"})
 
 
 # ---------------- outbound ----------------
@@ -138,14 +146,14 @@ async def outbound_answer(job: str = "", form: dict = Depends(require_twilio_for
         # Twilio is still deciding whether a person picked up: say who is calling now, and the rest
         # when /voice/answered-by knows.
         await db.start_screening(call_sid)
-        return xml(relay_twiml(OPENINGS[mode], {"mode": mode}, greeting_interruptible="none"))
+        return talk(call_sid, OPENINGS[mode], {"mode": mode}, greeting_interruptible="none")
     if mode in ("alert", "guest_alert"):
         greeting = alert_greeting(info["context"])
     elif mode == "briefing":
         greeting = briefing.briefing_greeting(info["context"])
     else:
         greeting = GREETINGS["outbound_test"]
-    return xml(relay_twiml(greeting, {"mode": mode}, greeting_interruptible="none"))
+    return talk(call_sid, greeting, {"mode": mode}, greeting_interruptible="none")
 
 
 @router.post("/voice/answered-by", status_code=204)
@@ -169,6 +177,8 @@ async def answered_by(job: str = "", form: dict = Depends(require_twilio_form)):
 async def status(job: str = "", form: dict = Depends(require_twilio_form)):
     s = get_settings()
     final = form.get("CallStatus", "")
+    if final in FINAL and form.get("AccountSid", s.twilio_account_sid) == s.twilio_account_sid:
+        await call_is_over(form.get("CallSid", ""))
     info = await db.get_job(job) if job else None
     if info is not None:
         answered = info["state"] == "answered"      # a person picked up (not voicemail, not no-answer)
@@ -269,5 +279,16 @@ async def demo_alert(request: Request, symbol: str = Body(...), change_pct: floa
 
 @router.post("/voice/ended")
 async def ended(form: dict = Depends(require_twilio_form)):
-    # Reached after ConversationRelay ends (we sent "end" or the session closed).
-    return xml(hangup())
+    """Reached after the conversation ends: we said goodbye, the caller hung up, or it broke down."""
+    call_sid = form.get("CallSid", "")
+    if form.get("AccountSid") != get_settings().twilio_account_sid:
+        return xml(hangup())
+    await call_is_over(call_sid)
+    never_connected = NOT_CONNECTED.pop(call_sid, None)
+    if form.get("SessionStatus") != "failed":
+        return xml(hangup())
+    log.warning("conversation failed call=%s connected=%s code=%s", call_sid, never_connected is None,
+                re.sub(r"\D", "", form.get("ErrorCode", ""))[:6])
+    if never_connected is not None:
+        return xml(relay_twiml(*never_connected, basic=True))       # once: it is not remembered again
+    return xml(say_and_hangup(line("lost")))

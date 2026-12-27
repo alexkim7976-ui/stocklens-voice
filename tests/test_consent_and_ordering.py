@@ -147,7 +147,7 @@ def test_greeting_the_caller_hears_is_the_one_the_model_is_told(client, app, own
     ctx = asyncio.run(db.get_job(job))["context"]
     heard = alert_greeting(ctx)
     assert f'welcomeGreeting="{heard}"' in twiml
-    assert len(heard.split()) <= 30
+    assert len(heard.split()) <= 40          # only when Twilio decided "person?" before asking us; see test_only_this_stock
     s = CallSession(None, "CAx", "alert", app.state.llm, user_id=1, can_call=True,
                     greeting=heard, extra_note=alert_note(ctx), recent_symbols=["NVDA"])
     assert f'already heard: "{heard}"' in s.system

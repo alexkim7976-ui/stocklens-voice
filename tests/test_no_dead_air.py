@@ -111,7 +111,8 @@ def test_a_person_hears_the_details_after_the_verdict(client, app, owner_alert, 
     time.sleep(0.05)
     p.verdict(verdict)
     a = p.reply()
-    assert a.startswith("In simulated data, Nvidia is down 7 percent"), a      # who is calling was said already
+    assert "In simulated data, Nvidia is down 7 percent" in a and "demo alert" not in a, a   # who is calling was said already
+    assert a.startswith("Your safe words are" if verdict == "human" else "To check that it's really me"), a
     p.send(type="prompt", voicePrompt="Tell me more", last=True)
     assert p.reply()                                                          # and the conversation goes on
     p.over()

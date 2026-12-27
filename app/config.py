@@ -70,6 +70,14 @@ class Settings(BaseSettings):
     ignore_backchannel: bool = True
     echo_prompt_filtering: bool = True
     report_tokens_played: bool = True
+    # Whether the caller is finished is decided from what they said, not only from the silence, so a pause in
+    # the middle of a sentence isn't taken for the end. The minimum silence is Twilio's own default.
+    turn_detection: bool = True
+    turn_min_silence_ms: int = 300
+    # If the connection between Twilio and this server breaks, the phone call stays up and comes back
+    # (app/voice/ws.py), and a backup takes over if the voice or the speech recognition is down.
+    application_reconnect: bool = True
+    speech_failover: bool = True
     interrupt_sensitivity: str = "high"   # high | medium | low (Twilio's default is high)
 
     # Faster first words: Twilio sends the caller's words while they are still talking, and the
@@ -167,6 +175,8 @@ class Settings(BaseSettings):
             raise ValueError("JUDGE_CODE must be 6 digits")
         if self.interrupt_sensitivity not in ("high", "medium", "low"):
             raise ValueError("INTERRUPT_SENSITIVITY must be high, medium or low")
+        if not 100 <= self.turn_min_silence_ms <= 1700:       # Twilio: at most 300 ms under its 2-second limit
+            raise ValueError("TURN_MIN_SILENCE_MS must be 100 to 1700")
         web = (self.twilio_api_key_sid, self.twilio_api_key_secret, self.twilio_twiml_app_sid)
         if any(web) and not all(web):
             raise ValueError("browser calls need TWILIO_API_KEY_SID, TWILIO_API_KEY_SECRET and TWILIO_TWIML_APP_SID")

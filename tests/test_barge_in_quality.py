@@ -7,6 +7,7 @@
   never the text) until a real call shows the format."""
 import asyncio
 import json
+import time
 
 from app import db
 from app.config import get_settings
@@ -87,6 +88,9 @@ def test_info_messages_are_counted_on_the_session(client, app):
     voice_ws.CallSession.metrics = spy
     try:
         _call(client, "CAinfo2", [{"type": "info", "name": "tokensPlayed", "value": "x"}] * 3)
+        end = time.monotonic() + 5
+        while not seen and time.monotonic() < end:
+            time.sleep(0.01)
     finally:
         voice_ws.CallSession.metrics = real
     assert seen.get("info_messages") == {"tokensPlayed": 3}

@@ -228,11 +228,12 @@ class Relay:
         self.ws, self.tokens = ws, []
 
     @classmethod
-    async def open(cls, call_sid, mode, signed=True, frm=""):
+    async def open(cls, call_sid, mode, signed=True, frm="", back=False):
         url = f"ws://127.0.0.1:{PORT}/ws"
         sig = SIGN.compute_signature(url, {}) if signed else "bad"
         ws = await websockets.connect(url, additional_headers={"x-twilio-signature": sig})
         await ws.send(json.dumps({"type": "setup", "callSid": call_sid, "accountSid": ACCOUNT, "from": frm,
+                                  **({"connectionType": "reconnect", "reconnectAttempt": 1} if back else {}),
                                   "customParameters": {"mode": mode}}))
         return cls(ws)
 
@@ -387,9 +388,23 @@ async def owner_and_alert_call(http, fake):
     check("an AI assistant" in opening and "Nvidia" not in opening, "the call speaks at pickup, with nothing private yet")
     c, a = await person_hears(http, job, sid, "alert")
     check("Nvidia is down 6.2 percent today, past your 5 percent alert" in a, f"a person hears why it called: {a!r}")
+    words = a.split("Your safe words are ")[1].split(".")[0] if a.startswith("Your safe words are ") else ""
+    check(len(words.split()) == 2, "it proves itself first, with this owner's safe words")
+    check("this stock" in a and "the S and P 500 is" in a and a.endswith("Want the details?"),
+          "it says by itself whether the whole market moved too")
+    a = await c.say("How do I know it's really you?")
+    check(words in a and "never ask for money" in a, f"asked again, it says the same safe words: {a!r}")
     a = await c.say("Yes")
     check("NVDA is -6.2%" in a.replace(" percent", "%") or "-6.2" in a or "6.2" in a,
           f"'yes' to the offer gives the market comparison with the same numbers: {a!r}")
+    a = await c.say("Call me again if it drops another 2 percent")
+    check(a.startswith("I can call you again when Nvidia falls another 2 percent, to") and a.endswith("Should I save that?"),
+          f"the next alert, worked out from the price now: {a!r}")
+    c.ws.transport.abort()                                  # the connection breaks; the phone call doesn't
+    await asyncio.sleep(0.5)
+    c = await Relay.open(sid, "alert", back=True)
+    a = await c.say("Yes")
+    check(a.startswith("Done. I'll call you when Nvidia falls to"), f"the call goes on, and the question was still open: {a!r}")
     await c.close()
     await post_signed(http, "/voice/status", {"CallSid": sid, "CallStatus": "completed"}, f"job={job}")
     await asyncio.sleep(6)
