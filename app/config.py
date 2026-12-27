@@ -3,6 +3,7 @@
 The server refuses to start if a required value is missing or if an unsafe
 combination is configured (for example, disabling Twilio signature checks in prod).
 """
+import re
 from functools import lru_cache
 
 import phonenumbers
@@ -70,6 +71,11 @@ class Settings(BaseSettings):
     ignore_backchannel: bool = True
     echo_prompt_filtering: bool = True
     report_tokens_played: bool = True
+    # "Speak slower" (config message during the call): Twilio's own default English voice at 0.8 of its speed.
+    # Format: voice-model-speed_stability_similarity, speed 0.7 to 1.2. Empty VOICE_SLOW switches it off.
+    voice_normal: str = "UgBBYS2sOqTuMpoF3BR0"
+    voice_slow: str = "UgBBYS2sOqTuMpoF3BR0-flash_v2-0.8_1.0_1.0"
+    sounds: bool = True                  # a short sound when something was saved
     # Whether the caller is finished is decided from what they said, not only from the silence, so a pause in
     # the middle of a sentence isn't taken for the end. The minimum silence is Twilio's own default.
     turn_detection: bool = True
@@ -175,6 +181,9 @@ class Settings(BaseSettings):
             raise ValueError("JUDGE_CODE must be 6 digits")
         if self.interrupt_sensitivity not in ("high", "medium", "low"):
             raise ValueError("INTERRUPT_SENSITIVITY must be high, medium or low")
+        if self.voice_slow and not re.fullmatch(r"\w{20}(-(flash|turbo)_v2(_5)?)?-(0\.[7-9]\d?|1\.[01]\d?|1\.20?)(_(0\.\d\d?|1\.00?)){2}",
+                                                 self.voice_slow, re.A):
+            raise ValueError("VOICE_SLOW must look like voiceid-flash_v2-0.8_1.0_1.0 (the v3 and v4 models have no speed)")
         if not 100 <= self.turn_min_silence_ms <= 1700:       # Twilio: at most 300 ms under its 2-second limit
             raise ValueError("TURN_MIN_SILENCE_MS must be 100 to 1700")
         web = (self.twilio_api_key_sid, self.twilio_api_key_secret, self.twilio_twiml_app_sid)

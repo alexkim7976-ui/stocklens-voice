@@ -24,16 +24,16 @@ def stt_hints() -> str:
 NOT_CONNECTED: OrderedDict[str, tuple] = OrderedDict()   # call_sid -> how its conversation was asked for
 
 
-def remember(call_sid: str, greeting: str, params: dict[str, str], greeting_interruptible: str) -> None:
+def remember(call_sid: str, greeting: str, params: dict[str, str], greeting_interruptible: str, slow: bool = False) -> None:
     """Until the conversation connects (then ws.py forgets it): if Twilio can't start it, /voice/ended
     asks once more without the newest settings, so a setting Twilio refuses never costs a call."""
-    NOT_CONNECTED[call_sid] = (greeting, params, greeting_interruptible)
+    NOT_CONNECTED[call_sid] = (greeting, params, greeting_interruptible, slow)
     while len(NOT_CONNECTED) > 200:
         NOT_CONNECTED.popitem(last=False)
 
 
 def relay_twiml(greeting: str, params: dict[str, str], greeting_interruptible: str = "any",
-                basic: bool = False) -> str:
+                slow: bool = False, basic: bool = False) -> str:
     """greeting_interruptible="none" on outbound calls: people answer with "Hello?",
     which would otherwise cut off the first sentence that says why we called."""
     s = get_settings()
@@ -50,6 +50,8 @@ def relay_twiml(greeting: str, params: dict[str, str], greeting_interruptible: s
     events = (["speaker-events"] if s.silence_seconds else []) + (["tokens-played"] if s.report_tokens_played else [])
     if events:
         extra["events"] = " ".join(events)
+    if slow and s.voice_slow and not basic:
+        extra["tts_provider"], extra["voice"] = "ElevenLabs", s.voice_slow
     if s.turn_detection and not basic:
         extra["turn_detection"] = True
         extra["turn_min_silence"] = s.turn_min_silence_ms

@@ -198,6 +198,8 @@ async def _start(ws: WebSocket, setup: dict, call: dict, after_restart: bool = F
     if call["mode"] in OWNER_MODES:
         await session.apply_prefs(user_id)
     session.call = call
+    if call["direction"] == "outbound":
+        session.slow = bool((await db.person_prefs(user_id))["slow"])
     if after_restart:
         session.max_seconds = max(0, session.max_seconds - (time.time() - call["created_at"]))
     if call["mode"] == "judge_inbound" and not after_restart:           # the code was typed at /voice/judge-gate
@@ -271,6 +273,7 @@ async def _listen(session: CallSession, ws: WebSocket) -> None:
                     USERS_ON_LINE.add(user_id)
             elif kind == "error":
                 log.warning("relay error call=%s: %s", call_sid, str(msg.get("description"))[:300])
+                await session.on_error(str(msg.get("description"))[:300])
             # setup repeats and info messages are ignored
     except WebSocketDisconnect as e:
         if (session.ws is ws and e.code in RECONNECT_CODES and not session.ending and not session.finished
@@ -306,6 +309,8 @@ async def finish(session: CallSession) -> None:
     if current:
         await db.finish_call(call_sid, m["turns"], m["interrupts"], m["p50"], m["p95"], m["end_reason"],
                              prefetch_hits=m["prefetch_hits"])
+        if session._trusted and m["turns"] and session.user_id is not None:
+            await db.save_last_call(session.user_id, time.time())            # "what did I miss?" counts from here
         # Only a call that just stopped is worth picking up, not one that said goodbye.
         dropped = m["end_reason"] == "caller_hangup" and m["turns"] > 0
         await db.close_resume(call_sid, list(dict.fromkeys(reversed(session.discussed)))[:2] if dropped else [],

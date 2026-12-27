@@ -38,6 +38,8 @@ Google Gemini and FastAPI.
 | (on any call) "Call me again if it drops another 2 percent." | Works out the price from the price now, reads it back, and saves it after your yes |
 | (on an alert call) "How do I know it's really you?" | Your two safe words (see below), and what this agent never asks for |
 | "How much does Nvidia usually move?" | The typical day and how often 1, 2, 3 and 5 percent were reached in 60 simulated days, to help pick an alert level. Facts, never a recommendation |
+| "Speak slower." | The voice itself slows down and says the last answer again. On an alert call it is kept for the next one. "Normal speed" undoes it |
+| (on an alert call) "What did I miss?" | Alerts that went off since you last talked, whether the call reached you, and the biggest moves now |
 | "Explain that simply." | The last answer again in everyday words, and simple words for the rest of the call |
 | "Call my phone." | Real alert calls on your own phone, after a texted code (see below). "Stop calling me" ends them |
 | "Goodbye." | The server says goodbye and ends the call |
@@ -132,6 +134,16 @@ by itself, because there is no phone to call back.
   restarted and Twilio still reaches it, the agent says it was cut off, remembers the stock, and treats nothing as agreed. If the
   voice or the speech recognition is down, `<Failover>` lets Twilio switch to a backup. If Twilio can't start a conversation with
   these settings, the server asks once more without them.
+- **Speak slower.** ConversationRelay's `config` message changes the voice during the call (`VOICE_SLOW`, Twilio's default voice at 0.8
+  of its speed). If Twilio refuses, the agent says that it can't, instead of pretending.
+- **When it doesn't understand.** After "I didn't catch that" twice in a row, it stops asking and offers three keys to press and
+  an example to say. Someone who asks twice to hear an answer again is told about the slower voice.
+- **A sound for "saved".** A third of a second, made by `app/sounds.py` with arithmetic, sent with ConversationRelay's `play`
+  message right before "Done". `SOUNDS=false` switches it off.
+- **What did I miss?** Worked out from the saved alerts and today's moves, without the model. Earlier calls are mentioned only on
+  calls we placed or after the code or PIN, because a caller ID can be faked.
+- **Keep the conversation.** After a browser call, a button saves the captions as a text file on the visitor's own device. The
+  page makes the file itself; the server never gets or keeps it.
 - **Call me back later.** On an alert call, "call me back in 10 minutes" (2 minutes to 3 hours) books one more call to the
   same phone. It counts toward the same daily limits, a guest is not called at night, and "stop calling me" cancels it.
 - **Many calls at once.** `./test.sh load 100` starts 100 calls at the same moment on this computer and checks that nobody
@@ -248,7 +260,7 @@ repository secrets).
 | `scripts/e2e_fake_phone.py` | Starts the real server and plays Twilio's part end to end: signed webhooks, the WebSocket, barge-in, consent, an alert call placed by the background watcher, lost-reply handling. No keys or network needed |
 | `scripts/ws_simulator.py` | Acts like Twilio ConversationRelay, so you can test conversations without a phone |
 | `scripts/gemini_smoke.py` | Checks your Gemini key and model, and prints the time to first token |
-| `scripts/attack_local.py` | Used by `./test.sh attack`. Starts a private copy with a pretend Twilio and attacks it 44 ways, including a language model under an attacker's control; lists what got through |
+| `scripts/attack_local.py` | Used by `./test.sh attack`. Starts a private copy with a pretend Twilio and attacks it 45 ways, including a language model under an attacker's control; lists what got through |
 | `scripts/thinking_check.py` | Used by `./test.sh thinking`. Compares Gemini thinking settings: time to first words, hidden reasoning, empty replies |
 | `scripts/call_me.py` | Asks the deployed server to call `OWNER_PHONE` |
 | `scripts/demo_alert.py NVDA -6.2` | Sets a market event and runs the watcher now, so the alert call arrives immediately |

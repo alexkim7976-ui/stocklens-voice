@@ -92,6 +92,8 @@ def test_old_calls_fall_out_of_the_window(client):
 
     def backdate(conn):
         with db.tx(conn):
+            for t in ("call_events", "calls"):                 # the list shows 50 calls, and other tests make many
+                conn.execute(f"DELETE FROM {t}")
             conn.execute("INSERT OR IGNORE INTO calls (call_sid, direction, mode, created_at) VALUES (?, 'inbound', "
                          "'inbound', ?)", (sid, time.time() - 9 * 86_400))
     asyncio.run(db.run(backdate))

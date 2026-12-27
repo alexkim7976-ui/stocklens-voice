@@ -166,8 +166,8 @@ def test_dtmf_message_over_the_real_websocket_saves(client, app):
         text = ""
         while True:
             msg = ws.receive_json()
-            text += msg["token"]
-            if msg["last"]:
+            text += msg.get("token", "")                       # the sound before "Done" has none
+            if msg.get("last"):
                 return text
 
     with client.websocket_connect("/ws", headers={"x-twilio-signature": sign("wss://example.test/ws", {})}) as ws:

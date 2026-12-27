@@ -10,7 +10,7 @@ from twilio.rest import Client
 from app import db
 from app.agent.llm import GeminiLLM
 from app.agent.tools import declarations
-from app import dashboard, landing, privacypage, status, webcall
+from app import dashboard, landing, privacypage, sounds, status, webcall
 from app.config import get_settings
 from app.limits import RequestGuard
 from app.logutil import setup_logging
@@ -47,6 +47,7 @@ async def lifespan(app: FastAPI):
 def create_app() -> FastAPI:
     app = FastAPI(title="StockLens Voice", docs_url=None, redoc_url=None, openapi_url=None,
                   lifespan=lifespan)
+    app.include_router(sounds.router)
     app.include_router(voice_routes.router)
     app.include_router(voice_ws.router)
     app.include_router(dashboard.router)

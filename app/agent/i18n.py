@@ -34,6 +34,17 @@ LINES = {
     "call_later_range": "I can call back in anything from 2 minutes to 3 hours. How long should I wait?",
     "call_later_night": "That would be at night where you are, so I can't call then. Would you like to hear it now?",
     "call_later_limit": "I've already used this phone's calls for today, so I can't call back. Would you like to hear it now?",
+    "menu": ("Let's use the keypad. Press 1 for the market today, 2 for {stock}, or 3 for an alert if {stock} drops 5 "
+             "percent. Or ask me, like this: how is {other} doing?"),
+    "too_fast": "If I'm too fast, say: slow down. Here it is again. ",
+    "missed_unknown": "I can look back only on calls I place to you, because anyone can fake a caller ID.",
+    "missed_none": "{since}, no {other}alert went off.",
+    "missed_one": "{since}: your {stock} alert went off, {reached}.",
+    "missed_many": "{since}: {n} alerts went off, {reached}: {stocks}.",
+    "slower": "Okay, slower.",
+    "slower_already": "I'm already speaking as slowly as I can.",
+    "slower_cannot": "Sorry, I can't change my speed on this call. I'll keep my sentences short, and you can say: say that again.",
+    "normal_speed": "Okay, back to normal speed. What would you like to know?",
     "plain_on": "Okay, simple words from now on. What would you like to know?",
     "plain_off": "Okay, back to normal. What would you like to know?",
     "code_sent": ("I texted a six digit code to this phone. Enter it on your keypad to agree to automated alert calls "

@@ -32,9 +32,13 @@ def words(kind: str, d: dict) -> str | None:
     if kind == "confirmation":
         return {"committed": "The server itself heard a clear yes, so it went ahead",
                 "cancelled": "The server itself heard a no: nothing was saved"}.get(d["status"], "Nothing was saved")
+    if kind == "slower":
+        return "The voice itself is slower now" if d["on"] else "The voice is back to its normal speed"
     if kind == "plain_words":
         return "Everyday words are on for this call" if d["on"] else "Everyday words are off"
     return {
+        "catch_up": "Worked out from the saved alerts and today's moves, without the model",
+        "menu": "Not understood twice in a row, so it offers the keypad instead of asking again",
         "proposed": "Nothing is saved yet: it waits for your yes",
         "interrupt": "You cut in: the voice stopped, and the model is told only the part you heard",
         "slow": "The model is slow, so the app says something instead of leaving you in silence",

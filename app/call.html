@@ -24,6 +24,7 @@
   #go.live { background:var(--stop); border-color:var(--stop); }
   #state { min-height:1.5em; margin:12px 0 0; }
   #mute { width:100%; margin-top:16px; }
+  #save { width:100%; margin:4px 0 12px; }
   .keys { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; } #keys h2 { margin-top:0; }
   .keys button { font-size:18px; } .keys small { font-weight:400; color:var(--muted); }
   #log { margin:0 0 8px; max-height:300px; overflow-y:auto; padding:12px 16px; }
@@ -52,7 +53,10 @@
     <h2 id="ch">Captions</h2>
     <div id="log" class="card" role="log" aria-live="polite" tabindex="0"></div>
     <label class="switch"><input type="checkbox" id="behind" checked> Behind the scenes: show what the app is doing</label>
-    <p class="muted">Only you can see these. They stay on this page until you close it.</p>
+    <button type="button" id="save" hidden>Save this conversation</button>
+    <p id="saved" role="status" class="muted" hidden></p>
+    <p class="muted">Only you can see these. They stay on this page until you close it. Saving puts a text file on your own
+      device; nothing is kept on the server.</p>
   </section>
   <div id="keys" class="card" hidden>
     <h2>Keypad</h2>
@@ -74,7 +78,7 @@
   <h2>Things to say</h2>
   <ul>
     <li>How is Nvidia doing?</li><li>Compare Nvidia and AMD.</li><li>What is an ETF?</li>
-    <li>Alert me if Tesla drops 5 percent.</li><li>Explain that simply.</li><li>Say that again. Or just talk over it.</li>
+    <li>Alert me if Tesla drops 5 percent.</li><li>Explain that simply.</li><li>Speak slower.</li><li>Say that again. Or just talk over it.</li>
   </ul>
   <p class="muted">You are talking to an AI. Twilio turns your speech into text and
     __MODEL__ writes the answers; this app keeps no recording or transcript. All prices are simulated.
@@ -94,11 +98,11 @@
     return;
   }
   // Captions: this page's own call, read with a key that only this page was given. Text only, never HTML.
-  let shown = "";
+  let shown = "", said = [], began = null;
   function draw(lines) {
     const now = JSON.stringify(lines);
     if (now === shown) return;
-    shown = now;
+    shown = now; said = lines;
     const log = $("log"), atEnd = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
     lines.forEach((x, i) => {
       let p = log.children[i];
@@ -114,7 +118,8 @@
   }
   $("behind").addEventListener("change", (e) => $("log").classList.toggle("plain", !e.target.checked));
   function watch(key) {
-    $("log").replaceChildren(); shown = ""; $("captions").hidden = false;
+    $("log").replaceChildren(); shown = ""; said = []; began = new Date();
+    $("captions").hidden = false; $("save").hidden = $("saved").hidden = true;
     const ask = async () => {
       try {
         const r = await fetch("/call/captions", { headers: { "X-Captions-Key": key }, cache: "no-store", credentials: "omit" });
@@ -125,7 +130,25 @@
     };
     ask();
   }
+  // The visitor's own copy: made here in the page from what is on the screen. Nothing is sent anywhere.
+  const two = (n) => String(n).padStart(2, "0");
+  const day = (d) => d.getFullYear() + "-" + two(d.getMonth() + 1) + "-" + two(d.getDate());
+  function transcript() {
+    const notes = $("behind").checked;
+    const body = said.filter((x) => notes || x.who !== "tech").map((x) => x.who === "tech" ? "  [" + x.text + "]"
+      : (x.who === "caller" ? "You: " : "StockLens Voice: ") + x.text.trim() + (x.cut ? " (you cut in)" : ""));
+    return ["StockLens Voice, " + day(began) + " " + two(began.getHours()) + ":" + two(began.getMinutes()),
+      "Simulated market data. Information, not investment advice.", "", ...body, ""].join("\r\n");
+  }
+  $("save").addEventListener("click", () => {
+    const a = document.createElement("a"), url = URL.createObjectURL(new Blob([transcript()], { type: "text/plain;charset=utf-8" }));
+    a.href = url; a.download = "stocklens-call-" + day(began) + ".txt";
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    $("saved").textContent = "Your device is saving it as a text file."; $("saved").hidden = false;
+  });
   function idle(text) {
+    $("save").hidden = !said.length;
     call = null; busy = false; clearTimeout(timer);
     if (device) { device.destroy(); device = null; }
     $("go").textContent = "Start call"; $("go").classList.remove("live"); $("go").disabled = false;

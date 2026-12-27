@@ -1041,7 +1041,25 @@ async def safe_words(user_id: int, fresh: str, replace: bool = False) -> str:
     return await run(q)
 
 
+async def person_prefs(user_id: int) -> dict:
+    def q(conn):
+        r = conn.execute("SELECT slow, last_call_at FROM person_prefs WHERE user_id=?", (user_id,)).fetchone()
+        return dict(r) if r else {"slow": 0, "last_call_at": None}
+    return await run(q)
+
+
+async def save_last_call(user_id: int, now: float) -> None:
+    await run(lambda c: c.execute("INSERT INTO person_prefs (user_id, last_call_at) VALUES (?, ?) "
+                                  "ON CONFLICT(user_id) DO UPDATE SET last_call_at=excluded.last_call_at", (user_id, now)))
+
+
+async def save_slow(user_id: int, slow: bool) -> None:
+    await run(lambda c: c.execute("INSERT INTO person_prefs (user_id, slow) VALUES (?, ?) "
+                                  "ON CONFLICT(user_id) DO UPDATE SET slow=excluded.slow", (user_id, int(slow))))
+
+
 def _forget_phone(conn, user_id: int) -> None:
+    conn.execute("DELETE FROM person_prefs WHERE user_id=?", (user_id,))
     conn.execute("DELETE FROM safe_words WHERE user_id=?", (user_id,))
     conn.execute("DELETE FROM alerts WHERE user_id=?", (user_id,))
     conn.execute("DELETE FROM callbacks WHERE user_id=?", (user_id,))
@@ -1059,6 +1077,9 @@ async def verify_phone(user_id: int, phone: str, phone_key: str, now: float, exp
             if old is not None:
                 conn.execute("UPDATE alerts SET user_id=? WHERE user_id=?", (user_id, old["user_id"]))
                 conn.execute("UPDATE OR REPLACE safe_words SET user_id=? WHERE user_id=?", (user_id, old["user_id"]))
+                conn.execute("INSERT OR IGNORE INTO person_prefs (user_id, slow, last_call_at) "
+                             "SELECT ?, slow, last_call_at FROM person_prefs WHERE user_id=?", (user_id, old["user_id"]))
+                conn.execute("DELETE FROM person_prefs WHERE user_id=?", (old["user_id"],))
                 conn.execute("DELETE FROM verified_phones WHERE user_id=?", (old["user_id"],))
             conn.execute("INSERT OR REPLACE INTO verified_phones (user_id, phone, verified_at, expires_at) "
                          "VALUES (?, ?, ?, ?)", (user_id, phone, now, expires_at))
@@ -1123,7 +1144,7 @@ async def purge_old(now: float, days: int) -> None:
             conn.execute("DELETE FROM outbound_jobs WHERE created_at < ? AND state != 'queued' "
                          "AND rowid < (SELECT MAX(rowid) FROM outbound_jobs)", (old,))
             for table in ("alerts", "holdings", "watchlist", "user_events", "operations", "missed_alerts",
-                          "owner_prefs", "scheduled_briefings", "callbacks", "safe_words"):
+                          "owner_prefs", "scheduled_briefings", "callbacks", "safe_words", "person_prefs"):
                 conn.execute(f"DELETE FROM {table} WHERE user_id IN ({guests})", (old,))
             conn.execute(f"DELETE FROM users WHERE id IN ({guests})", (old,))
     await run(q)

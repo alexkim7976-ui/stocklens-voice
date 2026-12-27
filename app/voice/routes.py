@@ -43,10 +43,11 @@ def vouched_for(form: dict) -> bool:
                         form.get("StirVerstat", "")) is not None
 
 
-def talk(call_sid: str, greeting: str, params: dict[str, str], greeting_interruptible: str = "any") -> Response:
+def talk(call_sid: str, greeting: str, params: dict[str, str], greeting_interruptible: str = "any",
+         slow: bool = False) -> Response:
     """Start the conversation."""
-    remember(call_sid, greeting, params, greeting_interruptible)
-    return xml(relay_twiml(greeting, params, greeting_interruptible))
+    remember(call_sid, greeting, params, greeting_interruptible, slow)
+    return xml(relay_twiml(greeting, params, greeting_interruptible, slow))
 
 
 def xml(body: str) -> Response:
@@ -141,19 +142,21 @@ async def outbound_answer(job: str = "", form: dict = Depends(require_twilio_for
         # Never read personal or financial details to a voicemail box.
         return xml(say_and_hangup("Hello, this is StockLens Voice. Goodbye."))
     mode = "guest_alert" if info["context"].get("guest") else info["mode"]
+    person = info["context"]["user_id"] if mode == "guest_alert" else await db.owner_user(s.owner_phone)
+    slow = bool((await db.person_prefs(person))["slow"])            # they asked for it on an earlier call
     await db.register_call(call_sid, "outbound", mode, job_token=job)
     if mode in OPENINGS and s.machine_detection == "Enable" and "AnsweredBy" not in form:
         # Twilio is still deciding whether a person picked up: say who is calling now, and the rest
         # when /voice/answered-by knows.
         await db.start_screening(call_sid)
-        return talk(call_sid, OPENINGS[mode], {"mode": mode}, greeting_interruptible="none")
+        return talk(call_sid, OPENINGS[mode], {"mode": mode}, greeting_interruptible="none", slow=slow)
     if mode in ("alert", "guest_alert"):
         greeting = alert_greeting(info["context"])
     elif mode == "briefing":
         greeting = briefing.briefing_greeting(info["context"])
     else:
         greeting = GREETINGS["outbound_test"]
-    return talk(call_sid, greeting, {"mode": mode}, greeting_interruptible="none")
+    return talk(call_sid, greeting, {"mode": mode}, greeting_interruptible="none", slow=slow)
 
 
 @router.post("/voice/answered-by", status_code=204)

@@ -272,6 +272,11 @@ async def after_the_call(r: Results, p: Phone, cfg: dict, env: dict, sid: str, f
     a = await c.say("Alert me if Tesla drops another 2 percent")
     r.add("C10", "'Another 2 percent' becomes a price, and is read back first",
           "Tesla" in a and "or less" in a and a.endswith("Should I save that?"), a)
+    await c.ws.send(json.dumps({"type": "prompt", "voicePrompt": "Speak slower please", "last": True}))
+    first = json.loads(await asyncio.wait_for(c.ws.recv(), 10))
+    again = await c.reply()
+    r.add("C12", "'Speak slower' changes the voice, says it again, and keeps the question open",
+          first.get("type") == "config" and again == "Okay, slower. " + a, again)
     c.ws.transport.abort()                                  # the connection breaks, as if the network did
     await asyncio.sleep(1.0)
     try:
@@ -281,6 +286,11 @@ async def after_the_call(r: Results, p: Phone, cfg: dict, env: dict, sid: str, f
               a.startswith("Okay, I won't make that change"), a)
     except Exception as e:  # noqa: BLE001
         r.add("C11", "After a broken connection the same call goes on, with its question still open", False, type(e).__name__)
+    a = await c.say("What did I miss?")
+    r.add("C13", "'What did I miss?' tells a caller today's moves, and nothing about earlier calls",
+          "only on calls I place" in a and "In simulated data" in a, a)
+    wav = await p.http.get(f"{p.base}/sounds/saved.wav")
+    r.add("C14", "The sound for 'saved' can be fetched", wav.status_code == 200 and wav.content[:4] == b"RIFF")
     a = await c.say("Goodbye")
     r.add("C6", "'Goodbye' ends the call at once", a.endswith("Goodbye!"), a)
     await c.ws.close()
@@ -304,6 +314,7 @@ async def submission(r: Results, http: httpx.AsyncClient, repo: str, cfg: dict) 
     r.manual("M2", "Sound and interrupting", "on that call ask 'Why did it move?' and talk over the answer: it stops at once")
     r.manual("M3", "Pressing 9 on an alert call stops the calls", "the agent confirms, and no more calls come")
     r.manual("M7", "A pause in the middle of a sentence", "say 'How is...', wait a second, then 'Nvidia doing?': it lets you finish")
+    r.manual("M8", "Sound and speed on a real phone", "say 'Speak slower': the voice slows down. Save an alert: a short sound, then 'Done'")
     r.manual("M4", "Browser call", "open /call, press Start call, allow the microphone, and talk")
     r.manual("M5", "Demo video", "under 3 minutes, public on YouTube, recorded with made-up company names")
     r.manual("M6", "The server stays up until the judging ends (February 16)", "the Railway trial ends before that: choose a plan")

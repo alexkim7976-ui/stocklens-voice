@@ -29,7 +29,7 @@ from app import behind, db, fiction, judges, live, safewords
 from app.agent import confirm
 from app.agent import router as router_mod
 from app.agent.router import find_symbols, plan, prefetch
-from app.market.mock import NAMES, MockMarket
+from app.market.mock import NAMES, STOCKS, MockMarket
 from app.agent.tools import MAX_ALERTS, MAX_HOLDINGS, MAX_WATCHLIST, WRITE_TOOLS, ToolContext, run_tool
 from app.config import get_settings
 from app.logutil import log_event
@@ -86,6 +86,12 @@ ANOTHER_PCT = (1, 50)        # "another N percent", the same range as an ordinar
 _NEWS = re.compile(r"^.*?simulated data.*?[.!?](?= )(?: Press 9[^.]*\.)?")      # why we called, up to its full stop
 SAFE_WORDS_WAIT_S = 1.0
 SAFE_WORDS_SAID = "(The server told the caller their safe words.)"
+BIG_MOVE_PCT = 1.0           # worth a mention in "what did I miss?"
+CATCH_UP_DAYS = 7            # how far back, at most
+SLOW_NOTE = """
+The caller asked you to speak slowly. One short sentence with one fact, two sentences at most."""
+SPEED_ERROR_S = 10.0         # Twilio's refusal of a new voice comes within this time, or it was accepted
+_VOICE_ERROR = re.compile(r"voice|provider|config|parameter|language", re.I)
 PLAIN_NOTE = """
 The caller asked for everyday words, until they say otherwise. One short sentence, two at most, with words a
 twelve-year-old knows. Say what a market word means instead of using it ("the whole market" for an index, "similar
@@ -134,6 +140,19 @@ NUDGE_AFTER_S = (2.5, 8.0)
 NUDGE_LINES = ("slow_1", "slow_2")
 
 SPEAKING_CAP_S = 60.0     # if Twilio's "agent stopped speaking" never arrives
+
+
+_LOST = re.compile(
+    r"\b(?:didn't|did not|couldn't|could not) (?:quite |really )?(?:catch|understand|hear|make out|get that)\b"
+    r"|\b(?:could|can) you (?:please )?(?:repeat|rephrase|say) (?:that|it)\b|\bnot sure (?:what|which)\b", re.I)
+
+
+def not_understood(reply: str) -> bool:
+    """The answer says, in its first sentences, that the caller wasn't understood. (Our own apology for a
+    broken model doesn't count: that is not about the caller.)"""
+    return not reply.startswith(line("fallback")[:24]) and bool(_LOST.search(re.split(r"(?<=[.!?]) ", reply + " ")[0]
+                                                               if not reply.lower().startswith(("sorry", "i'm sorry", "i’m sorry"))
+                                                               else reply[:120]))
 
 
 def speech_seconds(text: str) -> float:
@@ -202,6 +221,11 @@ class CallSession:
         self.judge_digits, self.judge_failures = "", 0
         self.alerts = list(alerts or [])       # what this alert call is about, for "call me back later"
         self.private_words: list[str] = []     # safe words said on this call, kept from the model
+        self.lost = 0                          # answers in a row that said "I didn't catch that"
+        self.repeats = 0                       # times in a row the caller asked to hear it again
+        self.menu: dict[str, str] = {}         # keys that stand for a question, for the very next answer
+        self.tool_gen = -1                     # the last reply that used a tool
+        self.slow, self.can_slow, self.speed_sent = False, bool(s.voice_slow), 0.0      # "speak slower"
         self.plain = False                     # "explain it simply": everyday words for the rest of the call
         self.pressed = False                   # a key was pressed: a person is on the line
         # What "say that again" repeats: the last reply that was finished, or the greeting.
@@ -224,9 +248,11 @@ class CallSession:
         if name in WRITE_TOOLS and gen != self.generation:
             log_event(log, "stale_write_blocked", call=self.call_sid, gen=gen, tool=name)
             return {"error": "reply_cancelled"}
-        t0 = time.perf_counter()
+        t0, self.tool_gen = time.perf_counter(), max(gen, self.tool_gen)
         result = await run_tool(ctx, name, fiction.args_from_fiction(args))
         if gen == self.generation:
+            if name == "confirm_pending" and result.get("status") == "committed":
+                self._chime()
             if result.get("status") == "awaiting_caller_confirmation":
                 self.event("proposed")
             elif name not in WRITE_TOOLS and "error" not in result:
@@ -275,6 +301,14 @@ class CallSession:
         if last:
             live.close_line(self.call_sid)
         self.out.put_nowait((gen, {"type": "text", "token": token, "last": last}))
+
+    def _chime(self, always: bool = False) -> None:
+        """Before "Done": the ear knows it was saved. Dropped, like words, if the caller speaks first."""
+        s = get_settings()
+        if s.sounds:
+            self.event("chime")
+            self.out.put_nowait((None if always else self.generation, {"type": "play", "source": f"{s.public_base_url}/sounds/saved.wav",
+                                                   "interruptible": False}))
 
     # ---------------- history ----------------
 
@@ -326,6 +360,8 @@ class CallSession:
             return
         live.caller(self.call_sid, text)
         text = fiction.from_fiction(text)
+        self.menu = {}
+        self.repeats = self.repeats + 1 if confirm.classify_repeat(text) else 0
         if confirm.classify_judge(text) and self._can_start_tour():
             await self._start_tour()
             return
@@ -346,7 +382,7 @@ class CallSession:
             await self._opt_out()
             return
         if confirm.classify_repeat(text) and self.last_reply:
-            await self._repeat()
+            await self._repeat(line("too_fast") if self.repeats == 2 and self.can_slow and not self.slow else "")
             return
         if self.alerts and (minutes := confirm.classify_call_later(text)) is not None:
             await self._call_later(minutes)
@@ -354,8 +390,16 @@ class CallSession:
         if (wish := confirm.classify_safe_words(text)) is not None and self.user_id is not None:
             await self._safe_words(wish)
             return
+        if (speed := confirm.classify_speed(text)) is not None and (speed == "slow" or self.slow or not self.plain):
+            if speed == "normal" and self.plain:
+                self.plain = False
+            await self._speed(slow=speed == "slow")
+            return
         if (switch := confirm.classify_plain_words(text)) is not None:
             self.plain = switch == "on"
+            if switch == "off" and self.slow:
+                await self._speed(slow=False)
+                return
             self.event("plain_words", on=self.plain)
             if switch == "off" or not (self.turns and confirm.about_the_last_answer(text)):
                 await self._interrupt_with(line("plain_on" if self.plain else "plain_off"))
@@ -409,6 +453,10 @@ class CallSession:
             return
         if (digit or "").strip() == "*" and self._can_start_tour() and not self.ending:
             await self._start_tour()                           # for when "judge demo" isn't understood
+            return
+        if (question := self.menu.get((digit or "").strip())) is not None and not self.ending:
+            self.event("keypad", answer="menu")
+            await self.on_prompt(question)
             return
         word = DTMF_WORDS.get((digit or "").strip())
         if word is None or self.ending:
@@ -551,6 +599,9 @@ class CallSession:
         await db.schedule_callback(self.user_id, self.alerts, due, guest)
         log_event(log, "call_back_requested", call=self.call_sid, minutes=minutes, guest=guest)
         when = f"{minutes} minutes" if minutes % 60 else "an hour" if minutes == 60 else f"{minutes // 60} hours"
+        self.generation += 1
+        await self._stop_current()
+        self._chime(always=True)
         await self.end("call_later", line("call_later").format(when=when))
 
     async def _my_safe_words(self, replace: bool = False) -> str:
@@ -567,7 +618,7 @@ class CallSession:
     async def _safe_words(self, wish: str) -> None:
         """"How do I know it's you?" The words are said only where nobody can fish for them: on a call we
         placed, or on the call where this phone's code (or the owner's PIN) was just typed."""
-        trusted = self.mode in (*OPENINGS, "outbound_test") or self.verified_guest or self.verified_owner
+        trusted = self._trusted
         self.event("safe_words", said=trusted)
         if not trusted:
             await self._interrupt_with(line("safe_words_not_here"))
@@ -650,6 +701,11 @@ class CallSession:
         self.system += "\nThe caller verified this phone: alerts they save now will call it."
         log_event(log, "guest_verified", call=self.call_sid)
         self.event("code", result="ok")
+        self.generation += 1
+        await self._stop_current()
+        self._chime(always=True)
+        if self.slow:
+            await db.save_slow(self.user_id, True)
         learn = line("safe_words_learn").format(words=await self._my_safe_words())
         if self.judge:
             await db.arm_judge_demo(self.user_id, *JUDGE_DEMO, now + JUDGE_DEMO_S)
@@ -835,14 +891,67 @@ class CallSession:
         await self._say(line(key))
         self.last_reply = repeatable                           # "what did you say?" means the real reply
 
-    async def _repeat(self) -> None:
+    @property
+    def _trusted(self) -> bool:
+        """On this call we know who it is: we dialed the phone, or its code or the PIN was typed."""
+        return self.mode in (*OPENINGS, "outbound_test") or self.verified_guest or self.verified_owner
+
+    async def _speed(self, slow: bool) -> None:
+        """"Speak slower" / "normal speed". Twilio changes the voice for the next words we send, so the change
+        goes first. If it refuses, on_error says so."""
+        if slow and not self.can_slow:
+            await self._interrupt_with(line("slower_cannot"))
+            return
+        if slow == self.slow:
+            await self._interrupt_with(line("slower_already") if slow else line("normal_speed"))
+            return
+        self.slow = slow
+        self.event("slower", on=slow)
+        if self._trusted and self.user_id is not None:
+            await db.save_slow(self.user_id, slow)
+        s = get_settings()
+        self.speed_sent = time.monotonic()
+        change = {"type": "config", "language": {"ttsProvider": "ElevenLabs", "voice": s.voice_slow if slow else s.voice_normal}}
+        if slow and self.last_reply:
+            await self._repeat(line("slower") + " ", first=change)
+            return
+        asked = self.last_user_text.text
+        if slow and self.turns and asked and confirm.classify(asked) is None:
+            # Said while the answer was still coming: answer the same question again, slowly. (Never a yes or
+            # a no: those are the caller's to repeat.)
+            self.out.put_nowait((None, change))
+            self._emit(None, line("slower") + " ", False)
+            await self.on_prompt(asked)
+            return
+        self.generation += 1
+        await self._stop_current()
+        self.out.put_nowait((None, change))
+        await self._say(line("slower") + " What would you like to know?" if slow else line("normal_speed"))
+
+    async def on_error(self, description: str) -> None:
+        """Twilio refused something. Only a refused speed matters to the caller: they were told it changed."""
+        if not (self.slow and self.speed_sent and time.monotonic() - self.speed_sent < SPEED_ERROR_S
+                and _VOICE_ERROR.search(description)) or self.ending:
+            return
+        self.slow, self.can_slow = False, False                # not tried again on this call
+        if self._trusted and self.user_id is not None:
+            await db.save_slow(self.user_id, False)
+        self.event("slower", on=False)
+        await self._interrupt_with(line("slower_cannot"))
+
+    async def _repeat(self, lead: str = "", first: dict | None = None) -> None:
         """Say the last finished reply again, word for word. Not a turn, so a question that is open
-        stays open; and if it was cut off before, the caller now hears it in full."""
+        stays open; and if it was cut off before, the caller now hears it in full. `lead` is said before it,
+        `first` is sent before that."""
         self.generation += 1
         await self._stop_current()
         gen, text = self.generation, self.last_reply
         self.event("repeat")
         self.interrupted_turns.discard(self.turns)
+        if first is not None:
+            self.out.put_nowait((None, first))
+        if lead:
+            self._emit(gen, lead, False)
         self.streamed[gen] = text
         self._emit(gen, text, False)
         self._emit(gen, "", True)
@@ -975,9 +1084,64 @@ class CallSession:
         self.event("confirmation", answer=answer, status=status)
         if status == "committed" and op["kind"] == "verify_phone":
             return await self._send_code()
+        if status == "committed" and turn == self.turns:
+            self._chime()
         if status == "committed":
             return confirm.describe(op["kind"], op["payload"], self.tool_ctx.can_call, await self._call_note())
         return confirm.reply(status)
+
+    async def _catch_up(self, text: str) -> str | None:
+        """"What did I miss?" Alerts since we last talked, then the biggest moves now, then one question."""
+        if self.tool_ctx is None or not confirm.classify_catch_up(text):
+            return None
+        self.event("catch_up")
+        now, uid = time.time(), self.user_id
+        scenario = await db.active_overrides(uid)
+        first, mine = line("missed_unknown"), []
+        if self._trusted:
+            last, oldest = (await db.person_prefs(uid))["last_call_at"], now - CATCH_UP_DAYS * DAY
+            known = last is not None and last > oldest
+            about = {a["symbol"] for a in self.alerts}
+            went_off = [r for r in await db.alert_history(uid, last if known else oldest)
+                        if not (r["last_result"] == "answered" and r["symbol"] in about)]
+            since = "Since we last talked" if known else "In the last seven days"
+            names = [NAMES[r["symbol"]] for r in went_off]
+            reached = any(r["last_result"] == "answered" for r in went_off)
+            if not went_off:
+                first = line("missed_none").format(since=since, other="other " if about else "")
+            elif len(went_off) == 1:
+                first = line("missed_one").format(since=since, stock=names[0],
+                                                  reached="and I reached you" if reached else "but my call didn't reach you")
+            else:
+                first = line("missed_many").format(since=since, n=len(went_off), stocks=", ".join(dict.fromkeys(names)),
+                                                   reached="" if reached else "and my calls didn't reach you").replace(", :", ":")
+            await db.mark_missed_heard([m["id"] for m in await db.unheard_missed(uid, oldest)])
+            mine = [*about, *(a["symbol"] for a in await db.list_alerts(uid)), *await db.list_watchlist(uid)]
+        market = MockMarket()
+        quotes = [market.quote(s, scenario) for s in dict.fromkeys(mine or STOCKS)]
+        big = sorted((q for q in quotes if abs(q.change_pct) >= BIG_MOVE_PCT and q.symbol in NAMES),
+                     key=lambda q: -abs(q.change_pct))[:2]
+        if not big:
+            spy = market.quote("SPY", scenario).change_pct
+            return (f"{first} In simulated data there are no big moves today: the S and P 500 is "
+                    f"{'down' if spy < 0 else 'up'} {abs(spy):.1f}%. Anything you'd like to know?")
+        self.recent_symbols = [q.symbol for q in big]
+        self.discussed += self.recent_symbols
+        await self._save_symbols()
+        moves = " and ".join(f"{NAMES[q.symbol]} is {'down' if q.change_pct < 0 else 'up'} {abs(q.change_pct):.1f}%" for q in big)
+        return f"{first} In simulated data, {moves} today. Want to know why {NAMES[big[0].symbol]} moved?"
+
+    async def _offer_keypad(self) -> str:
+        """After the second "I didn't catch that" in a row: another way in, instead of asking a third time."""
+        if self.code_entry or self.judge_entry or self.judge_offer or self._pin_open() or (
+                self.tool_ctx is not None and await db.pending_operation(self.tool_ctx.user_id, self.call_sid) is not None):
+            return ""                                          # the keys mean something else right now
+        stock = next((s for s in self.recent_symbols if s in NAMES and s != "SPY"), "NVDA")
+        other = "AAPL" if stock != "AAPL" else "NVDA"
+        self.menu = {"1": "How is the market today?", "2": clean(f"How is {NAMES[stock]} doing?"),
+                     "3": clean(f"Alert me if {NAMES[stock]} drops 5 percent.")}
+        self.event("menu")
+        return clean(line("menu").format(stock=NAMES[stock], other=NAMES[other]))
 
     async def _save_symbols(self) -> None:
         if self.recent_symbols[:4] != self.saved_symbols:
@@ -1065,13 +1229,14 @@ class CallSession:
 
         nudger = asyncio.create_task(nudge())
         try:
-            direct = await self._answer_pending(text, turn) or await self._another_alert(gen, text, turn)
+            direct = await self._answer_pending(text, turn) or await self._another_alert(gen, text, turn) \
+                or await self._catch_up(text)
             if direct is not None:
                 if gen != self.generation:
                     return
                 finish(clean(direct))
                 return
-            system = self.system + (PLAIN_NOTE if self.plain else "")
+            system = self.system + (PLAIN_NOTE if self.plain else "") + (SLOW_NOTE if self.slow else "")
             if self.tool_ctx is not None:
                 op = await db.pending_operation(self.tool_ctx.user_id, self.call_sid)
                 term = asked_term(text)
@@ -1143,6 +1308,14 @@ class CallSession:
             failed = nothing_said()
             if failed:
                 apologize()
+            elif self.tool_gen != gen and not_understood("".join(sent).strip()):
+                self.lost += 1
+                self.event("not_understood", turn=turn)
+                if self.lost >= 2 and (offer := await self._offer_keypad()) and gen == self.generation:
+                    self.lost = 0
+                    emit(" " + offer)
+            else:
+                self.lost = 0
             self._emit(gen, "", True)
             self.reply_turn[gen] = self._add("assistant", "".join(sent).strip())
             self._spoke("".join(sent).strip())

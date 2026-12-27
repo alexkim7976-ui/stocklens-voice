@@ -195,6 +195,38 @@ def classify_safe_words(text: str | None) -> str | None:
     return "change" if _SAFE_CHANGE.search(t) else "ask" if _SAFE_ASK.search(t) else None
 
 
+_CATCH_UP = re.compile(
+    r"(?:(?:sorry|um|uh|oh|hey|hi|hello|okay|ok|so|please) )*(?:(?:can|could|would|will) you )?(?:please )?"
+    r"(?:(?:what did i|what have i|what'd i|did i|have i) miss(?:ed)?(?: anything| something| much)?|(?:catch|fill) me (?:up|in)|"
+    r"(?:what's|what is|anything) new|(?:what|what's|what has) happened(?= (?:while|since)))"
+    r"(?: (?:today|this week|lately|recently|while i was (?:away|asleep|gone|out|busy|at work|sleeping|driving)|"
+    r"since (?:my last call|last time|we last (?:talked|spoke)|yesterday|the last call)))?(?: (?:please|thanks|thank you))*")
+
+
+def classify_catch_up(text: str | None) -> bool:
+    """"What did I miss?", without a stock's name (that is a question about the stock)."""
+    t = re.sub(r"\s+", " ", re.sub(r"[^a-z' ]", " ", (text or "").lower().replace("’", "'"))).strip()
+    return bool(_CATCH_UP.fullmatch(t))
+
+
+_SOFTENED = (r"(?:(?:sorry|um|uh|oh|hey|okay|ok|no|yes|please|excuse me|wait) )*(?:(?:can|could|would|will) you )?(?:please )?(?:just )?", 
+             r"(?: (?:please|a little|a bit|a little bit|for me|now|again|thanks|thank you|sorry))*")
+_SLOWER = re.compile(
+    _SOFTENED[0] + r"(?:slow(?:er)?(?: it)?(?: down)?|(?:a (?:little|bit|little bit) |more |much )?(?:slower|slowly)|"
+    r"(?:speak|talk|go|say (?:that|it)(?: again)?|repeat (?:that|it)) (?:a (?:little|bit|little bit) )?(?:more slowly|slower|slowly)|"
+    r"(?:(?:you're|you are|that's|that is|it's|this is) )?(?:speaking |talking |going )?(?:way |much |a (?:little|bit) )?too fast(?: for me)?)" + _SOFTENED[1])
+_FASTER = re.compile(
+    _SOFTENED[0] + r"(?:you can )?(?:speed (?:it )?up|(?:speak|talk|go) (?:a (?:little|bit) )?(?:faster|normally)|faster|"
+    r"(?:(?:speak|talk|go)(?: back)? (?:at|to) )?(?:a |the )?normal speed|"
+    r"(?:(?:you're|you are|that's|it's) )?(?:speaking |talking )?(?:way |much )?too slow(?:ly)?)" + _SOFTENED[1])
+
+
+def classify_speed(text: str | None) -> str | None:
+    """"Speak slower" / "normal speed": the whole utterance asks for it, so "did the market slow down" doesn't."""
+    t = re.sub(r"\s+", " ", re.sub(r"[^a-z' ]", " ", (text or "").lower().replace("’", "'"))).strip()
+    return "slow" if t not in ("slow", "slow it") and _SLOWER.fullmatch(t) else "normal" if _FASTER.fullmatch(t) else None
+
+
 _PLAIN_ON = re.compile(
     r"\b(?:simple mode|(?:simple|simpler|easy|easier|plain|everyday) (?:words|english|terms|language)|make (?:it|that) simpler"
     r"|i'm (?:a beginner|new to this)|i am (?:a beginner|new to this)|like i'm (?:five|new|a beginner)"
