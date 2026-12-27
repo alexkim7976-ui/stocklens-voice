@@ -102,6 +102,19 @@ def classify_judge(text: str | None) -> bool:
     return bool(_JUDGE.fullmatch(t))
 
 
+_NO_TEXT = re.compile(
+    r"(?:(?:sorry|um|uh|no|well) )*(?:no (?:text|code|message)|"
+    r"(?:i )?(?:didn't|did not|haven't|have not|never) (?:get|got|receive|received|gotten) (?:the|a|any|your|that|my) "
+    r"(?:text|code|message)|(?:the|my) (?:text|code|message) (?:didn't|did not|hasn't|has not|never) "
+    r"(?:come|came|arrive|arrived|show up)|(?:nothing|it didn't|it never) (?:came|come|arrived|arrive))"
+    r"(?: (?:yet|through|here|please))*")
+
+
+def classify_no_text(text: str | None) -> bool:
+    """The texted code didn't arrive."""
+    return bool(_NO_TEXT.fullmatch(re.sub(r"\s+", " ", re.sub(r"[^a-z' ]", " ", (text or "").lower())).strip()))
+
+
 _OPT_OUT = re.compile(
     r"(?:(?:please|okay|ok|um|uh|hey) )*(?:stop calling me|(?:don't|dont|do not|never) (?:ever )?call me (?:again|any ?more)|"
     r"(?:remove|delete) my (?:phone )?number|unsubscribe(?: me)?|opt (?:me )?out|take me off (?:your|the|this) list)"

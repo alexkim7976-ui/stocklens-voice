@@ -732,6 +732,12 @@ async def reach_more_people(http, fake):
     await c.close()
 
 
+async def keys_on(c, digits) -> str:
+    for d in digits:
+        await c.ws.send(json.dumps({"type": "dtmf", "digit": d}))
+    return await c.reply()
+
+
 async def judge_tour(http, fake):
     print("\n[10] The judges' tour, from the code to the call")
     h = {"Authorization": f"Bearer {ADMIN}"}
@@ -774,6 +780,18 @@ async def judge_tour(http, fake):
     a = await c.say("How is Nvidia?")
     check("6.2" not in a, f"other callers don't see that move: {a!r}")
     await c.close()
+
+    n, web = len(fake.calls.created), "client:web-judge"
+    c = await Relay.open((await _dial(http, web)), "inbound", frm=web)
+    a = await keys_on(c, "*")
+    check("judge code" in a, "the star key starts the tour too")
+    a = await keys_on(c, "730146")
+    check("Nvidia is down 6.2 percent" in a and "on this call" in a, f"a browser judge hears the alert right there: {a!r}")
+    a = await c.say("Yes")
+    check("6.2" in a, f"and the comparison uses the same numbers: {a!r}")
+    await c.close()
+    await asyncio.sleep(6)
+    check(len(fake.calls.created) == n, "and nobody is called")
 
     from app.config import get_settings
     limit, get_settings().inbound_global_per_day = get_settings().inbound_global_per_day, 0

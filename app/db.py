@@ -1126,6 +1126,15 @@ async def arm_judge_demo(user_id: int, symbol: str, change_pct: float, threshold
     await run(q)
 
 
+async def show_judge_market(user_id: int, symbol: str, change_pct: float, expires_at: float) -> None:
+    """The same move, for a tour that ends on the line: no alert is saved and nothing will ring."""
+    def q(conn):
+        with tx(conn):
+            conn.execute("INSERT OR REPLACE INTO user_events (user_id, symbol, change_pct, expires_at, ring_once) "
+                         "VALUES (?, ?, ?, ?, 0)", (user_id, symbol, change_pct, expires_at))
+    await run(q)
+
+
 async def judge_calls_due() -> dict[int, str]:
     """user_id -> stock, for tours whose call hasn't rung yet."""
     def q(conn):

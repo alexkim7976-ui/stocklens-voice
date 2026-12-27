@@ -34,7 +34,7 @@ from app.agent.tools import MAX_ALERTS, MAX_HOLDINGS, MAX_WATCHLIST, WRITE_TOOLS
 from app.config import get_settings
 from app.logutil import log_event
 from app.privacy import CallerWords, PhoneNumber
-from app.worker.alert_watcher import missed_summary
+from app.worker.alert_watcher import alert_greeting, missed_summary
 
 log = logging.getLogger("session")
 
@@ -181,6 +181,7 @@ class CallSession:
         # The judges' tour: typing the code, then the offer to text this phone.
         self.judge, self.judge_entry, self.judge_offer = False, False, False
         self.judge_digits, self.judge_failures = "", 0
+        self.pressed = False                   # a key was pressed: a person is on the line
         # What "say that again" repeats: the last reply that was finished, or the greeting.
         said = clean(greeting or GREETINGS.get(mode, GREETINGS["inbound"]))
         # The opening already said who is calling, so the rest starts at the news.
@@ -278,20 +279,29 @@ class CallSession:
         if self.code_entry and (m := _SPOKEN_CODE.fullmatch(text)):
             await self._check_code(re.sub(r"\D", "", m[1]))     # never kept, logged or shown to the model
             return
+        if self.code_entry and self.judge and confirm.classify_no_text(text):
+            await self._judge_here("judge_here")
+            return
         if self.judge_entry and (m := _SPOKEN_CODE.fullmatch(text)):
             await self._check_judge(re.sub(r"\D", "", m[1]))
             return
         live.caller(self.call_sid, text)
         text = fiction.from_fiction(text)
-        if get_settings().judge_code and confirm.classify_judge(text) and not self.judge:
-            self.judge_entry, self.judge_digits = True, ""
-            await self._interrupt_with(line("judge_ask"))
+        if confirm.classify_judge(text) and self._can_start_tour():
+            await self._start_tour()
             return
         if self.judge_offer:
             self.judge_offer = False
             answer = confirm.classify(text)
             if answer is not None:
-                await self._interrupt_with(await self._send_code() if answer == "yes" else line("judge_tips"))
+                if answer == "no":
+                    await self._interrupt_with(line("judge_tips"))
+                    return
+                said = await self._send_code()
+                if self.code_entry:
+                    await self._interrupt_with(said + line("code_sent_judge"))
+                else:
+                    await self._judge_here("judge_here_no_text")
                 return
         if confirm.classify_opt_out(text) and self._can_opt_out():
             await self._opt_out()
@@ -327,6 +337,7 @@ class CallSession:
         cut off, nothing waiting = nothing saved). Other keys are ignored and do not use up
         the turn, so a slip of the finger doesn't make an open question go stale."""
         self._heard_caller()
+        self.pressed = True
         if self._pin_open():
             await self._pin_key((digit or "").strip())
             return
@@ -344,6 +355,9 @@ class CallSession:
             return
         if self.code_entry and not self.ending and not await self._question_open(digit):
             await self._code_key((digit or "").strip())
+            return
+        if (digit or "").strip() == "*" and self._can_start_tour() and not self.ending:
+            await self._start_tour()                           # for when "judge demo" isn't understood
             return
         word = DTMF_WORDS.get((digit or "").strip())
         if word is None or self.ending:
@@ -505,7 +519,9 @@ class CallSession:
                 and await db.pending_operation(self.tool_ctx.user_id, self.call_sid) is not None)
 
     async def _code_key(self, key: str) -> None:
-        if key == "*":
+        if key == "#" and self.judge:
+            await self._judge_here("judge_here")
+        elif key == "*":
             self.code_digits = ""
         elif len(key) == 1 and key.isdigit():
             self.code_digits += key
@@ -546,6 +562,28 @@ class CallSession:
 
     # ---------------- the judges' tour ----------------
 
+    def _can_start_tour(self) -> bool:
+        return (bool(get_settings().judge_code) and not self.judge and not self.judge_entry
+                and self.mode in ("inbound", "owner_inbound"))
+
+    async def _start_tour(self) -> None:
+        self.judge_entry, self.judge_digits = True, ""
+        await self._interrupt_with(line("judge_ask"))
+
+    async def _judge_here(self, why: str) -> None:
+        """No call back is possible (a browser, a phone that can't be texted, a text that never
+        came), so the judge hears the same alert on this call. Nothing is saved, nobody is called."""
+        symbol, change, threshold = JUDGE_DEMO
+        self.code_entry, self.judge_offer, self.silence_s = False, False, float(get_settings().silence_seconds)
+        await db.show_judge_market(self.user_id, symbol, change, time.time() + JUDGE_DEMO_S)
+        self.recent_symbols = [symbol]
+        self.system += (f"\nThe caller just heard a demo alert on this call: {symbol} is {change:+.1f}% today "
+                        "(simulated). If asked why it moved, use get_market_context and get_news, and never invent "
+                        "a cause the tools don't state.")
+        log_event(log, "judge_alert_here", call=self.call_sid, why=why)
+        alert = alert_greeting({"alerts": [{"symbol": symbol, "change_pct": change, "threshold_pct": threshold}]})
+        await self._interrupt_with(f"{line(why)} {_INTRO.sub('', alert)}")
+
     async def _judge_key(self, key: str) -> None:
         if key == "*":
             self.judge_digits = ""
@@ -569,7 +607,10 @@ class CallSession:
         log_event(log, "judge_tour", call=self.call_sid)
         self.event("judge", result="ok")
         self.judge_offer = await self._phone_blocker() is None
-        await self._interrupt_with(line("judge_ok" if self.judge_offer else "judge_tips"))
+        if self.judge_offer:
+            await self._interrupt_with(line("judge_ok"))
+        else:
+            await self._judge_here("judge_here_no_callback")
 
     def _become_owner(self, user_id: int) -> None:
         self.user_id = user_id
@@ -588,10 +629,13 @@ class CallSession:
 
     # ---------------- a person, or voicemail? ----------------
 
+    @property
+    def surely_a_person(self) -> bool:
+        return self.pressed or self.turns > 0
+
     async def on_verdict(self, answered_by: str) -> None:
         """Twilio's answer. "unknown" counts as a person, as it always has."""
-        waiting = self.held is not None or (self.mode == "outbound_test" and not self.history)
-        if self.ending or not waiting:                         # a conversation has started: leave it
+        if self.ending or self.surely_a_person:                # a conversation has started: leave it
             return
         if answered_by.startswith("machine") or answered_by == "fax":
             self.event("voicemail")

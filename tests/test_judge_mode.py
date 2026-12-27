@@ -112,12 +112,87 @@ def test_a_judge_is_not_the_owner(on):
     c.end()
 
 
-def test_a_browser_judge_gets_things_to_try_instead(on, app):
+# ---- when the phone can't be texted, the tour still ends with the alert, on the same call ----
+
+def hears_the_alert(c, a):
+    assert "Nvidia is down 6.2 percent" in a and "simulated" in a and "Hang up" not in a, a
+    mine = asyncio.run(db.run(lambda x: x.execute("SELECT user_id FROM user_events").fetchone()[0]))
+    assert asyncio.run(db.active_overrides(mine)) == {"NVDA": -6.2} and asyncio.run(db.active_overrides()) == {}
+
+
+def test_a_browser_judge_hears_the_alert_right_there(on, app):
     c = Call(on, frm="client:web-7")
     c.say("Judge demo")
     a = c.keys(JUDGE)
-    assert "Compare" in a and "press 1" not in a.lower()
+    hears_the_alert(c, a)
+    assert "press 1" not in a.lower()
     c.end()
+    assert watch(app) == [] and app.state.twilio.verify.sent == []
+
+
+@pytest.mark.parametrize("how", ["#", "I didn't get the text", "no text", "The code didn't come."])
+def test_when_no_text_comes_the_judge_hears_the_alert_on_this_call(on, app, how):
+    c = Call(on)
+    c.say("Judge demo")
+    c.keys(JUDGE)
+    assert "press pound" in c.keys("1").lower()
+    hears_the_alert(c, c.keys(how) if how == "#" else c.say(how))
+    c.end()
+    assert watch(app) == []                                         # an unverified phone is still never called
+
+
+def test_a_text_that_cannot_be_sent_does_not_end_the_tour(on, app):
+    app.state.twilio.verify.fail = True
+    c = Call(on)
+    c.say("Judge demo")
+    c.keys(JUDGE)
+    hears_the_alert(c, c.keys("1"))
+    c.end()
+    assert watch(app) == []
+
+
+def test_the_answers_after_it_use_the_same_numbers(on, app):
+    seen = []
+
+    class Keen:
+        async def stream(self, system, history, run_tool=None):
+            seen.append((system, await run_tool("get_quote", {"symbol": "NVDA"})))
+            yield "Okay."
+    c = Call(on, frm="client:web-7")
+    c.say("Judge demo")
+    c.keys(JUDGE)
+    app.state.llm = Keen()
+    # the session took its model when it connected, so ask on that one
+    from app.voice.session import SESSIONS
+    SESSIONS[c.sid].llm = app.state.llm
+    c.say("Yes")
+    system, quote = seen[0]
+    assert quote["change_pct_today"] == -6.2 and "get_market_context" in system
+    c.end()
+
+
+def test_only_a_judge_gets_that(on, app):
+    c = Call(on)
+    c.say("Call my phone")
+    c.say("Yes")
+    assert "Nvidia is down" not in c.say("no text")
+    c.end()
+
+
+def test_the_star_key_starts_the_tour_too(on, app):
+    c = Call(on)                                                    # an accent can defeat speech recognition
+    assert "judge code" in c.keys("*")
+    assert "press 1" in c.keys(JUDGE).lower()
+    c.end()
+
+
+def test_opting_out_still_means_no_text_and_no_call(on, app):
+    c = Call(on)
+    c.say("Stop calling me")
+    c.say("Judge demo")
+    hears_the_alert(c, c.keys(JUDGE))
+    c.end()
+    assert watch(app) == [] and app.state.twilio.verify.sent == []
 
 
 def test_judges_have_their_own_call_budget(on, app, monkeypatch):

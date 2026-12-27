@@ -153,10 +153,12 @@ async def answered_by(job: str = "", form: dict = Depends(require_twilio_form)):
     if form.get("AccountSid") != get_settings().twilio_account_sid or not job \
             or not await db.save_verdict(call_sid, job, verdict):
         return Response(status_code=204)
-    if verdict.startswith("machine") or verdict == "fax":
+    session = SESSIONS.get(call_sid)
+    talked = session is not None and session.surely_a_person       # then a late "machine" is a wrong guess
+    if (verdict.startswith("machine") or verdict == "fax") and not talked:
         await db.set_job_state(job, "machine")             # so the alert counts as not heard
     log_event(log, "answered_by", call=call_sid, verdict=verdict[:20])
-    if (session := SESSIONS.get(call_sid)) is not None:
+    if session is not None:
         await session.on_verdict(verdict)
     return Response(status_code=204)
 

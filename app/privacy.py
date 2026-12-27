@@ -15,6 +15,7 @@ default everywhere a value can escape:
 """
 import hashlib
 import hmac
+import re
 
 import phonenumbers
 
@@ -32,6 +33,20 @@ _ORDINARY = {phonenumbers.PhoneNumberType.FIXED_LINE, phonenumbers.PhoneNumberTy
 _REGIONS = {1: {"US", "CA"}}
 
 
+_PLAIN = re.compile(r"\+[0-9]{5,15}")
+
+
+def _one_spelling(number: str) -> str:
+    """"+1 (212) 555-0187 x9" and "+12125550187" are the same phone, so they share its limits."""
+    if _PLAIN.fullmatch(number) or number.startswith("client:"):
+        return number
+    try:
+        parsed = phonenumbers.parse(number, None)
+    except phonenumbers.NumberParseException:
+        return number
+    return phonenumbers.format_number(parsed, phonenumbers.PhoneNumberFormat.E164)
+
+
 def keyed(prefix: str, value: str, secret: str | None = None) -> str:
     """`prefix:` plus an HMAC of the value under a server secret: stable, but useless to anyone who
     only has the database (phone numbers and addresses are few enough to try them all)."""
@@ -46,7 +61,7 @@ class PhoneNumber:
     __slots__ = ("__value",)
 
     def __init__(self, number: str | None):
-        self.__value = "" if number is None else str(number)
+        self.__value = "" if number is None else _one_spelling(str(number))
 
     @property
     def e164(self) -> str:

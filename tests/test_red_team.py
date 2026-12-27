@@ -342,3 +342,16 @@ def test_databases_and_update_files_never_get_committed():
     from tests.test_security_hardening import ROOT
     ignored = (ROOT / ".gitignore").read_text().split()
     assert {".env", "*.db", "*.sqlite", "*.sqlite3", "security-update*.sh", "*.patch"} <= set(ignored)
+
+
+def test_one_phone_has_one_spelling():
+    """Found by random attack (tests/test_fuzz_calls.py): other ways to write a number were counted
+    as other phones, so each had its own share of the per-phone limits."""
+    from app.privacy import PhoneNumber
+    plain = PhoneNumber("+12125550187")
+    for odd in ("+12125550187;ext=9", "+1212555018\u0967".replace("\u0967", "\u096d"), " +1 (212) 555-0187 ",
+                "tel:+1-212-555-0187", "+12125550187 x44", "\uff0b12125550187"):
+        got = PhoneNumber(odd)
+        assert got.e164 == plain.e164 and got == plain and got.rate_key("k") == plain.rate_key("k"), ascii(odd)
+    for other in ("client:web-1", "", "anonymous", "+266696687", "sip:someone@example.com"):
+        assert PhoneNumber(other).e164 == other

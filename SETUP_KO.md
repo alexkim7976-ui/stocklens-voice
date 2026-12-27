@@ -1,5 +1,7 @@
 # StockLens Voice 1주차 설치 가이드
 
+> Korean setup notes for the author. The English setup guide is in [README.md](README.md#run-locally-no-phone-needed).
+
 이 순서대로 하면 **① 내 휴대폰으로 Twilio 번호에 전화해서 AI와 대화**하고, **② 서버가 내 휴대폰으로 전화를 걸게** 할 수 있어요.
 각 서비스의 메뉴 이름은 화면 개편에 따라 조금 다를 수 있어요. 막히면 화면을 캡처해서 보내주세요.
 

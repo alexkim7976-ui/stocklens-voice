@@ -252,3 +252,29 @@ def test_the_details_are_on_their_way_before_the_database_is_told(monkeypatch):
     monkeypatch.setattr(db, "end_screening", slow)
     asyncio.run(s.on_verdict("human"))
     assert waiting == [1]
+
+
+@pytest.mark.parametrize("how", ["key", "words"])
+def test_a_late_wrong_verdict_does_not_ring_the_person_again(client, app, owner_alert, monkeypatch, how):
+    """Someone answered and talked, then Twilio guessed "machine": they heard the alert."""
+    monkeypatch.setattr("app.voice.session.SCREEN_MAX_S", 0.1)
+    p = Pickup(client, app)
+    if how == "key":
+        p.send(type="dtmf", digit="1")
+    assert "Nvidia" in p.reply()
+    if how == "words":
+        p.send(type="prompt", voicePrompt="Tell me more", last=True)
+        p.reply()
+    p.verdict("machine_start")
+    p.over()
+    assert status_of(owner_alert)["last_result"] == "answered"
+
+
+def test_a_late_verdict_on_a_silent_line_is_believed(client, app, owner_alert, monkeypatch):
+    monkeypatch.setattr("app.voice.session.SCREEN_MAX_S", 0.1)
+    p = Pickup(client, app)
+    p.reply()
+    p.verdict("machine_start")
+    assert (p.reply() + p.reply()).endswith("<end>")                          # don't talk to a voicemail box
+    p.over()
+    assert status_of(owner_alert)["last_result"] == "no_answer"

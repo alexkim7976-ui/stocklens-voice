@@ -19,6 +19,7 @@ LINES = {
     "change_failed": "Sorry, I couldn't make that change.",
     "code_sent": ("I texted a six digit code to this phone. Enter it on your keypad to agree to automated alert calls "
                   "here, at most {per_day} a day for {days} days. You can stop them any time."),
+    "code_sent_judge": " If no text comes, press pound to hear the alert on this call.",
     "code_not_sent": "Sorry, I couldn't send a code to this phone. You can still ask about any stock.",
     "code_wait": "I just texted a code to this phone. Please wait a minute before asking for another one.",
     "code_limit": "This phone has asked for too many codes today. Please try again tomorrow.",
@@ -38,6 +39,9 @@ LINES = {
                  "I'll text a code to this phone, to check it's yours before any automated call. Or press 2 to just talk."),
     "judge_tips": ("Here are some things to try. Compare Nvidia and AMD. What is an ETF? Alert me if Tesla drops 5 "
                    "percent. You can talk over me at any time. What would you like first?"),
+    "judge_here": "Here is the alert on this call instead.",
+    "judge_here_no_text": "I couldn't text this phone, so here is the alert on this call instead.",
+    "judge_here_no_callback": "Thanks. I can't call this line back, so here is the alert on this call instead.",
     "judge_ready": ("Your phone is verified, and a simulated drop is ready. Hang up now, and I'll call you within about "
                     "30 seconds. On that call, ask why it moved, or just talk over me."),
     "gate": ("Today's public demo calls are used up. If you are a hackathon judge, type your six digit judge code now. "

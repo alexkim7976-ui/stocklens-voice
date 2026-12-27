@@ -51,9 +51,12 @@ Alert *calls* go only to the project owner's phone and to phones verified with a
 
 ### For judges
 
-Call the number, say **"judge demo"** and type the code from the submission's testing instructions. The agent texts a
-code to your phone to check it's yours, you hang up, and an alert call reaches you within about 30 seconds. Ask it why
-the stock moved, or talk over it. From a browser (`/call`) the tour suggests things to try instead.
+Call the number, say **"judge demo"** (or press **\***) and type the code from the submission's testing instructions.
+The agent texts a code to your phone to check it's yours, you hang up, and an alert call reaches you within about 30
+seconds. Ask it why the stock moved, or talk over it.
+
+If no text comes, press **#** and you hear the same alert on the call you are on. In a browser (`/call`) that happens
+by itself, because there is no phone to call back.
 
 ## What it does
 
@@ -172,13 +175,14 @@ stateDiagram-v2
 | Locking the judges out by using up the demo | Judges have their own budgets for texts and calls. When the public limits are reached, callers may still type the judge code on a keypad prompt that costs no conversation. Wrong codes are counted per phone, so a stranger can't lock everyone out. Numbers the phone network vouches for have a line of their own at that prompt, which faked numbers can't use up |
 | Faked caller ID | A dropped call is resumed only when the phone network vouches for the number (STIR/SHAKEN level A). "Stop calling me" always stops calls, but is remembered for 30 days only when the request is proven |
 | Tricking someone out of a texted code | A phone gets at most one text a minute and three a day, each ending with Twilio's warning not to share the code. A code works only on the call that asked for it, and allows at most two alert calls a day for a week; pressing 9 ends them |
+| Writing one number in several ways to get several shares of a limit | Every number is reduced to one spelling before it is counted, compared or dialed. Found by `tests/test_fuzz_calls.py`, which plays random callers and a hostile model against the call logic and checks after every step that no secret is said, nobody unverified is texted or called, and the owner's alerts don't change |
 | Guessing the admin token, the judge code or the owner's PIN | A few tries, counted atomically so that guesses sent at the same moment all count: 20 tokens per address in 15 minutes, 5 judge codes per phone per day, 5 PINs per day |
 | A web page that adds its own fields to a browser call | Twilio signs those fields too, so a call from the browser page never has a phone number or a vouched-for caller ID, whatever it says, and a repeated field is refused |
 | Prompt injection via tools | The model never chooses whose data it touches: user identity is bound by the server. Headlines are marked as untrusted text. Tool inputs are validated with Pydantic. Each tool has a 3-second timeout. |
 | Cross-caller data access | A throwaway guest user per inbound call. Other users' alerts return `not_found`, which never reveals that they exist. |
 | Outbound abuse / toll fraud | Every outbound call goes through one function: an ordinary phone (no premium, shared-cost or toll-free ranges) in an allowed country (`1` means the US and Canada only), **`OWNER_PHONE` or a verified guest only**, global daily cap, admin bearer token (`hmac.compare_digest`) for manual triggers |
 | Replay of outbound answer URLs | Random one-time job token, claimed atomically |
-| Voicemail | Answering machine detection runs in the background. The call says who it is the moment it is picked up; the stock and the numbers wait until Twilio reports a person (or a key is pressed, or 8 seconds pass). Machines hear only a goodbye, and the call counts as unanswered. |
+| Voicemail | Answering machine detection runs in the background. The call says who it is the moment it is picked up; the stock and the numbers wait until Twilio reports a person (or a key is pressed, or 8 seconds pass). Machines hear only a goodbye, and the call counts as unanswered. A late "machine" verdict is ignored once someone has spoken or pressed a key. |
 | Runaway cost | Calls are limited to 5 min / 20 turns (Twilio `time_limit` plus an app timer). Daily caps apply to inbound (per caller, global, and total minutes) and outbound calls. |
 | Stolen credentials | Calls and texts use a Twilio API key when one is set, which can be revoked on its own. In GitHub Actions, secrets reach only the steps that make the test call, and actions are pinned to exact commits. Python packages are pinned with hashes |
 | Unsafe configuration | The app refuses to start with missing settings, or with signature checks disabled in prod |
