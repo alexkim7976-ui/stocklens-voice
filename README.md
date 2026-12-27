@@ -47,7 +47,7 @@ You can interrupt the agent at any time, and it stops mid-sentence.
 
 
 Each demo call gets its own private guest account, so callers never see each other's alerts.
-In the public demo, alert *calls* go only to the project owner's verified phone (see [Safety](#security-and-safety)).
+Alert *calls* go only to the project owner's phone and to phones verified with a texted code (see [Safety](#security-and-safety)).
 
 ### For judges
 
@@ -265,12 +265,11 @@ test.sh                 one entry point for unit, TDD, end-to-end, regression an
 - For the hackathon MVP, an answered call is treated as a completed notification attempt to avoid unwanted
   repeated calls. This does not guarantee that the recipient heard the entire alert. Answering machine
   detection catches most voicemail, but not every automated system.
-- Judges can test everything by calling the demo number, except receiving an alert call: to avoid calling
-  unverified numbers, alert calls go only to the owner's phone unless Twilio Verify is set up (see "Alert calls for guests"). The demo
-  video shows that part.
+- Alert calls go only to the project owner's phone, and to a guest's or a judge's phone once it is verified
+  with a texted code (see "For judges"). In a browser call there is no phone to verify, so it can't show the call back.
 - Market data is simulated. A real data provider would plug in behind the same tool interface.
-- Time to first words was about 2.2 seconds (median, server side, before speech synthesis) on the US
-  server with `./test.sh live`. Clear yes/no answers, including "No, never mind" and keypad presses, are
+- Time to first words was 1.4 seconds (median, server side, before speech synthesis) on the deployed server over
+  44 calls, test calls included, in the week before December 27, 2026; the slowest answers took several seconds. Clear yes/no answers, including "No, never mind" and keypad presses, are
   answered by the server without a model call; a "yes" to an offer and short follow-ups like "Any news?"
   have their data fetched up front, which saves one model round trip; and the model connection is warmed
   while the greeting plays. The dashboard shows the numbers for real calls.
