@@ -6,6 +6,7 @@
 #   ./test.sh new <name>           TDD step 1: create tests/test_<name>.py with a red test
 #   ./test.sh e2e                  real server + simulated Twilio, full call flows   ~1 min
 #   ./test.sh attack               attack a private copy of the server on this computer; lists what got through   ~30 s
+#   ./test.sh load [calls]         many calls at the same moment: slower? mixed up? dropped? (default 30)          ~20 s
 #   ./test.sh regression           unit + e2e, compared with the saved baseline
 #   ./test.sh baseline             accept current results as the new baseline
 #   ./test.sh live                 talk to the DEPLOYED server as Twilio would (real Gemini)
@@ -66,6 +67,9 @@ PYEOF
 
   attack)
     exec "$PY" scripts/attack_local.py ;;
+
+  load)
+    exec "$PY" scripts/crowd_check.py "$@" ;;
 
   regression)
     exec "$PY" scripts/regression.py ;;

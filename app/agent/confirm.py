@@ -115,6 +115,64 @@ def classify_no_text(text: str | None) -> bool:
     return bool(_NO_TEXT.fullmatch(re.sub(r"\s+", " ", re.sub(r"[^a-z' ]", " ", (text or "").lower())).strip()))
 
 
+_SMALL = {"a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8,
+          "nine": 9, "ten": 10, "eleven": 11, "twelve": 12, "fifteen": 15, "twenty": 20, "thirty": 30, "forty": 40,
+          "fifty": 50, "sixty": 60, "ninety": 90, "a couple of": 2, "a few": 5, "couple of": 2, "few": 5}
+CALL_LATER_DEFAULT_MIN = 10
+_LATER = re.compile(
+    r"(?:(?:sorry|um|uh|oh|hey|hi|hello|okay|ok|no|well|please|not now|(?:i'm|i am) (?:busy|driving|in a meeting|at work|working)"
+    r"|(?:now|this) (?:is|isn't) (?:not )?a (?:good|bad) time|i can't talk(?: right now| now)?) )*"
+    r"(?:(?:can|could|would|will) you )?(?:please )?"
+    r"(?:(?P<back>call (?:me )?back|call me again|ring me back|remind me again)|call me|remind me|try (?:me )?again)"
+    r"(?: (?P<later>later|later on|a bit later|again later))?"
+    r"(?: in (?:(?P<half>half an hour)|(?P<n>\d{1,3}|[a-z ]+?) (?P<unit>minutes?|mins?|hours?)))?"
+    r"(?: (?:please|thanks|thank you|then|okay|ok))*")
+
+
+def _number(words: str) -> int | None:
+    if words.isdigit():
+        return int(words)
+    if words in _SMALL:
+        return _SMALL[words]
+    tens, _, ones = words.partition(" ")
+    if _SMALL.get(tens, 0) in (20, 30, 40, 50) and 1 <= _SMALL.get(ones, 0) <= 9 and ones not in ("a", "an"):
+        return _SMALL[tens] + _SMALL[ones]
+    return None
+
+
+def classify_call_later(text: str | None) -> int | None:
+    """"Call me back in 10 minutes": the minutes, or None if the whole utterance isn't that request."""
+    t = re.sub(r"\s+", " ", re.sub(r"[^a-z0-9' ]", " ", (text or "").lower())).strip()
+    m = _LATER.fullmatch(t)
+    if m is None:
+        return None
+    if m["half"]:
+        return 30
+    if m["n"]:
+        n = _number(m["n"].strip())
+        return None if n is None else n * (60 if m["unit"].startswith("h") else 1)
+    return CALL_LATER_DEFAULT_MIN if m["back"] or m["later"] else None
+
+
+_PLAIN_ON = re.compile(
+    r"\b(?:simple mode|(?:simple|simpler|easy|easier|plain|everyday) (?:words|english|terms|language)|make (?:it|that) simpler"
+    r"|i'm (?:a beginner|new to this)|i am (?:a beginner|new to this)|like i'm (?:five|new|a beginner)"
+    r"|explain (?:it|that|this)(?: to me)? (?:simply|more simply|in a simple way))\b")
+_PLAIN_OFF = re.compile(r"\b(?:normal mode|(?:speak|talk) normally|(?:turn off|stop|no more) (?:the )?(?:simple|plain) (?:mode|words))\b")
+_ABOUT_LAST = re.compile(r"\b(?:explain|understand|simpler|that|it)\b")
+
+
+def classify_plain_words(text: str | None) -> str | None:
+    """"Use simple words" / "normal mode": "on", "off", or None."""
+    t = re.sub(r"\s+", " ", re.sub(r"[^a-z' ]", " ", (text or "").lower())).strip()
+    return "off" if _PLAIN_OFF.search(t) else "on" if _PLAIN_ON.search(t) else None
+
+
+def about_the_last_answer(text: str) -> bool:
+    """"Explain THAT simply" wants the last answer again in other words, not just the switch."""
+    return bool(_ABOUT_LAST.search(text.lower())) and not re.search(r"\bi(?:'m| am) (?:a beginner|new to this)\b", text.lower())
+
+
 _OPT_OUT = re.compile(
     r"(?:(?:please|okay|ok|um|uh|hey) )*(?:stop calling me|(?:don't|dont|do not|never) (?:ever )?call me (?:again|any ?more)|"
     r"(?:remove|delete) my (?:phone )?number|unsubscribe(?: me)?|opt (?:me )?out|take me off (?:your|the|this) list)"

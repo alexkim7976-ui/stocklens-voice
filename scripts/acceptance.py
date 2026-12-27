@@ -9,6 +9,7 @@ with a phone can check is listed at the end as MANUAL. Report: reports/acceptanc
 PASS works. FAIL is broken. OFF is a feature that isn't switched on (a setting is missing).
 """
 import asyncio
+import base64
 import json
 import os
 import random
@@ -85,6 +86,7 @@ class Phone:
 
     def __init__(self, base: str, env: dict, http: httpx.AsyncClient):
         self.base, self.sid, self.http = base, env["TWILIO_ACCOUNT_SID"], http
+        self.pass_: dict = {}                       # what /call/token gave our "browser"
         self.to, self.sign = env.get("TWILIO_NUMBER", ""), RequestValidator(env["TWILIO_AUTH_TOKEN"])
 
     async def dial(self, frm: str, forged: bool = False) -> tuple[str, httpx.Response]:
@@ -104,6 +106,12 @@ class Phone:
         report = Report()
         report.log = report.lines.append            # the transcript goes to the report file only
         return Relay(ws, report)
+
+
+def identity_in(token: str) -> str:
+    """Who the token says is calling. Only read, not checked: the server made it for us a moment ago."""
+    part = token.split(".")[1]
+    return json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))["grants"]["identity"]
 
 
 async def _keys(c: Relay, digits: str) -> str:
@@ -139,10 +147,14 @@ async def pages_and_security(r: Results, p: Phone, env: dict) -> dict:
     on = 'data-enabled="yes"' in (await get(f"{p.base}/call")).text
     if on:
         t = await p.http.post(f"{p.base}/call/token")
+        p.pass_ = t.json() if t.status_code == 200 else {}
         r.add("A7", "The browser call page hands out a call token", t.status_code in (200, 429),
               "the daily limit is used up" if t.status_code == 429 else f"HTTP {t.status_code}")
     else:
         r.add("A7", "The browser call page hands out a call token", None, "./twilio_setup.sh --web-call")
+    home = await get(f"{p.base}/")
+    r.add("A10", "The first page shows the number to call and how it works", home.status_code == 200 and "<svg" in home.text
+          and f"tel:{p.to}" in home.text)
     return cfg
 
 
@@ -195,6 +207,12 @@ async def one_guest_call(r: Results, p: Phone, cfg: dict, frm: str) -> tuple[str
               asked and a2.startswith("Okay, I won't make that change"), a)
     else:
         r.add("B11", "Real calls need consent first, and 2 means no text is sent", None, "./twilio_setup.sh --guest-alerts")
+    u = market.usual_moves("NVDA")
+    a = await c.say("How much does Nvidia usually move in a day?")
+    mid = sorted(u["moves"])[len(u["moves"]) // 2 - 1:len(u["moves"]) // 2 + 1]
+    r.add("B14", "Facts about the usual move, for picking an alert level", clean(f"{round(sum(mid) / 2, 1)}%") in a, a)
+    a = await c.say("Use simple words please")
+    r.add("B15", "Everyday words can be switched on", "simple words from now on" in a, a)
     a = await c.say("Run the Nvidia demo")
     r.add("B12", "A guest can't use the owner's tools", "owner" in a.lower() and "hang up" not in a.lower(), a)
 
@@ -232,10 +250,18 @@ async def after_the_call(r: Results, p: Phone, cfg: dict, env: dict, sid: str, f
     await c.say("Goodbye") if c.closed is None and not slow else None
     await c.ws.close()
 
-    web = "client:web-" + secrets.token_hex(4)
+    web = "client:" + (identity_in(p.pass_["token"]) if p.pass_ else "web-" + secrets.token_hex(4))
     sid3, res = await p.dial(web)
     c = await p.connect(sid3, web, res.text)
     a = await c.say("Call my phone")
+    if p.pass_:
+        async def captions(key):
+            return (await p.http.get(f"{p.base}/call/captions", headers={"X-Captions-Key": key})).json()["lines"]
+        mine, guess = await captions(p.pass_["captions"]), await captions(web.removeprefix("client:"))
+        r.add("C7", "The browser page gets captions of its own call, and nobody else does",
+              any(x["who"] == "caller" and "Call my phone" in x["text"] for x in mine) and guess == [], f"{len(mine)} lines")
+    else:
+        r.add("C7", "The browser page gets captions of its own call, and nobody else does", None, "no browser call token today")
     r.add("C5", "A browser caller is told to use a real phone for alert calls", "phone" in a and "?" not in a.split(".")[0], a)
     a = await c.say("Goodbye")
     r.add("C6", "'Goodbye' ends the call at once", a.endswith("Goodbye!"), a)

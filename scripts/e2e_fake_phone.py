@@ -120,6 +120,9 @@ class ScriptedLLM:
             r = await run_tool("propose_alert", {"symbol": sym, "direction": "down", "threshold_pct": 3,
                                                  "versus_market": True})
             out = r.get("summary", r.get("error", "I couldn't")) + ". Should I save that?"
+        elif run_tool and "usually move" in low:
+            r = await run_tool("get_usual_moves", {"symbol": sym})
+            out = f"In simulated data {sym} moves {r['typical_move_pct']}% on a typical day."
         elif run_tool and "what if" in low:
             r = await run_tool("what_if", {"change_pct": -10})
             out = f"That would be a difference of ${abs(r['difference_usd'])}, only arithmetic."

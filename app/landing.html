@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="A phone agent for market events. It calls you when your stock moves, and you can talk to it.">
+<title>StockLens Voice</title>
+<style nonce="__NONCE__">
+  :root { color-scheme: light dark; --page:#f6f6f4; --card:#fff; --text:#191919; --muted:#5f5f5f; --line:#dcdcd7; --go:#0b6b2c;
+          --on-go:#fff; --tint:#e6f0e8; }
+  @media (prefers-color-scheme: dark) {
+    :root { --page:#101010; --card:#191919; --text:#efefef; --muted:#a3a3a3; --line:#333; --go:#1d8a43; --tint:#16261b; } }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--page); color:var(--text); font:17px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif; }
+  main { max-width:980px; margin:0 auto; padding:48px 20px 56px; }
+  h1 { font-size:clamp(34px,7vw,60px); line-height:1.05; letter-spacing:-.025em; margin:0 0 16px; max-width:12ch; text-wrap:balance; }
+  h2 { font-size:22px; line-height:1.25; margin:0 0 12px; }
+  p { margin:0 0 12px; max-width:62ch; } .muted { color:var(--muted); font-size:15px; }
+  .hero { display:grid; gap:36px; } section { margin-top:56px; }
+  .actions { display:flex; flex-wrap:wrap; gap:12px; margin:24px 0 12px; }
+  .button { display:inline-flex; align-items:center; min-height:52px; padding:10px 20px; border-radius:12px; background:var(--go);
+            color:var(--on-go); font-weight:600; text-decoration:none; font-variant-numeric:tabular-nums; }
+  .quiet { background:var(--card); color:var(--text); border:1px solid var(--line); }
+  a { color:inherit; } a:focus-visible { outline:3px solid #257de0; outline-offset:3px; }
+  .call { background:var(--card); border:1px solid var(--line); border-radius:20px; padding:20px; margin:0; align-self:start; }
+  .call p { margin:0 0 14px; } .call p:last-child { margin:0; } .call b { display:block; font-size:13px; color:var(--muted); font-weight:600; }
+  .call .me { background:var(--tint); border-radius:12px; padding:8px 14px; margin-left:auto; width:fit-content; max-width:86%; }
+  ul { margin:0; padding:0; list-style:none; display:grid; gap:0 32px; }
+  li { padding:12px 0; border-top:1px solid var(--line); } li span { display:block; color:var(--muted); font-size:15px; }
+  figure { margin:0; } svg { display:block; width:100%; max-width:440px; height:auto; }
+  svg rect { fill:var(--card); stroke:var(--line); stroke-width:1.5; } svg .main { fill:var(--tint); stroke:var(--go); }
+  svg text { fill:var(--text); font:600 15px system-ui,-apple-system,"Segoe UI",sans-serif; }
+  svg .s { fill:var(--muted); font-weight:400; font-size:13px; } svg path { stroke:var(--muted); stroke-width:1.5; fill:none; }
+  svg marker path { fill:var(--muted); stroke:none; }
+  .how { display:grid; gap:28px; } footer { margin-top:56px; padding-top:16px; border-top:1px solid var(--line); }
+  footer a { margin-right:20px; display:inline-block; padding:8px 0; }
+  @media (min-width:760px) { .hero { grid-template-columns:1.15fr .85fr; gap:56px; } ul { grid-template-columns:1fr 1fr; }
+    .how { grid-template-columns:1fr 1fr; align-items:center; } }
+</style>
+</head>
+<body>
+<main>
+  <div class="hero">
+    <div>
+      <h1>A stock alert that calls you</h1>
+      <p>StockLens Voice rings your phone when a stock you follow moves. It tells you what happened, and you can ask it questions.</p>
+      <div class="actions"><a class="button" href="tel:__TEL__">Call __NUMBER__</a>__WEB_CALL__</div>
+      <p class="muted">You will talk to an AI. It shares simulated market data, not investment advice.</p>
+    </div>
+    <div class="call" aria-label="An example alert call">
+      <p><b>StockLens Voice</b>In simulated data, Nvidia is down 6.2 percent today, past your 5 percent alert. Want me to compare it with the market?</p>
+      <p class="me"><b>You</b>Yes. Why did it move?</p>
+      <p><b>StockLens Voice</b>The whole market fell a little, but Nvidia fell much more. The demo news has no reason for it.</p>
+      <p class="me"><b>You</b>I’m driving. Call me back in 10 minutes.</p>
+      <p><b>StockLens Voice</b>Okay, I’ll call you back in 10 minutes. Goodbye!</p>
+    </div>
+  </div>
+
+  <section aria-labelledby="say">
+    <h2 id="say">Things to say</h2>
+    <ul>
+      <li>“Alert me if Tesla drops 5 percent.”<span>It reads the alert back, and saves it after your yes.</span></li>
+      <li>“How much does Tesla usually move?”<span>Facts from 60 simulated days, to help you pick a level.</span></li>
+      <li>“Explain that simply.”<span>Everyday words for the rest of the call.</span></li>
+      <li>“Call my phone.”<span>Alert calls on your own phone, after a texted code.</span></li>
+      <li>“How is the market today?”<span>The whole market in one or two sentences.</span></li>
+      <li>“Should I buy it?”<span>It will say no to advice, and offer facts.</span></li>
+    </ul>
+  </section>
+
+  <section class="how" aria-labelledby="how">
+    <div>
+      <h2 id="how">How a call works</h2>
+      <p>Twilio ConversationRelay turns speech into text and text into speech. The server starts looking up prices while you are still
+        talking, and streams the answer as the Gemini model writes it.</p>
+      <p>The model can only propose a change. The server saves it after your clear yes, and only calls a phone whose owner agreed.</p>
+    </div>
+    <figure>
+      <svg viewBox="0 0 440 372" role="img" aria-label="Your phone talks to Twilio ConversationRelay, which exchanges text with the StockLens server. The server asks the Gemini model, looks up the simulated market and stores alerts. When an alert fires, the server asks Twilio to call your phone.">
+        <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z"/></marker></defs>
+        <rect x="110" y="2" width="220" height="52" rx="12"/><text x="220" y="33" text-anchor="middle">Your phone</text>
+        <path d="M220 58V92" marker-start="url(#a)" marker-end="url(#a)"/><text class="s" x="232" y="80">speech</text>
+        <rect x="70" y="96" width="300" height="60" rx="12"/><text x="220" y="121" text-anchor="middle">Twilio ConversationRelay</text>
+        <text class="s" x="220" y="142" text-anchor="middle">speech to text, text to speech</text>
+        <path d="M220 160V194" marker-start="url(#a)" marker-end="url(#a)"/><text class="s" x="232" y="182">text</text>
+        <rect class="main" x="70" y="198" width="300" height="60" rx="12"/><text x="220" y="223" text-anchor="middle">StockLens server</text>
+        <text class="s" x="220" y="244" text-anchor="middle">rules, consent, limits, alerts</text>
+        <path d="M110 262 78 308" marker-start="url(#a)" marker-end="url(#a)"/><path d="M220 262V308" marker-start="url(#a)" marker-end="url(#a)"/><path d="M330 262 362 308" marker-start="url(#a)" marker-end="url(#a)"/>
+        <rect x="2" y="312" width="136" height="56" rx="12"/><text x="70" y="336" text-anchor="middle">Gemini</text><text class="s" x="70" y="355" text-anchor="middle">writes the words</text>
+        <rect x="152" y="312" width="136" height="56" rx="12"/><text x="220" y="336" text-anchor="middle">Market</text><text class="s" x="220" y="355" text-anchor="middle">simulated</text>
+        <rect x="302" y="312" width="136" height="56" rx="12"/><text x="370" y="336" text-anchor="middle">Database</text><text class="s" x="370" y="355" text-anchor="middle">your alerts</text>
+        <path d="M66 228H30V28H104" marker-end="url(#a)"/><text class="s" x="38" y="80">alert call</text>
+      </svg>
+    </figure>
+  </section>
+
+  <footer class="muted">
+    <a href="https://github.com/alexkim7976-ui/stocklens-voice">Code on GitHub</a><a href="/status">Status</a><a href="/privacy">Privacy</a>
+  </footer>
+</main>
+</body>
+</html>

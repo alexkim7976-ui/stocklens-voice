@@ -70,7 +70,7 @@ async def ws_endpoint(ws: WebSocket):
             await old.close(code=1000)
     ACTIVE[call_sid] = ws
 
-    greeting, note, symbols = None, "", []
+    greeting, note, symbols, alerts = None, "", [], []
     caller = PhoneNumber(setup.get("from") if call["direction"] == "inbound" else None)
     if call.get("from_browser"):
         caller = PhoneNumber("client:web-unknown")      # decided at /voice/incoming, not by this message
@@ -86,14 +86,16 @@ async def ws_endpoint(ws: WebSocket):
         user_id = job["context"]["user_id"]
         caller = PhoneNumber(await db.verified_phone(user_id))       # None once expired or opted out
         greeting, note = alert_greeting(job["context"]), alert_note(job["context"])
-        symbols = [a["symbol"] for a in job["context"].get("alerts", [])]
+        alerts = job["context"].get("alerts", [])
+        symbols = [a["symbol"] for a in alerts]
     else:
         user_id = await db.owner_user(get_settings().owner_phone)
         if call["mode"] == "alert" and call.get("job_token"):
             job = await db.get_job(call["job_token"])
             if job is not None:
                 greeting, note = alert_greeting(job["context"]), alert_note(job["context"])
-                symbols = [a["symbol"] for a in job["context"].get("alerts", [])]
+                alerts = job["context"].get("alerts", [])
+                symbols = [a["symbol"] for a in alerts]
         elif call["mode"] == "briefing" and call.get("job_token"):
             job = await db.get_job(call["job_token"])
             if job is not None:
@@ -106,7 +108,7 @@ async def ws_endpoint(ws: WebSocket):
                           caller=caller, twilio=ws.app.state.twilio, attested=bool(call.get("attested")),
                           is_owner=call["mode"] in OWNER_MODES, resumed=bool(resumed),
                           pin_entry=call["mode"] == "owner_inbound",
-                          greeting=greeting, extra_note=note, recent_symbols=symbols,
+                          greeting=greeting, extra_note=note, recent_symbols=symbols, alerts=alerts,
                           opening=OPENINGS.get(call["mode"]) if call.get("screening") == 1 else None)
     if call["mode"] in OWNER_MODES:
         await session.apply_prefs(user_id)
@@ -123,6 +125,8 @@ async def ws_endpoint(ws: WebSocket):
 
     if call["mode"] == "guest_alert":
         USERS_ON_LINE.add(user_id)
+    if call.get("from_browser"):
+        live.start_for_page(call_sid, call["mode"], session.last_reply or "")
     if call["mode"] in OWNER_MODES:
         live.start(call_sid, call["mode"], session.last_reply or "")
         OWNER_ON_LINE.add(call_sid)           # the watcher holds its calls until this one ends

@@ -131,6 +131,12 @@ class MockMarket:
                 days.append(d)
         return [x.isoformat() for x in reversed(days)]
 
+    def usual_moves(self, symbol: str, _scenario=None) -> dict:
+        """How much the symbol moved on each of the 60 sessions before today: facts for choosing an
+        alert level. Today and demo events are left out, because they are what an alert is for."""
+        moves = sorted(abs(move(symbol, d)) for d in self.sessions(61)[:-1])
+        return {"symbol": symbol, "name": NAMES[symbol], "sessions": len(moves), "moves": moves}
+
     def week(self, symbol: str, scenario: dict[str, float] | None = None) -> dict:
         """The last five sessions. Today's close and move are exactly quote(); earlier closes are
         worked back from it with each day's deterministic move, so the numbers add up."""

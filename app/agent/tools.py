@@ -105,6 +105,10 @@ class StockIn(SymbolIn):
         return v
 
 
+class UsualIn(SymbolIn):
+    threshold_pct: float | None = Field(default=None, ge=0.1, le=50)
+
+
 class CompareIn(BaseModel):
     symbol_a: str
     symbol_b: str
@@ -387,6 +391,19 @@ async def get_week(ctx: ToolContext, a: SymbolIn):
     return market.week(a.symbol, ctx.scenario)
 
 
+async def get_usual_moves(ctx: ToolContext, a: UsualIn):
+    u = market.usual_moves(a.symbol)
+    moves = u.pop("moves")
+    half = len(moves) // 2
+    asked = {"asked": {"threshold_pct": a.threshold_pct, "days": sum(m >= a.threshold_pct for m in moves)}} \
+        if a.threshold_pct is not None else {}
+    return {**u, "typical_move_pct": round((moves[half - 1] + moves[half]) / 2, 1), "largest_move_pct": moves[-1],
+            "days_at_least": {f"{n:g}%": sum(m >= n for m in moves) for n in (1, 2, 3, 5)}, **asked,
+            "note": "Moves in either direction on the last 60 simulated sessions. This is what happened in simulated "
+                    "data, not a prediction. Say how often a level was reached; the caller chooses.",
+            "data_mode": "simulated"}
+
+
 async def list_alerts(ctx: ToolContext, a: NoArgs):
     alerts = await db.list_alerts(ctx.user_id)
     return {"alerts": alerts, "max_alerts": MAX_ALERTS}
@@ -625,6 +642,13 @@ TOOLS: dict[str, tuple[type[BaseModel], Callable[..., Awaitable[dict]], str, dic
     "get_quote": (SymbolIn, get_quote, "Current demo price and today's percent change for one stock.", _SYM),
     "get_market_context": (SymbolIn, get_market_context,
                            "Compare a stock's move today with the S and P 500, Nasdaq 100 and its sector.", _SYM),
+    "get_usual_moves": (UsualIn, get_usual_moves,
+                        "How much a stock usually moves in a day, and on how many of the last 60 sessions it moved "
+                        "at least 1, 2, 3, 5 or threshold_pct percent. For choosing an alert level.",
+                        {"type": "object", "properties": {
+                            "symbol": {"type": "string", "description": "Ticker like NVDA, or a company name"},
+                            "threshold_pct": {"type": "number", "description": "A level the caller asked about"}},
+                         "required": ["symbol"]}),
     "get_news": (SymbolIn, get_news, "Up to two recent demo headlines about a stock.", _SYM),
     "get_market_overview": (NoArgs, get_market_overview,
                             "The whole market today: S and P 500, Nasdaq 100 and the sectors, strongest first.",

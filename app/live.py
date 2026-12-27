@@ -1,17 +1,55 @@
-"""Live captions for the dashboard: what is being said on the OWNER's own calls right now.
+"""Live captions, in two places: the owner's dashboard shows the OWNER's own calls, and the browser call
+page shows a visitor their OWN call, which they read with a key that only their page was given.
 
 In memory only: never written to the database, the log or a file, and dropped the moment the
-call ends. Guests' calls are never started here, so nobody can listen in on a caller.
+call ends. A guest's words never reach the dashboard, and phone calls from guests are never started
+here at all, so nobody can listen in on a caller.
 """
+import hmac
 import time
-from collections import deque
+from collections import OrderedDict, deque
+
+from app.privacy import keyed
 
 MAX_LINES = 200
 CALLS: dict[str, dict] = {}
+MAX_EXPECTED = 200
+_EXPECTED: OrderedDict[str, str] = OrderedDict()     # call_sid -> key, until its conversation connects
 
 
-def start(call_sid: str, mode: str, greeting: str) -> None:
-    CALLS[call_sid] = {"mode": mode, "started_at": time.time(), "lines": deque(maxlen=MAX_LINES)}
+def captions_key(identity: str) -> str:
+    """Handed to the page together with its call token. Made from a server secret, so knowing or
+    guessing an identity doesn't open its captions."""
+    return keyed("captions", identity).removeprefix("captions:")
+
+
+def expect(call_sid: str, key: str) -> None:
+    """Decided at the signed webhook, where Twilio says which page is calling."""
+    _EXPECTED[call_sid] = key
+    while len(_EXPECTED) > MAX_EXPECTED:
+        _EXPECTED.popitem(last=False)
+
+
+def start_for_page(call_sid: str, mode: str, greeting: str) -> None:
+    key = _EXPECTED.pop(call_sid, None)
+    if key is not None:
+        start(call_sid, mode, greeting, key)
+
+
+def for_page(key: str) -> dict:
+    """The visitor's own call: what was said so far, or nothing."""
+    for c in CALLS.values():
+        if c["key"] and hmac.compare_digest(c["key"].encode(), key.encode()):
+            return {"live": True, "lines": _lines(c)}
+    return {"live": False, "lines": []}
+
+
+def _lines(c: dict) -> list[dict]:
+    return [{k: line[k] for k in ("who", "text", "cut")} for line in c["lines"]]
+
+
+def start(call_sid: str, mode: str, greeting: str, key: str | None = None) -> None:
+    CALLS[call_sid] = {"mode": mode, "started_at": time.time(), "lines": deque(maxlen=MAX_LINES), "key": key}
     if greeting:
         agent(call_sid, None, greeting)
         close_line(call_sid)
@@ -54,6 +92,6 @@ def end(call_sid: str) -> None:
 
 
 def snapshot() -> list[dict]:
-    return [{"id": "…" + sid[-6:], "mode": c["mode"], "started_at": c["started_at"],
-             "lines": [{k: line[k] for k in ("who", "text", "cut")} for line in c["lines"]]}
-            for sid, c in CALLS.items()]
+    """For the owner's dashboard: the owner's calls only."""
+    return [{"id": "…" + sid[-6:], "mode": c["mode"], "started_at": c["started_at"], "lines": _lines(c)}
+            for sid, c in CALLS.items() if c["key"] is None]

@@ -38,6 +38,11 @@ Alerts:
   propose_pause_alerts (no symbol = all alert and briefing calls; no hours = the rest of today), read
   its summary and ask "Should I do that?". Same yes rule.
 
+- "How much does it usually move?" / "is 5 percent a lot?" / "what level should I pick?": use get_usual_moves. Say the
+  typical day and on how many of the 60 simulated days a level was reached, then ask which level they want.
+  Give the facts and never say which level is right for them.
+- "Call me back later" works only on an alert call you placed. On other calls, say so and offer an alert.
+
 - "Call my phone" / "can you really call me?": call propose_phone_alerts, read its WHOLE summary, then ask
   "Should I send the code?" and "Say yes, or press 1." Never ask for a phone number or a code yourself.
 

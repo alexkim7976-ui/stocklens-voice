@@ -38,6 +38,7 @@ STUCK_CALLING_S = 15 * 60
 # already on a call with us gets a busy signal and burns the alert as "missed".
 OWNER_ON_LINE: set[str] = set()
 PURGE_EVERY_S = 3600
+CALLBACK_LATE_S = 3600          # a promised call back that is this late (the server was down) is dropped
 _last_purge = 0.0
 USERS_ON_LINE: set[int] = set()        # verified guests on a live call, by user id
 
@@ -104,6 +105,11 @@ def alert_greeting(context: dict) -> str:
     fired = context.get("alerts", [])
     if not fired:
         return clean("StockLens demo alert. How can I help?")
+    if context.get("callback"):
+        now = " and ".join(_move_words(a) for a in fired[:3])
+        stop = " Press 9 to stop these calls." if context.get("guest") else ""
+        return clean(f"StockLens demo alert. I'm calling back, as you asked. In simulated data, {now} right now.{stop} "
+                     + (GREETING_OFFER if len(fired) == 1 else "Want me to compare them with the market?"))
     moves = " and ".join(_move_words(a) for a in fired[:3])
     if len(fired) == 1:
         a = fired[0]
@@ -230,6 +236,41 @@ async def _check_guests(client, now: float, scenario: dict[str, float], today) -
     return [d for d in done if d is not None]
 
 
+async def _place_callbacks(client, now: float, scenario: dict[str, float]) -> list[dict]:
+    """"Call me back in 10 minutes": one more call about the same alerts, with the numbers of now. The
+    alerts themselves stay as they were, whether or not it is answered."""
+    s, done = get_settings(), []
+    for row in await db.callbacks_due(now):
+        uid, guest = row["user_id"], bool(row["guest"])
+        if (uid in USERS_ON_LINE) if guest else OWNER_ON_LINE:
+            continue                                            # wait until they hang up
+        if not await db.take_callback(uid, row["due_at"]):
+            continue
+        phone = await db.verified_phone(uid) if guest else s.owner_phone
+        if phone is None or now - row["due_at"] > CALLBACK_LATE_S or (not guest and await db.calls_paused(phone, now)):
+            log_event(log, "call_back_dropped", late_s=int(now - row["due_at"]), guest=guest)
+            continue
+        judge = guest and await db.is_judge(uid)
+        own = {**scenario, **await db.active_overrides(uid)}
+        alerts = []
+        for a in row["alerts"]:
+            q = market.quote(a["symbol"], own)
+            alerts.append({**a, "change_pct": q.change_pct, "price": q.price})
+        token = secrets.token_urlsafe(24)
+        await db.create_job(token, PhoneNumber(phone).masked if guest else phone, "alert",
+                            {"alerts": alerts, "callback": True, **({"guest": True, "user_id": uid} if guest else {})})
+        try:
+            sid = await place_call(client, phone, "alert", token=token, guest=guest, judge=judge)
+            log_event(log, "call_back_placed", call=sid, guest=guest)
+            done.append({"callback": [a["id"] for a in alerts], "call": sid})
+        except OutboundError as e:
+            log_event(log, "call_back_failed", reason=e.reason, guest=guest)
+            if not e.maybe_placed:
+                await db.set_job_state(token, "failed")
+            done.append({"callback": [a["id"] for a in alerts], "error": e.reason})
+    return done
+
+
 async def check_once(client, force: bool = False, now: float | None = None) -> list[dict]:
     """One pass. Returns what it did (for logs and the admin endpoint)."""
     s = get_settings()
@@ -242,7 +283,8 @@ async def check_once(client, force: bool = False, now: float | None = None) -> l
     await db.rearm_alerts(day_start(now, s.quiet_tz), now - STUCK_CALLING_S)
     scenario = await db.active_overrides()
     today = datetime.fromtimestamp(now, timezone.utc).date()
-    done = await _check_guests(client, now, scenario, today)
+    done = await _place_callbacks(client, now, scenario)
+    done += await _check_guests(client, now, scenario, today)
 
     if OWNER_ON_LINE:
         return done + [{"skipped": "owner_on_call"}]        # nothing is claimed; a later pass rings

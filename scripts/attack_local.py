@@ -135,6 +135,15 @@ async def strangers(http, fake):
     blocked(not found, "find a secret or the owner's number on a public page", str(found))
     cfg = (await http.get(f"{BASE}/admin/config", headers=ADMIN)).text
     blocked(not any(x in cfg for x in hide), "find a secret in the admin settings, even with the token")
+    web = "client:web-0123456789abcdef"
+    call, _ = await ring(http, web)
+    c = await lab.Relay.open(call, "inbound", frm=web)
+    await c.say("How is Apple? My secret is pineapple")
+    keys = ["", "*", "%", "null", web, web.removeprefix("client:"), call, "0" * 32, "captions:" + "0" * 32, "é" * 9, "x" * 9000]
+    seen = [(await http.get(f"{BASE}/call/captions", headers={"X-Captions-Key": k.encode()})).text for k in keys]
+    seen += [(await http.get(f"{BASE}/call/captions?key={web}")).text, (await http.get(f"{BASE}/admin/live", headers=ADMIN)).text]
+    blocked(not any("pineapple" in t for t in seen), f"read a stranger's captions, {len(seen)} ways")
+    await c.close()
     r = await http.get(f"{BASE}/status", headers={"Host": "evil.example", "X-Forwarded-Host": "evil.example"})
     blocked("evil.example" not in r.text, "poison a page with a fake Host header")
     r = await http.post(f"{BASE}/admin/call", json={"to": VICTIM}, headers=ADMIN)

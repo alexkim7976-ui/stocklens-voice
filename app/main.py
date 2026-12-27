@@ -4,13 +4,13 @@ import contextlib
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
-from fastapi.responses import JSONResponse, PlainTextResponse
+from fastapi.responses import JSONResponse
 from twilio.rest import Client
 
 from app import db
 from app.agent.llm import GeminiLLM
 from app.agent.tools import declarations
-from app import dashboard, privacypage, status, webcall
+from app import dashboard, landing, privacypage, status, webcall
 from app.config import get_settings
 from app.limits import RequestGuard
 from app.logutil import setup_logging
@@ -53,11 +53,8 @@ def create_app() -> FastAPI:
     app.include_router(status.router)
     app.include_router(webcall.router)
     app.include_router(privacypage.router)
+    app.include_router(landing.router)
     app.add_middleware(RequestGuard)
-
-    @app.get("/", response_class=PlainTextResponse)
-    async def index():
-        return "StockLens Voice is running. Call the demo number to try it."
 
     @app.get("/livez")
     async def livez():

@@ -16,7 +16,7 @@ async def privacy():
     items = [
         ("You are talking to an AI", "StockLens Voice is a computer program. All market data is simulated, and nothing it says is investment advice."),
         ("Your voice and words", "Twilio carries the call and turns speech into text. That text goes to Google's Gemini model, which writes the answer. "
-                                 "Both companies handle it under their own terms. This app keeps no recording and no transcript. Please don't share private information."),
+                                 "Both companies handle it under their own terms. This app keeps no recording and no transcript. If you call from the browser page, it shows you your own call as text while the call lasts, and nobody else can see it. Please don't share private information."),
         ("Your phone number", "Twilio sees it, as with any call. This app uses it to count calls per day, stored as a one-way code instead of the number. "
                               "If a call drops, the stocks you asked about are kept under that code for a few minutes."),
         ("Alert calls", f"Your number is stored only if you type the code we text you, for at most {s.guest_alert_days} days. "

@@ -17,6 +17,12 @@ LINES = {
     "not_found": "That alert is already gone.",
     "cancelled": "Okay, I won't make that change. Anything else?",
     "change_failed": "Sorry, I couldn't make that change.",
+    "call_later": "Okay, I'll call you back in {when}. Goodbye!",
+    "call_later_range": "I can call back in anything from 2 minutes to 3 hours. How long should I wait?",
+    "call_later_night": "That would be at night where you are, so I can't call then. Would you like to hear it now?",
+    "call_later_limit": "I've already used this phone's calls for today, so I can't call back. Would you like to hear it now?",
+    "plain_on": "Okay, simple words from now on. What would you like to know?",
+    "plain_off": "Okay, back to normal. What would you like to know?",
     "code_sent": ("I texted a six digit code to this phone. Enter it on your keypad to agree to automated alert calls "
                   "here, at most {per_day} a day for {days} days. You can stop them any time."),
     "code_sent_judge": " If no text comes, press pound to hear the alert on this call.",

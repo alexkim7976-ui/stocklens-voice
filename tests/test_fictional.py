@@ -95,7 +95,8 @@ def test_a_whole_turn_never_shows_a_real_name(on):
 
 
 def test_pages_hints_and_mail(on, client):
-    assert not REAL.search(client.get("/call").text)
+    assert not REAL.search(client.get("/call").text.replace("Google's Gemini", ""))     # who hears the call: a fact
+    assert not REAL.search(client.get("/").text)
     page = client.get("/admin/dashboard").text
     assert f'<option value="NVDA">{FAKE["NVDA"]}</option>' in page
     assert not re.search(r">\s*(" + "|".join(STOCKS) + r")\s*<", page)
@@ -114,3 +115,9 @@ def test_real_index_definitions_are_left_out(on):
 
 def test_config_says_so(on, client):
     assert client.get("/admin/config", headers={"Authorization": "Bearer " + "a" * 32}).json()["fictional_companies"] is True
+
+
+def test_the_page_never_renames_the_company_that_gets_the_words(client, monkeypatch):
+    monkeypatch.setattr(get_settings(), "fictional_companies", True)
+    t = client.get("/call").text
+    assert "Google's Gemini writes the answers" in t and "Nvidia" not in t

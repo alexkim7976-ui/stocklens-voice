@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from twilio.jwt.access_token import AccessToken
 from twilio.jwt.access_token.grants import VoiceGrant
 
-from app import db
+from app import db, live
 from app.config import get_settings
 from app.fiction import to_fiction
 from app.security import visitor_key
@@ -23,6 +23,7 @@ HERE = Path(__file__).parent
 PAGE = (HERE / "call.html").read_text(encoding="utf-8")
 SDK = HERE / "static" / "twilio-voice-2.19.2.min.js"     # vendored: Twilio no longer hosts it on a CDN
 TOKEN_TTL_S = 600
+MODEL = "Google's Gemini"            # who gets the words: filled in after made-up names, so it is always true
 DAY = 86_400
 
 
@@ -38,10 +39,20 @@ async def token(request: Request):
     if not (await db.rate_allow(visitor_key(request, "web:visitor"), s.web_calls_per_visitor_per_day, DAY)
             and await db.rate_allow("web:global", s.web_calls_per_day, DAY)):
         raise HTTPException(status_code=429, detail="the daily limit for browser calls has been reached")
+    identity = "web-" + secrets.token_hex(8)
     t = AccessToken(s.twilio_account_sid, s.twilio_api_key_sid, s.twilio_api_key_secret,
-                    identity="web-" + secrets.token_hex(8), ttl=TOKEN_TTL_S)
+                    identity=identity, ttl=TOKEN_TTL_S)
     t.add_grant(VoiceGrant(outgoing_application_sid=s.twilio_twiml_app_sid))
-    return JSONResponse({"token": t.to_jwt()}, headers={"Cache-Control": "no-store"})
+    return JSONResponse({"token": t.to_jwt(), "captions": live.captions_key(identity)},
+                        headers={"Cache-Control": "no-store"})
+
+
+@router.get("/call/captions")
+async def captions(request: Request):
+    """The visitor's own call as text, while it lasts. The key travels in a header, so it is never in
+    an address or a log. A wrong key looks the same as a call that hasn't started."""
+    return JSONResponse(live.for_page(request.headers.get("x-captions-key", "")[:200]),
+                        headers={"Cache-Control": "no-store"})
 
 
 @router.get("/call/twilio-voice.min.js")
@@ -53,7 +64,7 @@ async def sdk():
 async def page():
     nonce = secrets.token_urlsafe(16)
     twilio = "https://eventgw.twilio.com https://media.twiliocdn.com https://sdk.twilio.com"
-    body = to_fiction(PAGE).replace("__NONCE__", nonce).replace("__ENABLED__", "yes" if get_settings().web_call_enabled else "no")
+    body = to_fiction(PAGE).replace("__NONCE__", nonce).replace("__MODEL__", MODEL).replace("__ENABLED__", "yes" if get_settings().web_call_enabled else "no")
     return HTMLResponse(body, headers={
         "Content-Security-Policy": (
             f"default-src 'none'; script-src 'self' 'nonce-{nonce}'; style-src 'nonce-{nonce}'; "

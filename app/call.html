@@ -23,7 +23,13 @@
   #go { width:100%; background:var(--go); border-color:var(--go); color:#fff; font-size:18px; }
   #go.live { background:var(--stop); border-color:var(--stop); }
   #state { min-height:1.5em; margin:12px 0 0; }
-  .keys { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; margin-top:16px; }
+  #mute { width:100%; margin-top:16px; }
+  .keys { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; } #keys h2 { margin-top:0; }
+  .keys button { font-size:18px; } .keys small { font-weight:400; color:var(--muted); }
+  #log { margin:0 0 8px; max-height:300px; overflow-y:auto; padding:12px 16px; }
+  #log p { margin:0 0 10px; overflow-wrap:anywhere; } #log b { display:block; font-size:13px; color:var(--muted); font-weight:600; }
+  #log .me { padding-left:24px; text-align:right; }
+  #log i { color:var(--muted); font-size:14px; }
   ul { margin:0; padding-left:20px; } li { margin:4px 0; }
   [hidden] { display:none !important; }
 </style>
@@ -35,18 +41,37 @@
   <div class="card">
     <button id="go" type="button">Start call</button>
     <p id="state" role="status" class="muted">Your browser will ask to use the microphone.</p>
-    <div id="keys" class="keys" hidden aria-label="Keypad">
-      <button type="button" data-k="1">1 Yes</button><button type="button" data-k="2">2 No</button>
-      <button type="button" id="mute" aria-pressed="false">Mute</button>
+    <button type="button" id="mute" aria-pressed="false" hidden>Mute</button>
+  </div>
+  <section id="captions" hidden aria-labelledby="ch">
+    <h2 id="ch">Captions</h2>
+    <div id="log" class="card" role="log" aria-live="polite" tabindex="0"></div>
+    <p class="muted">Only you can see these. They stay on this page until you close it.</p>
+  </section>
+  <div id="keys" class="card" hidden>
+    <h2>Keypad</h2>
+    <div class="keys" role="group" aria-label="Keypad">
+      <button type="button" data-k="1">1 <small>Yes</small></button>
+      <button type="button" data-k="2">2 <small>No</small></button>
+      <button type="button" data-k="3">3</button>
+      <button type="button" data-k="4">4</button>
+      <button type="button" data-k="5">5</button>
+      <button type="button" data-k="6">6</button>
+      <button type="button" data-k="7">7</button>
+      <button type="button" data-k="8">8</button>
+      <button type="button" data-k="9">9</button>
+      <button type="button" data-k="*" aria-label="Star">*</button>
+      <button type="button" data-k="0">0</button>
+      <button type="button" data-k="#" aria-label="Pound">#</button>
     </div>
   </div>
   <h2>Things to say</h2>
   <ul>
     <li>How is Nvidia doing?</li><li>Compare Nvidia and AMD.</li><li>What is an ETF?</li>
-    <li>Alert me if Tesla drops 5 percent.</li><li>Say that again. Or just talk over it.</li>
+    <li>Alert me if Tesla drops 5 percent.</li><li>Explain that simply.</li><li>Say that again. Or just talk over it.</li>
   </ul>
-  <p class="muted">You are talking to an AI. Twilio turns your speech into text and Google's
-    Gemini writes the answers; this app keeps no recording or transcript. All prices are simulated.
+  <p class="muted">You are talking to an AI. Twilio turns your speech into text and
+    __MODEL__ writes the answers; this app keeps no recording or transcript. All prices are simulated.
     <a href="/privacy">Privacy</a></p>
 </main>
 <script nonce="__NONCE__" src="/call/twilio-voice.min.js"></script>
@@ -55,18 +80,47 @@
   "use strict";
   const $ = (id) => document.getElementById(id);
   const say = (t) => { $("state").textContent = t; };
-  let device = null, call = null, busy = false;
+  let device = null, call = null, busy = false, timer = null;
 
   if (document.querySelector("main").dataset.enabled !== "yes") {
     $("go").disabled = true;
     say("Browser calls are not switched on for this demo right now.");
     return;
   }
+  // Captions: this page's own call, read with a key that only this page was given. Text only, never HTML.
+  let shown = "";
+  function draw(lines) {
+    const now = JSON.stringify(lines);
+    if (now === shown) return;
+    shown = now;
+    const log = $("log"), atEnd = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
+    lines.forEach((x, i) => {
+      let p = log.children[i];
+      if (!p) { p = document.createElement("p"); p.append(document.createElement("b"), "", document.createElement("i")); log.append(p); }
+      p.className = x.who === "caller" ? "me" : "";
+      p.children[0].textContent = x.who === "caller" ? "You" : "StockLens Voice";
+      p.childNodes[1].textContent = x.text.trim();
+      p.children[1].textContent = x.cut ? " (you cut in)" : "";
+    });
+    if (atEnd) log.scrollTop = log.scrollHeight;
+  }
+  function watch(key) {
+    $("log").replaceChildren(); shown = ""; $("captions").hidden = false;
+    const ask = async () => {
+      try {
+        const r = await fetch("/call/captions", { headers: { "X-Captions-Key": key }, cache: "no-store", credentials: "omit" });
+        const d = r.ok ? await r.json() : { live: false };
+        if (d.live) draw(d.lines);
+      } catch (e) { /* the call itself goes on */ }
+      if (call) timer = setTimeout(ask, 600);
+    };
+    ask();
+  }
   function idle(text) {
-    call = null; busy = false;
+    call = null; busy = false; clearTimeout(timer);
     if (device) { device.destroy(); device = null; }
     $("go").textContent = "Start call"; $("go").classList.remove("live"); $("go").disabled = false;
-    $("keys").hidden = true; $("mute").setAttribute("aria-pressed", "false"); $("mute").textContent = "Mute";
+    $("keys").hidden = $("mute").hidden = true; $("mute").setAttribute("aria-pressed", "false"); $("mute").textContent = "Mute";
     say(text);
   }
   async function start() {
@@ -76,12 +130,14 @@
       const r = await fetch("/call/token", { method: "POST", cache: "no-store", credentials: "omit" });
       if (r.status === 429) return idle("The daily limit for browser calls has been reached. Please try again tomorrow.");
       if (!r.ok) return idle("Browser calls are not available right now. Please try again later.");
-      device = new Twilio.Device((await r.json()).token, { logLevel: "error" });
+      const pass = await r.json();
+      device = new Twilio.Device(pass.token, { logLevel: "error" });
       device.on("error", (e) => idle(message(e)));
       call = await device.connect();
       call.on("accept", () => {
         $("go").textContent = "End call"; $("go").classList.add("live"); $("go").disabled = false;
-        $("keys").hidden = false; say("Connected. Say hello, or ask about a stock.");
+        watch(pass.captions);
+        $("keys").hidden = $("mute").hidden = false; say("Connected. Say hello, or ask about a stock.");
       });
       call.on("disconnect", () => idle("Call ended."));
       call.on("cancel", () => idle("Call ended."));
@@ -95,7 +151,7 @@
     return "The call could not connect. Check your connection and start again.";
   }
   $("go").addEventListener("click", () => { if (call) call.disconnect(); else start(); });
-  $("keys").addEventListener("click", (e) => { const k = e.target.dataset.k; if (k && call) call.sendDigits(k); });
+  $("keys").addEventListener("click", (e) => { const b = e.target.closest("[data-k]"), k = b && b.dataset.k; if (k && call) call.sendDigits(k); });
   $("mute").addEventListener("click", () => {
     if (!call) return;
     const m = !call.isMuted(); call.mute(m);

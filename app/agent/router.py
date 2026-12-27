@@ -35,6 +35,12 @@ _PORTFOLIO_WORDS = {"portfolio", "holdings", "holding", "positions", "position",
                     "loss", "losses"}
 
 
+# "How much does it usually move?", "Is 5 percent a lot?", "What level should I pick?"
+_USUAL = re.compile(r"\b(usually|typical|typically|normally|how often|what level|which level|what percent(?:age)? should"
+                    r"|percent a lot|a big move)\b")
+_PERCENT = re.compile(r"(\d+(?:\.\d+)?) ?(?:percent|%)")
+
+
 def find_symbols(text: str) -> list[str]:
     """Stocks mentioned by ticker ("NVDA", "$aapl") or name ("Nvidia"), in the order spoken."""
     low = text.lower()
@@ -76,6 +82,10 @@ def plan(text: str, recent: list[str] | None = None) -> list[tuple[str, dict]]:
         if (words & _FOLLOW_UP and words & (_TOPIC_WORDS | {"doing", "move", "moved"})) or words & _TOPIC_WORDS \
                 or week:
             symbols = recent[:MAX_SYMBOLS]
+    if _USUAL.search(low) and (symbols or recent):
+        n = _PERCENT.search(low)
+        level = {"threshold_pct": float(n[1])} if n and 0.1 <= float(n[1]) <= 50 else {}
+        return [("get_usual_moves", {"symbol": s, **level}) for s in (symbols or recent)[:MAX_SYMBOLS]]
     if len(symbols) == 2 and words & _COMPARE_WORDS:
         # "Compare Nvidia and AMD": one tool answers it, so the model needs one round trip.
         calls.append(("compare_stocks", {"symbol_a": symbols[0], "symbol_b": symbols[1]}))

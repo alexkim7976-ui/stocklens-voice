@@ -1022,6 +1022,7 @@ async def verified_phone(user_id: int) -> str | None:
 
 def _forget_phone(conn, user_id: int) -> None:
     conn.execute("DELETE FROM alerts WHERE user_id=?", (user_id,))
+    conn.execute("DELETE FROM callbacks WHERE user_id=?", (user_id,))
     conn.execute("DELETE FROM verified_phones WHERE user_id=?", (user_id,))
 
 
@@ -1098,10 +1099,43 @@ async def purge_old(now: float, days: int) -> None:
             conn.execute("DELETE FROM outbound_jobs WHERE created_at < ? AND state != 'queued' "
                          "AND rowid < (SELECT MAX(rowid) FROM outbound_jobs)", (old,))
             for table in ("alerts", "holdings", "watchlist", "user_events", "operations", "missed_alerts",
-                          "owner_prefs", "scheduled_briefings"):
+                          "owner_prefs", "scheduled_briefings", "callbacks"):
                 conn.execute(f"DELETE FROM {table} WHERE user_id IN ({guests})", (old,))
             conn.execute(f"DELETE FROM users WHERE id IN ({guests})", (old,))
     await run(q)
+
+
+# ---------- "call me back later" ----------
+
+async def schedule_callback(user_id: int, alerts: list[dict], due_at: float, guest: bool) -> None:
+    """One waiting call back per person: asking again moves it."""
+    def q(conn):
+        with tx(conn):
+            conn.execute("INSERT OR REPLACE INTO callbacks (user_id, alerts, due_at, guest, created_at) "
+                         "VALUES (?, ?, ?, ?, ?)", (user_id, json.dumps(alerts), due_at, int(guest), time.time()))
+            # A judge's own simulated move has to last until the second call.
+            conn.execute("UPDATE user_events SET expires_at=MAX(expires_at, ?) WHERE user_id=?", (due_at + 900, user_id))
+    await run(q)
+
+
+async def callbacks_due(now: float) -> list[dict]:
+    def q(conn):
+        return [{**dict(r), "alerts": json.loads(r["alerts"])} for r in conn.execute(
+            "SELECT user_id, alerts, due_at, guest FROM callbacks WHERE due_at <= ? ORDER BY due_at", (now,))]
+    return await run(q)
+
+
+async def take_callback(user_id: int, due_at: float) -> bool:
+    """Claimed before dialing, so it rings once even if two passes overlap."""
+    def q(conn):
+        with tx(conn):
+            return conn.execute("DELETE FROM callbacks WHERE user_id=? AND due_at=?", (user_id, due_at)).rowcount == 1
+    return await run(q)
+
+
+async def is_judge(user_id: int) -> bool:
+    """On the judges' tour right now (their simulated move is still running)."""
+    return await run(lambda c: c.execute("SELECT 1 FROM user_events WHERE user_id=?", (user_id,)).fetchone() is not None)
 
 
 # ---------- the judges' tour ----------

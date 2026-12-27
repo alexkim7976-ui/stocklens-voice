@@ -5,7 +5,7 @@ import time
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response
 
-from app import db, judges
+from app import db, judges, live
 from app.agent.i18n import line
 from app.agent.tools import normalize_symbol
 from app.config import get_settings
@@ -78,6 +78,8 @@ async def incoming(form: dict = Depends(require_twilio_form)):
         resumed = await db.take_resume(key, time.time()) if attested else []
     await db.register_call(call_sid, "inbound", mode, caller_key=key, resume_symbols=resumed, attested=attested,
                            from_browser=caller.is_browser)
+    if caller.is_browser:
+        live.expect(call_sid, live.captions_key(caller.e164.removeprefix("client:")))
     log_event(log, "inbound_call", call=call_sid, caller=caller.masked, mode=mode)
     return xml(relay_twiml(resume_greeting(resumed) if resumed else GREETINGS[mode], {"mode": mode}))
 
@@ -177,7 +179,7 @@ async def status(job: str = "", form: dict = Depends(require_twilio_form)):
             await db.set_job_state(job, "failed")
         elif answered and final == "completed":
             await db.set_job_state(job, "completed")
-        if info["mode"] == "alert":
+        if info["mode"] == "alert" and not info["context"].get("callback"):    # a call back leaves the alert alone
             ids = [a["id"] for a in info["context"].get("alerts", [])]
             await db.finish_alert_call(ids, answered, s.alert_max_attempts, s.alert_retry_minutes * 60,
                                        job_token=job)

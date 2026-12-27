@@ -34,7 +34,7 @@ from app.agent.tools import MAX_ALERTS, MAX_HOLDINGS, MAX_WATCHLIST, WRITE_TOOLS
 from app.config import get_settings
 from app.logutil import log_event
 from app.privacy import CallerWords, PhoneNumber
-from app.worker.alert_watcher import alert_greeting, missed_summary
+from app.worker.alert_watcher import alert_greeting, missed_summary, quiet_for_phone
 
 log = logging.getLogger("session")
 
@@ -80,6 +80,12 @@ OPENINGS = {
 _INTRO = re.compile(r"^(StockLens demo alert|[^.]*this is your StockLens demo briefing)\. ")
 SCREEN_MAX_S = 8.0           # no verdict by then: go on, as for "unknown"
 SESSIONS: dict[str, "CallSession"] = {}      # call_sid -> live conversation, for Twilio's verdict
+
+CALL_LATER_MIN = (2, 180)
+PLAIN_NOTE = """
+The caller asked for everyday words, until they say otherwise. One short sentence, two at most, with words a
+twelve-year-old knows. Say what a market word means instead of using it ("the whole market" for an index, "similar
+companies" for a sector). Do not work out new numbers: use the ones the tools give. All other rules stay the same rules."""
 
 CODE_DIGITS = 6
 CODE_TRIES = 3
@@ -138,7 +144,7 @@ class CallSession:
                  recent_symbols: list[str] | None = None, pin_entry: bool = False,
                  is_owner: bool = False, resumed: bool = False,
                  caller: PhoneNumber | None = None, twilio=None, attested: bool = False,
-                 opening: str | None = None) -> None:
+                 opening: str | None = None, alerts: list[dict] | None = None) -> None:
         self.ws = ws
         self.user_id = user_id
         self.call_sid = call_sid
@@ -181,6 +187,8 @@ class CallSession:
         # The judges' tour: typing the code, then the offer to text this phone.
         self.judge, self.judge_entry, self.judge_offer = False, False, False
         self.judge_digits, self.judge_failures = "", 0
+        self.alerts = list(alerts or [])       # what this alert call is about, for "call me back later"
+        self.plain = False                     # "explain it simply": everyday words for the rest of the call
         self.pressed = False                   # a key was pressed: a person is on the line
         # What "say that again" repeats: the last reply that was finished, or the greeting.
         said = clean(greeting or GREETINGS.get(mode, GREETINGS["inbound"]))
@@ -309,6 +317,15 @@ class CallSession:
         if confirm.classify_repeat(text) and self.last_reply:
             await self._repeat()
             return
+        if self.alerts and (minutes := confirm.classify_call_later(text)) is not None:
+            await self._call_later(minutes)
+            return
+        if (switch := confirm.classify_plain_words(text)) is not None:
+            self.plain = switch == "on"
+            self.event("plain_words", on=self.plain)
+            if switch == "off" or not (self.turns and confirm.about_the_last_answer(text)):
+                await self._interrupt_with(line("plain_on" if self.plain else "plain_off"))
+                return                                         # else the model explains the last answer again
         prev_gen = self.generation
         self.generation += 1                      # invalidate first
         was_running = await self._stop_current()
@@ -478,6 +495,29 @@ class CallSession:
         log_event(log, "opted_out", call=self.call_sid)
         self.event("opted_out")
         await self._interrupt_with(line("opted_out"))
+
+    async def _call_later(self, minutes: int) -> None:
+        """"Call me back in 10 minutes", on a call we placed. The caller's own clear words are the request,
+        so there is no second question; what can't be kept is not promised."""
+        s, guest, due = get_settings(), self.mode == "guest_alert", time.time() + minutes * 60
+        refuse = None
+        if not CALL_LATER_MIN[0] <= minutes <= CALL_LATER_MIN[1]:
+            refuse = "call_later_range"
+        elif guest and not (self.caller and self.tool_ctx.can_call):
+            refuse = "call_later_limit"                        # opted out or expired meanwhile
+        elif guest and not await db.is_judge(self.user_id):
+            if quiet_for_phone(self.caller.e164, due):
+                refuse = "call_later_night"
+            elif await db.rate_count(self.caller.rate_key("guest:out"), DAY) >= s.guest_calls_per_day:
+                refuse = "call_later_limit"
+        self.event("call_later", minutes=minutes, ok=refuse is None)
+        if refuse is not None:
+            await self._interrupt_with(line(refuse))
+            return
+        await db.schedule_callback(self.user_id, self.alerts, due, guest)
+        log_event(log, "call_back_requested", call=self.call_sid, minutes=minutes, guest=guest)
+        when = f"{minutes} minutes" if minutes % 60 else "an hour" if minutes == 60 else f"{minutes // 60} hours"
+        await self.end("call_later", line("call_later").format(when=when))
 
     async def _interrupt_with(self, text: str) -> None:
         """A fixed line that replaces whatever is being said."""
@@ -919,7 +959,7 @@ class CallSession:
                     return
                 finish(clean(direct))
                 return
-            system = self.system
+            system = self.system + (PLAIN_NOTE if self.plain else "")
             if self.tool_ctx is not None:
                 op = await db.pending_operation(self.tool_ctx.user_id, self.call_sid)
                 term = asked_term(text)
@@ -1010,14 +1050,14 @@ class CallSession:
         await asyncio.sleep(self.max_seconds)
         await self.end("time_limit")
 
-    async def end(self, reason: str) -> None:
+    async def end(self, reason: str, words: str | None = None) -> None:
         if self.ending:
             return
         self.ending = True
         self.end_reason = reason
         self.generation += 1
         await self._stop_current()
-        self._emit(None, line({"caller_goodbye": "goodbye_caller", "silence": "goodbye_silence",
+        self._emit(None, words or line({"caller_goodbye": "goodbye_caller", "silence": "goodbye_silence",
                                "voicemail": "goodbye_voicemail"}.get(reason, "goodbye")), True)
         self.out.put_nowait((None, {"type": "end", "handoffData": json.dumps({"reason": reason})}))
 
