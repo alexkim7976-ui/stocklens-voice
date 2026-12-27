@@ -48,3 +48,14 @@ def test_it_never_agrees_to_a_text_or_a_call():
 def test_expected_numbers_come_from_the_same_market():
     m = a.market.overview()
     assert a.spoken_pct(m["spy"]["change_pct"]).endswith("percent")
+
+
+def test_a_day_when_the_index_does_not_move():
+    """December 27: exactly 0.0 percent. "Flat" is the right word for it, and only then."""
+    for said in ("the S and P 500 ETF is flat at 589 dollars", "The S and P 500 is unchanged.", "it is up 0 percent",
+                 "it is at 0.0 percent", "there is no change today"):
+        assert a.says_move(said, 0.0), said
+    assert not a.says_move("the S and P 500 is up 10 percent", 0.0)
+    assert not a.says_move("the S and P 500 is up 0.4 percent", 0.0)
+    assert not a.says_move("the S and P 500 is flat", 0.67) and a.says_move("it is up 0.7 percent", 0.67)
+    assert not a.says_move("it is up 10.7 percent", 0.67)

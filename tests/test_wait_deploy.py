@@ -48,10 +48,19 @@ def test_a_deploy_that_never_arrives_stops_with_the_reason():
     assert 60 <= w.now < 90 and "Railway" in w.said[-1]
 
 
-def test_an_unpushed_commit_is_said_at_once_not_waited_for():
+def test_an_unpushed_commit_stops_the_run_at_once():
+    """New checks against the old server fail for no reason (it happened on December 28: 4 false alarms)."""
     w = World(OLD)
-    assert w.run(head=NEW, pushed=OLD) is True and w.now == 0
-    assert "not pushed" in w.said[0]
+    assert w.run(head=NEW, pushed=OLD) is False and w.now == 0
+    assert "git push" in w.said[0] and "f833869" in w.said[0] and "NO_WAIT=1" in w.said[0]
+
+
+def test_every_check_of_the_real_server_goes_through_it():
+    import re
+    sh = open(os.path.join(os.path.dirname(__file__), "..", "test.sh"), encoding="utf-8").read()
+    for name in ("live", "accept", "quality", "verify"):
+        block = re.search(rf"^  {name}\)(.*?);;", sh, re.S | re.M).group(1)
+        assert "wait_deploy.py" in block, name
 
 
 def test_no_git_or_an_unknown_version_does_not_block():

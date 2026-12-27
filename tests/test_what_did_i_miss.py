@@ -195,3 +195,14 @@ def test_the_two_biggest_moves_biggest_first(client, app, owner_alert):
     a = ask(p, "What did I miss?")
     assert "In simulated data, Nvidia is down 7 percent and Tesla is down 5 percent today." in a, a
     p.over()
+
+
+def test_a_market_that_did_not_move_is_unchanged_not_up_zero(client, app, owner_alert, monkeypatch):
+    from app.voice import session as mod
+    monkeypatch.setattr(mod, "BIG_MOVE_PCT", 50)
+    client.post("/admin/market", json={"symbol": "SPY", "change_pct": 0, "minutes": 60}, headers=ADMIN)
+    p = answered(client, app)
+    a = ask(p, "What did I miss?")
+    assert "the S and P 500 is unchanged." in a and "0.0" not in a, a
+    p.over()
+

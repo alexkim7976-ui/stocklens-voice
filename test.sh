@@ -14,7 +14,7 @@
 #   ./test.sh quality              ask the DEPLOYED server 30 questions and score the answers
 #   ./test.sh thinking             compare Gemini thinking settings for speed and empty replies (key from .env)
 #   ./test.sh verify [--call test|briefing]   check the deployment from outside; report in reports/
-#   (live, quality and verify first wait for Railway to deploy your pushed commit; NO_WAIT=1 skips that)
+#   (live, accept, quality and verify stop if your newest commit is not pushed, and wait for Railway to deploy it; NO_WAIT=1 skips that)
 #   ./test.sh all                  regression, then live
 set -euo pipefail
 cd "$(dirname "$0")"

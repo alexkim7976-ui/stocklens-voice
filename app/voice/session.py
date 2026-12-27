@@ -1123,8 +1123,9 @@ class CallSession:
                      key=lambda q: -abs(q.change_pct))[:2]
         if not big:
             spy = market.quote("SPY", scenario).change_pct
-            return (f"{first} In simulated data there are no big moves today: the S and P 500 is "
-                    f"{'down' if spy < 0 else 'up'} {abs(spy):.1f}%. Anything you'd like to know?")
+            way = "unchanged" if abs(spy) < 0.05 else f"{'down' if spy < 0 else 'up'} {abs(spy):.1f}%"
+            return (f"{first} In simulated data there are no big moves today: the S and P 500 is {way}. "
+                    "Anything you'd like to know?")
         self.recent_symbols = [q.symbol for q in big]
         self.discussed += self.recent_symbols
         await self._save_symbols()

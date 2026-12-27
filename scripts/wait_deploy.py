@@ -16,12 +16,14 @@ TIMEOUT_S, POLL_S = 420, 5
 
 def wait(version, head, pushed, timeout=TIMEOUT_S, sleep=time.sleep, clock=time.monotonic, say=print) -> bool:
     """`version()` returns the commit the server runs, or raises while it can't be reached.
-    False only when the pushed commit never went live."""
+    False when the newest commit isn't pushed, or never went live."""
     if not head:
         return True
     if pushed and pushed != head:
-        say(f"Your latest commit {head[:7]} is not pushed yet, so this tests what is deployed now. (git push)")
-        return True
+        say(f"STOP: your latest commit {head[:7]} is not on GitHub yet, so the server still runs an older version.\n"
+            "Run this first:\n\n  git push\n\nThen run the same command again. "
+            "(To test the older version anyway, put NO_WAIT=1 in front.)")
+        return False
     start, waited, streak, running = clock(), False, 0, None
     while True:
         try:

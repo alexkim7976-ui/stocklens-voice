@@ -81,6 +81,13 @@ def spoken_pct(v: float) -> str:
     return clean(f"{abs(v)}%")
 
 
+def says_move(answer: str, pct: float) -> bool:
+    """The answer gives this move. On a day without one, "flat" is as right as "0 percent"."""
+    if abs(pct) < 0.05:
+        return bool(re.search(r"\b(flat|unchanged|no change|not changed)\b|(?<![\d.])0(\.0+)? percent", answer, re.I))
+    return bool(re.search(r"(?<![\d.])" + re.escape(spoken_pct(pct)), answer))
+
+
 class Phone:
     """Twilio's side of the calls."""
 
@@ -175,7 +182,7 @@ async def one_guest_call(r: Results, p: Phone, cfg: dict, frm: str) -> tuple[str
     a = await c.say("How is the market today?")
     lo, hi = o["worst_sector"]["change_pct"], o["best_sector"]["change_pct"]
     r.add("B4", "The market overview uses the right index move, and it adds up",
-          spoken_pct(o["spy"]["change_pct"]) in a and lo <= o["spy"]["change_pct"] <= hi, a)
+          says_move(a, o["spy"]["change_pct"]) and lo <= o["spy"]["change_pct"] <= hi, a)
 
     a = await c.say("Alert me if Nvidia falls 3 percent more than the market")
     r.add("B5", "An alert against the market is read back before saving",
