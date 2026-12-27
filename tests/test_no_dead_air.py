@@ -11,6 +11,7 @@ import pytest
 from app import db
 from app.config import get_settings
 from app.voice.outbound import place_call
+from app.voice.session import SESSIONS
 from app.worker.alert_watcher import check_once
 from tests.conftest import ACCOUNT, hang_up, post_signed, sign
 
@@ -19,6 +20,26 @@ ADMIN = {"Authorization": "Bearer " + "a" * 32}
 
 def status_of(alert_id):
     return asyncio.run(db.run(lambda c: dict(c.execute("SELECT * FROM alerts WHERE id=?", (alert_id,)).fetchone())))
+
+
+OPEN: list["Pickup"] = []
+
+
+@pytest.fixture(autouse=True)
+def close_what_a_failed_test_left_open(client):
+    """An open WebSocket keeps the test server alive: without this, one failure hangs the whole run
+    (GitHub, 2026-12-27: ten silent minutes instead of an error message)."""
+    yield
+    while OPEN:
+        OPEN[-1].close()
+
+
+def wait_for(what, timeout_s=10.0):
+    end = time.monotonic() + timeout_s
+    while not (found := what()):
+        assert time.monotonic() < end, "it never happened"
+        time.sleep(0.02)
+    return found
 
 
 class Pickup:
@@ -36,7 +57,14 @@ class Pickup:
     def connect(self):
         self.ctx = self.client.websocket_connect("/ws", headers={"x-twilio-signature": sign("wss://example.test/ws", {})})
         self.ws = self.ctx.__enter__()
+        OPEN.append(self)
         self.ws.send_text(json.dumps({"type": "setup", "callSid": self.sid, "accountSid": ACCOUNT}))
+
+    def close(self):
+        if self in OPEN:
+            OPEN.remove(self)
+            hang_up(self.ws)
+            self.ctx.__exit__(None, None, None)
 
     def verdict(self, answered_by, sid=None):
         return post_signed(self.client, "/voice/answered-by", {"CallSid": sid or self.sid, "AccountSid": ACCOUNT,
@@ -56,8 +84,7 @@ class Pickup:
                 return "".join(out).strip()
 
     def over(self, status="completed"):
-        hang_up(self.ws)
-        self.ctx.__exit__(None, None, None)
+        self.close()
         post_signed(self.client, "/voice/status", {"CallSid": self.sid, "CallStatus": status}, f"job={self.job}")
 
 
@@ -138,8 +165,7 @@ def test_a_key_press_proves_a_person(client, app, owner_alert):
 def test_waiting_is_not_silence(client, app, owner_alert, monkeypatch):
     monkeypatch.setattr(get_settings(), "silence_seconds", 1)
     p = Pickup(client, app)
-    time.sleep(0.1)
-    s = __import__("app.voice.session", fromlist=["SESSIONS"]).SESSIONS[p.sid]
+    s = wait_for(lambda: SESSIONS.get(p.sid))
     s.quiet_since = 0
     time.sleep(0.5)
     p.verdict("human")
@@ -212,3 +238,17 @@ def test_briefings_wait_too_and_do_not_introduce_themselves_twice():
     s = CallSession(None, "CA8", "briefing", None, user_id=1, opening=OPENINGS["briefing"],
                     greeting="Good morning, this is your StockLens demo briefing. In simulated data today, Meta is up 2%.")
     assert s.held == "In simulated data today, Meta is up 2 percent."
+
+
+def test_the_details_are_on_their_way_before_the_database_is_told(monkeypatch):
+    """With a slow database, a "Hello?" at that moment was answered before the reason for the call."""
+    from app.voice.session import OPENINGS, CallSession
+    s = CallSession(None, "CA7", "alert", None, user_id=1, opening=OPENINGS["alert"],
+                    greeting="StockLens demo alert. In simulated data, Nvidia is down 7%.")
+    waiting = []
+
+    async def slow(call_sid):
+        waiting.append(s.out.qsize())
+    monkeypatch.setattr(db, "end_screening", slow)
+    asyncio.run(s.on_verdict("human"))
+    assert waiting == [1]

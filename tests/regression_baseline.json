@@ -284,6 +284,7 @@
   "tests.test_no_dead_air::test_hanging_up_before_the_details_counts_as_unanswered",
   "tests.test_no_dead_air::test_nine_while_waiting_still_stops_the_calls_to_a_guest",
   "tests.test_no_dead_air::test_only_twilio_can_give_the_verdict_and_only_for_that_call",
+  "tests.test_no_dead_air::test_the_details_are_on_their_way_before_the_database_is_told",
   "tests.test_no_dead_air::test_the_opening_is_immediate_and_says_nothing_private",
   "tests.test_no_dead_air::test_the_test_call_has_nothing_private_so_it_speaks_at_once",
   "tests.test_no_dead_air::test_the_verdict_may_come_before_the_conversation_connects",

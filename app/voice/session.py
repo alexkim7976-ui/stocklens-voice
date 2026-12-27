@@ -603,13 +603,13 @@ class CallSession:
         text, self.held = self.held, None
         if text is None:
             return
-        await db.end_screening(self.call_sid)
         self.event("person")
         # Like a greeting, it can't be cut off: people say "Hello?" while it starts.
         live.agent(self.call_sid, None, text)
         live.close_line(self.call_sid)
         self.out.put_nowait((None, {"type": "text", "token": text, "last": True, "interruptible": False}))
         self._spoke(text)
+        await db.end_screening(self.call_sid)      # last: nothing said meanwhile may be answered first
 
     async def screen_watch(self) -> None:
         await asyncio.sleep(SCREEN_MAX_S)
