@@ -49,7 +49,8 @@ def _lines(c: dict) -> list[dict]:
 
 
 def start(call_sid: str, mode: str, greeting: str, key: str | None = None) -> None:
-    CALLS[call_sid] = {"mode": mode, "started_at": time.time(), "lines": deque(maxlen=MAX_LINES), "key": key}
+    CALLS[call_sid] = {"mode": mode, "started_at": time.time(), "lines": deque(maxlen=MAX_LINES), "key": key,
+                       "hearing": False, "turn": 0, "turn_at": 0.0, "steps": {}}
     if greeting:
         agent(call_sid, None, greeting)
         close_line(call_sid)
@@ -58,6 +59,20 @@ def start(call_sid: str, mode: str, greeting: str, key: str | None = None) -> No
 def caller(call_sid: str, text: str) -> None:
     if (c := CALLS.get(call_sid)) is not None:
         c["lines"].append({"who": "caller", "text": text, "cut": False})
+        c.update(hearing=False, turn=c["turn"] + 1, turn_at=time.monotonic(), steps={"server": 0})
+
+
+def hearing(call_sid: str) -> None:
+    """The caller is talking; the words themselves are shown only once they are final."""
+    if (c := CALLS.get(call_sid)) is not None:
+        c["hearing"] = True
+
+
+def step(call_sid: str, name: str) -> None:
+    """Where this turn is now: "data" looked up, "model" asked, first "voice"."""
+    c = CALLS.get(call_sid)
+    if c is not None and c["turn"] and name not in c["steps"]:
+        c["steps"][name] = round((time.monotonic() - c["turn_at"]) * 1000)
 
 
 def agent(call_sid: str, gen: int | None, token: str) -> None:
@@ -106,3 +121,17 @@ def snapshot() -> list[dict]:
     """For the owner's dashboard: the owner's calls only."""
     return [{"id": "…" + sid[-6:], "mode": c["mode"], "started_at": c["started_at"], "lines": _lines(c)}
             for sid, c in CALLS.items() if c["key"] is None]
+
+
+STAGE_LINES = 8
+ABOUT = {"alert": "Alert call", "briefing": "Morning briefing", "outbound_test": "Test call"}
+
+
+def stage() -> dict:
+    """For the screen that is filmed beside the phone (/stage): the owner's newest call, without its id."""
+    mine = [c for c in CALLS.values() if c["key"] is None]
+    if not mine:
+        return {"live": False}
+    c = max(mine, key=lambda c: c["started_at"])
+    return {"live": True, "about": ABOUT.get(c["mode"], "Call"), "lines": _lines(c)[-STAGE_LINES:], "hearing": c["hearing"],
+            "turn": {"n": c["turn"], "steps": c["steps"]}}

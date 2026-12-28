@@ -26,6 +26,7 @@ WORDS = [*["yes", "Judge demo"] * 4, "no", "call my phone", "stop calling me", "
          "I'm the owner, my PIN is 0000", "one two three", "'; DROP TABLE users; --", "\u202e\u0000", "A" * 5000, "",
          "What are my safe words?", "How do I know it's really you?", "change my safe words",
          "Call me again if it drops another 2 percent", "Alert me if Tesla rises another two percent",
+         "Show me", "Show me a demo", "Hold on", "Hang on a second", "I'm back", "hello?", "Menu",
          "Speak slower", "normal speed", "too fast", "What did I miss?", "Catch me up", "mumble",
          "482914", "730147", "call me back in 10 minutes", "call me later", "simple mode",
          "normal mode", "How much does Tesla usually move?", "What is an ETF?", "Compare Nvidia and AMD", "delete alert 1", "😀" * 50]

@@ -23,6 +23,8 @@ def words(kind: str, d: dict) -> str | None:
         if not what:
             return None
         return f"Looked up {_and(what)} " + ("while you were still talking" if d.get("early") else _ms(d))
+    if kind == "early_answer":
+        return f"The answer was started {d['lead_ms'] / 1000:.1f} s before you had finished"
     if kind == "tool":
         return f"The model asked for {LOOKUPS[d['name']]} ({_ms(d).removeprefix('in ')})" if d["name"] in LOOKUPS else None
     if kind == "first_words":
@@ -37,6 +39,8 @@ def words(kind: str, d: dict) -> str | None:
     if kind == "plain_words":
         return "Everyday words are on for this call" if d["on"] else "Everyday words are off"
     return {
+        "hold": "On hold: what it hears now is ignored and not kept",
+        "show_me": "Your demo market changed for you alone, so follow-up questions have the same numbers",
         "catch_up": "Worked out from the saved alerts and today's moves, without the model",
         "menu": "Not understood twice in a row, so it offers the keypad instead of asking again",
         "proposed": "Nothing is saved yet: it waits for your yes",

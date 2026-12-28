@@ -158,6 +158,25 @@ async def live_captions():
     return JSONResponse({"calls": live.snapshot()}, headers={"Cache-Control": "no-store"})
 
 
+STAGE = (Path(__file__).parent / "stage.html").read_text(encoding="utf-8")
+
+
+@router.get("/admin/stage", dependencies=[Depends(require_admin)])
+async def stage_data():
+    """The owner's call for the screen that is filmed beside the phone: no id, no number, no safe words."""
+    return JSONResponse(live.stage(), headers={"Cache-Control": "no-store"})
+
+
+@router.get("/stage", response_class=HTMLResponse)
+async def stage():
+    nonce = secrets.token_urlsafe(16)
+    return HTMLResponse(STAGE.replace("__NONCE__", nonce), headers={
+        "Content-Security-Policy": (f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; "
+                                    "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"),
+        "Cache-Control": "no-store", "X-Frame-Options": "DENY", "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "no-referrer"})
+
+
 @router.get("/admin/calls/{suffix}/timeline", dependencies=[Depends(require_admin)])
 async def timeline(suffix: str):
     """One call's timeline: timings and labels only (see CallSession.event). `suffix` is the end of

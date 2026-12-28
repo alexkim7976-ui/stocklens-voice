@@ -7,6 +7,7 @@ LINES = {
     "slow_1": "One moment.",
     "slow_2": "Still checking.",
     "still_there": "Are you still there?",
+    "still_there_keys": "Are you still there? You can also press 0 for a keypad menu.",
     "still_there_unsaved": "Are you still there? I haven't saved that change.",
     "goodbye_voicemail": "Goodbye.",
     "goodbye_silence": "I can't hear anyone, so I'll let you go. Call back any time. Goodbye!",
@@ -62,6 +63,24 @@ LINES = {
     "no_number": "To get a real call when it happens, call the demo number from your phone.",
     "opted_out_note": "This phone asked not to be called, so I won't call it.",
     "country_note": "Alert calls aren't available in this phone's country yet.",
+    "keys_main": ("Keypad menu. Press 1 for the market today, 2 for a stock, 3 to set an alert, 4 for your alerts, 5 to hear "
+                  "what an alert call is like, or 6 to get real calls on your phone. Press 0 for this menu at any time."),
+    "keys_main_short": ("Keypad menu. Press 1 for the market today, 2 for a stock, 3 to set an alert, or 4 for your alerts. "
+                        "Press 0 for this menu at any time."),
+    "keys_stock": "Which stock? ",
+    "keys_alert": "An alert for which stock? ",
+    "keys_size": ("When should it go off? Press 1 if {stock} drops 3 percent, 2 for 5 percent, or 3 for 10 percent. Press 4 if it "
+                  "rises 3 percent, 5 for 5 percent, or 6 for 10 percent."),
+    "keys_unknown": "That key isn't in this menu. ",
+    "keys_unsaved": "Okay, nothing was saved. ",
+    "keys_save": "An alert when {condition}. Press 1 to save it, or 2 to cancel.",
+    "keys_no_alerts": "You have no alerts yet.",
+    "hold": "Okay, take your time. Say: I'm back, when you're ready.",
+    "back": "Welcome back.",
+    "show_me": "This is what an alert call is like.",
+    "show_me_words": "A real call then says two safe words that only you know.",
+    "show_me_real": ("Your phone is verified, so you can get a real call. Save an alert, hang up, and I'll call you when it "
+                     "goes off. What would you like to know?"),
     "judge_ask": "Welcome. Please type the six digit judge code on your keypad.",
     "judge_wrong": "That judge code didn't match. Try again.",
     "judge_closed": "I can't check any more judge codes on this call. You can still ask about any stock.",

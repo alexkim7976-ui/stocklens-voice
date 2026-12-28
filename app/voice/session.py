@@ -17,6 +17,7 @@ import logging
 import re
 import statistics
 import time
+from collections.abc import AsyncIterator
 
 from fastapi import WebSocket
 
@@ -30,10 +31,12 @@ from app.agent import confirm
 from app.agent import router as router_mod
 from app.agent.router import find_symbols, plan, prefetch
 from app.market.mock import NAMES, STOCKS, MockMarket
-from app.agent.tools import MAX_ALERTS, MAX_HOLDINGS, MAX_WATCHLIST, WRITE_TOOLS, ToolContext, run_tool
+from app.agent.tools import (MAX_ALERTS, MAX_HOLDINGS, MAX_WATCHLIST, WRITE_TOOLS, ToolContext, alert_condition,
+                             run_tool)
 from app.config import get_settings
 from app.logutil import log_event
 from app.privacy import CallerWords, PhoneNumber
+from app.voice.draft import Draft, same_words
 from app.worker.alert_watcher import alert_greeting, missed_summary, quiet_for_phone
 
 log = logging.getLogger("session")
@@ -64,7 +67,8 @@ GREETINGS = {
                       "I share information, not investment advice. To manage your own alerts, type your PIN "
                       "on the keypad. Or just ask about a stock."),
     "inbound": ("Hi, this is StockLens Voice, an AI demo assistant using simulated market data. "
-                "I share information, not investment advice. Which stock are you curious about?"),
+                "I share information, not investment advice. Ask me about a stock. Say: show me, to hear what an "
+                "alert call is like. Or press 0 for a keypad menu."),
     "outbound_test": ("Hi, this is StockLens Voice calling for a quick test. "
                       "I share information, not investment advice. Can you hear me okay?"),
 }
@@ -87,6 +91,13 @@ _NEWS = re.compile(r"^.*?simulated data.*?[.!?](?= )(?: Press 9[^.]*\.)?")      
 SAFE_WORDS_WAIT_S = 1.0
 SAFE_WORDS_SAID = "(The server told the caller their safe words.)"
 BIG_MOVE_PCT = 1.0           # worth a mention in "what did I miss?"
+KEY_STOCKS = ("NVDA", "AAPL", "TSLA", "MSFT", "AMZN", "META", "GOOGL", "AMD")      # keys 1 to 8
+KEY_SIZES = {"1": ("down", 3), "2": ("down", 5), "3": ("down", 10), "4": ("up", 3), "5": ("up", 5), "6": ("up", 10)}
+# An answer started while the caller is still talking (app/voice/draft.py): only after the words stood still
+# for a moment, and not too often, because a wrong guess costs a model request.
+DRAFT_SETTLE_S, DRAFTS_PER_TURN, DRAFTS_PER_CALL = 0.15, 2, 30
+DRAFT_MIN_WORDS = 3
+HOLD_MAX_S = 120.0           # "hold on": how long it waits quietly before it asks
 CATCH_UP_DAYS = 7            # how far back, at most
 SLOW_NOTE = """
 The caller asked you to speak slowly. One short sentence with one fact, two sentences at most."""
@@ -155,6 +166,19 @@ def not_understood(reply: str) -> bool:
                                                                else reply[:120]))
 
 
+# A last sentence that yes answers: "Want the news?", but not "Which stock?"
+_YES_NO = re.compile(r"(?:^|[.!?] )(?:want|should|shall|would|do|does|did|is|are|can|could|will)\b[^.!?]*\?$", re.I)
+
+
+def _alert_words(a: dict) -> str:
+    """A saved alert's condition, for reading out."""
+    if a["kind"] == "earnings":
+        return f"{a['symbol']} is about to report earnings"
+    return alert_condition({"symbol": a["symbol"], "direction": a["direction"], "threshold_pct": a["threshold_pct"],
+                            "target_price": a["target_price"] if a["kind"] == "price" else None,
+                            "versus": "market" if a["kind"] == "relative" else None})
+
+
 def speech_seconds(text: str) -> float:
     """Roughly how long the text takes to say, for when Twilio's speaker events don't arrive."""
     return len(text.split()) / 2.5
@@ -221,9 +245,16 @@ class CallSession:
         self.judge_digits, self.judge_failures = "", 0
         self.alerts = list(alerts or [])       # what this alert call is about, for "call me back later"
         self.private_words: list[str] = []     # safe words said on this call, kept from the model
+        self.on_hold, self.hold_until, self.hold_since = False, 0.0, 0.0      # "hold on" ... "I'm back"
+        self.draft: Draft | None = None        # an answer started early, waiting for the final words
+        self.draft_timer: asyncio.Task | None = None
+        self.drafts, self.turn_drafts = 0, 0
         self.lost = 0                          # answers in a row that said "I didn't catch that"
         self.repeats = 0                       # times in a row the caller asked to hear it again
-        self.menu: dict[str, str] = {}         # keys that stand for a question, for the very next answer
+        self.menu: dict[str, str | tuple] = {}     # what each key stands for, for the very next answer
+        self.menu_text = ""
+        self.uses_keys = False                 # they opened the keypad menu and haven't spoken since
+        self.keyed: tuple | None = None        # what the last key asked for, done by the server itself
         self.tool_gen = -1                     # the last reply that used a tool
         self.slow, self.can_slow, self.speed_sent = False, bool(s.voice_slow), 0.0      # "speak slower"
         self.plain = False                     # "explain it simply": everyday words for the rest of the call
@@ -297,7 +328,7 @@ class CallSession:
             self.unsent = None
 
     def _emit(self, gen: int | None, token: str, last: bool) -> None:
-        live.agent(self.call_sid, gen, token)         # no-op unless this is an owner call (app/live.py)
+        live.agent(self.call_sid, gen, self._without_private(token, "(hidden)"))         # no-op unless this is an owner call (app/live.py)
         if last:
             live.close_line(self.call_sid)
         self.out.put_nowait((gen, {"type": "text", "token": token, "last": last}))
@@ -307,8 +338,13 @@ class CallSession:
         s = get_settings()
         if s.sounds:
             self.event("chime")
-            self.out.put_nowait((None if always else self.generation, {"type": "play", "source": f"{s.public_base_url}/sounds/saved.wav",
-                                                   "interruptible": False}))
+            self._play("saved.wav", always)
+
+    def _play(self, name: str, always: bool = False, interruptible: bool = False) -> None:
+        s = get_settings()
+        if s.sounds:
+            self.out.put_nowait((None if always else self.generation,
+                                 {"type": "play", "source": f"{s.public_base_url}/sounds/{name}", "interruptible": interruptible}))
 
     # ---------------- history ----------------
 
@@ -338,7 +374,7 @@ class CallSession:
             await asyncio.wait_for(task, CANCEL_WAIT_S)
         return True
 
-    async def on_prompt(self, text: str) -> None:
+    async def on_prompt(self, text: str, by_key: bool = False) -> None:
         text = (text or "").strip()
         if self.ending or not text:
             return
@@ -358,12 +394,19 @@ class CallSession:
         if self.judge_entry and (m := _SPOKEN_CODE.fullmatch(text)):
             await self._check_judge(re.sub(r"\D", "", m[1]))
             return
+        if self.on_hold and not await self._was_for_us(text):
+            return
         live.caller(self.call_sid, text)
         text = fiction.from_fiction(text)
         self.menu = {}
+        if not by_key:
+            self.uses_keys, self.keyed = False, None
         self.repeats = self.repeats + 1 if confirm.classify_repeat(text) else 0
         if confirm.classify_judge(text) and self._can_start_tour():
             await self._start_tour()
+            return
+        if confirm.classify_show_me(text) and self._can_show():
+            await self._show_me()
             return
         if self.judge_offer:
             self.judge_offer = False
@@ -383,6 +426,12 @@ class CallSession:
             return
         if confirm.classify_repeat(text) and self.last_reply:
             await self._repeat(line("too_fast") if self.repeats == 2 and self.can_slow and not self.slow else "")
+            return
+        if confirm.classify_hold(text):
+            await self._hold()
+            return
+        if confirm.classify_menu(text):
+            await self._open_menu("main")
             return
         if self.alerts and (minutes := confirm.classify_call_later(text)) is not None:
             await self._call_later(minutes)
@@ -417,6 +466,7 @@ class CallSession:
             await self.end("caller_goodbye")
             return
         self.turns += 1
+        self.turn_drafts = 0
         if self.turns > self.max_turns:
             await self.end("turn_limit")
             return
@@ -432,7 +482,7 @@ class CallSession:
         cut off, nothing waiting = nothing saved). Other keys are ignored and do not use up
         the turn, so a slip of the finger doesn't make an open question go stale."""
         self._heard_caller()
-        self.pressed = True
+        self.pressed, self.on_hold = True, False
         if self._pin_open():
             await self._pin_key((digit or "").strip())
             return
@@ -454,16 +504,97 @@ class CallSession:
         if (digit or "").strip() == "*" and self._can_start_tour() and not self.ending:
             await self._start_tour()                           # for when "judge demo" isn't understood
             return
-        if (question := self.menu.get((digit or "").strip())) is not None and not self.ending:
-            self.event("keypad", answer="menu")
-            await self.on_prompt(question)
+        if not self.ending and await self._menu_key((digit or "").strip()):
             return
         word = DTMF_WORDS.get((digit or "").strip())
         if word is None or self.ending:
             return
         log_event(log, "dtmf", call=self.call_sid, answer=word.lower())
         self.event("keypad", answer=word.lower())
-        await self.on_prompt(word)
+        await self.on_prompt(word, by_key=True)
+
+    # ---------------- the keypad menu ----------------
+
+    async def _menu_key(self, key: str) -> bool:
+        """0 opens the menu; in a menu every key does what was just read out. True if the key was used."""
+        if key == "0":
+            self.event("keypad", answer="menu")
+            lead = ""
+            if self.user_id is not None and await db.pending_operation(self.user_id, self.call_sid) is not None:
+                await db.cancel_open_operations(self.call_sid)         # else 1 could mean yes or the market
+                lead = line("keys_unsaved")
+            await self._open_menu("main", lead=lead)
+            return True
+        chosen = self.menu.get(key)
+        if chosen is None:
+            if not (self.menu and self.uses_keys and len(key) == 1 and key.isdigit()):
+                return False
+            await self._say_menu(self.menu, line("keys_unknown") + self.menu_text)
+            return True
+        self.event("keypad", answer="menu")
+        if isinstance(chosen, str):
+            await self.on_prompt(chosen, by_key=True)
+        elif chosen[0] == "show":
+            self.menu = {}
+            await self._show_me()
+        elif chosen[0] in ("alert", "alerts"):
+            self.keyed = chosen                                # answered in _from_keys, as this turn
+            await self.on_prompt(chosen[1], by_key=True)
+        else:
+            await self._open_menu(*chosen)
+        return True
+
+    async def _open_menu(self, name: str, symbol: str = "", lead: str = "") -> None:
+        self.uses_keys = True
+        if name == "size":
+            items = {k: ("alert", clean(f"Alert me if {NAMES[symbol]} {'drops' if d == 'down' else 'rises'} {n} percent."), symbol, d, n)
+                     for k, (d, n) in KEY_SIZES.items()}
+            text = line("keys_size").format(stock=NAMES[symbol])
+        elif name == "main":
+            items = {"1": "How is the market today?", "2": ("stock",), "3": ("alert_stock",), "4": ("alerts", "What alerts do I have?")}
+            if self._can_show():
+                items |= {"5": ("show",), "6": "Call my phone."}
+            text = line("keys_main" if self._can_show() else "keys_main_short")
+        else:
+            items = {str(i): clean(f"How is {NAMES[s]} doing?") if name == "stock" else ("size", s)
+                     for i, s in enumerate(KEY_STOCKS, 1)}
+            keys = [f"{i} for {NAMES[s]}" for i, s in enumerate(KEY_STOCKS, 1)]
+            text = f"{line('keys_stock' if name == 'stock' else 'keys_alert')}Press {', '.join(keys)}."
+        self.menu_text = text.removeprefix(line("keys_stock")).removeprefix(line("keys_alert"))
+        await self._say_menu(items, lead + text)
+
+    async def _say_menu(self, items: dict, text: str) -> None:
+        await self._interrupt_with(text, remember="(read out a keypad menu)")
+        self.menu = items
+
+    def _keys_hint(self, reply: str) -> str:
+        """For someone who uses only keys: what to press next. Not part of the answer."""
+        if not self.uses_keys or reply.endswith("to cancel."):
+            return ""
+        return " Press 1 for yes, or 0 for the menu." if _YES_NO.search(reply.rstrip()) else " Press 0 for the menu."
+
+    async def _from_keys(self, gen: int, text: str, turn: int) -> str | None:
+        """What a key in the menu asked for, answered without the model."""
+        chosen, self.keyed = self.keyed, None
+        if chosen is None or self.tool_ctx is None:
+            return None
+        if chosen[0] == "alerts":
+            alerts = await db.list_alerts(self.tool_ctx.user_id)
+            if not alerts:
+                return line("keys_no_alerts")
+            n = "1 alert" if len(alerts) == 1 else f"{len(alerts)} alerts"
+            return f"You have {n}. " + " ".join(f"One goes off when {_alert_words(a)}." for a in alerts)
+        _, _, symbol, direction, pct = chosen
+        self.recent_symbols = [symbol]
+        self.discussed.append(symbol)
+        await self._save_symbols()
+        result = await self._guarded_tool(self._turn_ctx(turn, text), gen, "propose_alert",
+                                          {"symbol": symbol, "direction": direction, "threshold_pct": pct})
+        if result.get("error") == "alert_limit_reached":
+            return line("alert_limit_reached")
+        if result.get("status") != "awaiting_caller_confirmation":
+            return line("change_failed")
+        return line("keys_save").format(condition=alert_condition({"symbol": symbol, "direction": direction, "threshold_pct": pct}))
 
     # ---------------- owner PIN ----------------
 
@@ -609,10 +740,10 @@ class CallSession:
         self.private_words.append(words)
         return words
 
-    def _without_private(self, text: str) -> str:
-        """For the model: whatever was said, cut off or repeated, it never gets the safe words."""
+    def _without_private(self, text: str, instead: str = "(safe words)") -> str:
+        """For the model and for screens: whatever was said, cut off or repeated, they never get the safe words."""
         for w in self.private_words:
-            text = re.sub(re.escape(w), "(safe words)", text, flags=re.I)
+            text = re.sub(re.escape(w), instead, text, flags=re.I)
         return text
 
     async def _safe_words(self, wish: str) -> None:
@@ -726,20 +857,45 @@ class CallSession:
         self.judge_entry, self.judge_digits = True, ""
         await self._interrupt_with(line("judge_ask"))
 
-    async def _judge_here(self, why: str) -> None:
-        """No call back is possible (a browser, a phone that can't be texted, a text that never
-        came), so the judge hears the same alert on this call. Nothing is saved, nobody is called."""
+    def _can_show(self) -> bool:
+        return (self.mode in ("inbound", "owner_inbound", "judge_inbound") and self.user_id is not None
+                and not (self.tool_ctx and self.tool_ctx.is_owner))
+
+    async def _show_me(self) -> None:
+        """"Show me": the alert itself, played on the call they are on, for anyone. No phone rings and nothing is
+        saved; only this caller's demo market moves, so every follow-up question has the same numbers."""
+        self.event("show_me", ok=not self.verified_guest)
+        if self.verified_guest:                                # their alerts really ring: a made-up drop must not do that
+            await self._interrupt_with(line("judge_ready" if self.judge else "show_me_real"))
+            return
+        self.judge_offer = False
+        await db.cancel_open_operations(self.call_sid)         # "Yes" now means the details, nothing older
+        alert = _INTRO.sub("", await self._demo_alert())
+        self.system += "\nAfter you have answered, tell the caller once: to get a real alert call, say \"call my phone\"."
+        self.generation += 1
+        await self._stop_current()
+        self._emit(self.generation, line("show_me"), True)
+        self._play("ring.wav", interruptible=True)
+        await self._say(f"{OPENINGS['alert']} {line('show_me_words')} {alert}", hint=True)
+
+    async def _demo_alert(self) -> str:
+        """The demo stock drops, for this caller only, and the model knows what was just said about it."""
         symbol, change, threshold = JUDGE_DEMO
-        self.code_entry, self.judge_offer, self.silence_s = False, False, float(get_settings().silence_seconds)
         await db.show_judge_market(self.user_id, symbol, change, time.time() + JUDGE_DEMO_S)
         self.recent_symbols = [symbol]
         self.system += (f"\nThe caller just heard a demo alert on this call: {symbol} is {change:+.1f}% today "
                         "(simulated). If asked why it moved, use get_market_context and get_news, and never invent "
                         "a cause the tools don't state.")
-        log_event(log, "judge_alert_here", call=self.call_sid, why=why)
         spy = MockMarket().quote("SPY", await db.active_overrides(self.user_id)).change_pct
-        alert = alert_greeting({"alerts": [{"symbol": symbol, "change_pct": change, "threshold_pct": threshold,
-                                            "market_pct": spy}]})
+        return alert_greeting({"alerts": [{"symbol": symbol, "change_pct": change, "threshold_pct": threshold, "market_pct": spy}]})
+
+    async def _judge_here(self, why: str) -> None:
+        """No call back is possible (a browser, a phone that can't be texted, a text that never
+        came), so the judge hears the same alert on this call. Nothing is saved, nobody is called."""
+        self.code_entry, self.judge_offer, self.silence_s = False, False, float(get_settings().silence_seconds)
+        await db.cancel_open_operations(self.call_sid)         # "Yes" now means the details, nothing older
+        log_event(log, "judge_alert_here", call=self.call_sid, why=why)
+        alert = await self._demo_alert()
         await self._interrupt_with(f"{line(why)} {_INTRO.sub('', alert)}")
 
     async def _judge_key(self, key: str) -> None:
@@ -777,12 +933,12 @@ class CallSession:
         self.system += ("\nThe caller typed the owner's PIN: this is the owner. Their alerts are real and "
                         "will place calls to their phone.")
 
-    async def _say(self, text: str, remember: str | None = None) -> None:
+    async def _say(self, text: str, remember: str | None = None, hint: bool = False) -> None:
         """A fixed line from the server (not the model). `remember`: what the model is told instead of the
         exact words, for things it has no need to know."""
         gen, spoken = self.generation, clean(text)
         self._emit(gen, spoken, False)
-        self._emit(gen, "", True)
+        self._emit(gen, self._keys_hint(spoken) if hint else "", True)
         self._add("assistant", remember or spoken)
         self._spoke(spoken)
 
@@ -818,7 +974,7 @@ class CallSession:
             return
         text = (line("safe_words").format(words=words) if words else line("safe_words_offer")) + " " + text
         self.event("person")
-        live.agent(self.call_sid, None, text)
+        live.agent(self.call_sid, None, self._without_private(text, "(hidden)"))
         live.close_line(self.call_sid)
         # Like a greeting, why we called can't be cut off: people say "Hello?" while it starts. The rest can.
         m = _NEWS.match(text)
@@ -863,8 +1019,10 @@ class CallSession:
         while not self.ending:
             await asyncio.sleep(min(0.5, self.silence_s / 5))
             now = time.monotonic()
-            if self.held is not None or self.detached:
+            if self.held is not None or self.detached or (self.on_hold and now < self.hold_until):
                 continue                                       # we are the ones who are waiting
+            if self.on_hold:                                   # they never came back: ask, as after any silence
+                self.on_hold, self.quiet_since = False, now - self.silence_s
             if self.speaking_since is not None and now - self.speaking_since < SPEAKING_CAP_S:
                 continue
             if self.task is not None and not self.task.done():
@@ -881,7 +1039,7 @@ class CallSession:
     async def _ask_still_there(self) -> None:
         """A yes to "are you still there?" is not a yes to an open proposal, so close that first
         and say so."""
-        key = "still_there"
+        key = "still_there_keys" if self.uses_keys or not self.turns else "still_there"
         if self.tool_ctx is not None:
             op = await db.pending_operation(self.tool_ctx.user_id, self.call_sid)
             if op is not None:
@@ -890,6 +1048,54 @@ class CallSession:
         repeatable = self.last_reply
         await self._say(line(key))
         self.last_reply = repeatable                           # "what did you say?" means the real reply
+
+    # ---------------- "hold on" ----------------
+
+    async def _hold(self) -> None:
+        """Not a turn, so an open question stays open. Until they are back, the room is not our business."""
+        before = self.last_reply if self.turns or self.mode in OPENINGS else None
+        self.on_hold, self.hold_since = True, time.monotonic()
+        self.hold_until = self.hold_since + HOLD_MAX_S
+        self.event("hold")
+        await self._interrupt_with(line("hold"))
+        self.last_reply = before                               # what "I'm back" says again
+
+    async def _was_for_us(self, text: str) -> bool:
+        """Something was said while on hold. True: a question for us, so the hold is over and it is answered."""
+        if confirm.classify_hold(text):
+            self.hold_until = time.monotonic() + HOLD_MAX_S
+            return False
+        if confirm.classify_back(text) or confirm.classify(text) is not None:
+            # A bare yes or no may have been for somebody else, so it only brings the question back.
+            await self._welcome_back()
+            return False
+        if not (plan(fiction.from_fiction(text), []) or confirm.classify_opt_out(text)):
+            return False                                       # said in the room: not answered, shown or kept
+        self._end_hold()
+        return True
+
+    def _end_hold(self) -> None:
+        self.on_hold = False
+        self.event("back", seconds=round(time.monotonic() - self.hold_since))
+
+    async def _welcome_back(self) -> None:
+        self._end_hold()
+        if self.last_reply:
+            await self._repeat(line("back") + " ")
+        elif self._can_ask_again():
+            await self._ask_again(line("back") + " ")
+        else:
+            await self._interrupt_with(line("back") + " What would you like to know?")
+
+    def _can_ask_again(self) -> bool:
+        """The last question never got its whole answer. Never a yes or a no: those are the caller's to repeat."""
+        asked = self.last_user_text.text
+        return bool(self.turns and asked) and confirm.classify(asked) is None
+
+    async def _ask_again(self, lead: str) -> None:
+        """Answer the same question from the start, after a few words of our own."""
+        self._emit(None, lead, False)
+        await self.on_prompt(self.last_user_text.text)
 
     @property
     def _trusted(self) -> bool:
@@ -915,13 +1121,9 @@ class CallSession:
         if slow and self.last_reply:
             await self._repeat(line("slower") + " ", first=change)
             return
-        asked = self.last_user_text.text
-        if slow and self.turns and asked and confirm.classify(asked) is None:
-            # Said while the answer was still coming: answer the same question again, slowly. (Never a yes or
-            # a no: those are the caller's to repeat.)
+        if slow and self._can_ask_again():                     # said while the answer was still coming
             self.out.put_nowait((None, change))
-            self._emit(None, line("slower") + " ", False)
-            await self.on_prompt(asked)
+            await self._ask_again(line("slower") + " ")
             return
         self.generation += 1
         await self._stop_current()
@@ -1030,9 +1232,11 @@ class CallSession:
         never a turn, never an interrupt, never a write."""
         if (text or "").strip():
             self._heard_caller()
-        if self.ending or self.tool_ctx is None:
+        if self.ending or self.tool_ctx is None or self.on_hold:
             return
         calls = [(n, a) for n, a in plan(fiction.from_fiction(text or ""), self.recent_symbols) if n in EARLY_TOOLS]
+        live.hearing(self.call_sid)
+        self._consider_draft(text or "")
         now = time.monotonic()
         calls = [(n, a) for n, a in calls
                  if not (self._key(n, a) in self.early and now - self.early[self._key(n, a)][0] < PARTIAL_TTL_S)]
@@ -1058,6 +1262,90 @@ class CallSession:
             if not task.done():
                 task.cancel()
         self.early.clear()
+
+    # ---------------- an answer started early ----------------
+
+    def _draft_state(self) -> tuple:
+        """Everything the answer depends on besides the words. If any of it changed, the guess is worthless."""
+        return (self.system, self.plain, self.slow, tuple(self.recent_symbols), tuple((t.role, t.text) for t in self.history))
+
+    def _consider_draft(self, text: str) -> None:
+        text = fiction.from_fiction(text.strip())
+        words = same_words(text)
+        if self.draft is not None and self.draft.words == words:
+            return                                             # already on it
+        self._drop_draft()
+        if (not get_settings().early_answer or self.ending or self.held is not None or self.on_hold or self.detached
+                or self.code_entry or self.judge_entry or self.judge_offer       # digits may be spoken: never for the model
+                or (self.task is not None and not self.task.done())
+                or self.turn_drafts >= DRAFTS_PER_TURN or self.drafts >= DRAFTS_PER_CALL or self.turns >= self.max_turns
+                or len(words.split()) < DRAFT_MIN_WORDS or self._server_answers(text)):
+            return
+        self.draft_timer = asyncio.create_task(self._start_draft(text, words))
+
+    def _server_answers(self, text: str) -> bool:
+        """Words that never reach the model, so preparing an answer to them makes no sense."""
+        return (confirm.classify(text) is not None or confirm.classify_another(text) is not None or asked_term(text) is not None
+                or any(is_it(text) for is_it in (
+                    confirm.classify_goodbye, confirm.classify_opt_out, confirm.classify_repeat, confirm.classify_judge,
+                    confirm.classify_show_me, confirm.classify_hold, confirm.classify_menu, confirm.classify_catch_up,
+                    confirm.classify_safe_words, confirm.classify_speed, confirm.classify_plain_words,
+                    confirm.classify_call_later)))
+
+    async def _start_draft(self, text: str, words: str) -> None:
+        await asyncio.sleep(DRAFT_SETTLE_S)
+        if await db.pending_operation(self.tool_ctx.user_id, self.call_sid) is not None:
+            return                                             # a yes, a no or a correction: that needs its turn
+        draft = Draft(words, self._draft_state())
+        turn = self.turns + 1
+        ctx = dataclasses.replace(self._turn_ctx(turn, text), scenario=await db.active_overrides(self.tool_ctx.user_id))
+        calls = plan(text, self.recent_symbols)
+        system = self._system_now() + await prefetch(ctx, calls, False, {k: t for k, (_, t) in self.early.items()})
+
+        async def tools(name: str, args: dict) -> dict:
+            draft.used_tool = True
+            if name in WRITE_TOOLS:
+                await draft.adopted.wait()                     # nothing changes on words that may not be final
+            if draft.adopted.is_set():
+                return await draft.run_tool(name, args)
+            return fiction.data_to_fiction(await run_tool(ctx, name, fiction.args_from_fiction(args)))
+        window = [t for t in [*self.history[-(HISTORY_TURNS - 1):], Turn("user", text)]]
+        while window[0].role != "user":
+            window = window[1:]
+        if self.ending or self._draft_state() != draft.state or (self.history and self.history[-1].role == "user"):
+            return
+        self.drafts, self.turn_drafts = self.drafts + 1, self.turn_drafts + 1
+        ON_BACKUP.set(lambda: setattr(draft, "backup", True))
+        draft.begin(self.llm.stream(fiction.to_fiction(system), self._for_model(window), tools))
+        self.draft = draft
+
+    def _take_draft(self, text: str) -> Draft | None:
+        """The guess, if the final words and everything else are the same. Otherwise it is thrown away."""
+        if self.draft_timer is not None:
+            self.draft_timer.cancel()
+        draft, self.draft = self.draft, None
+        if draft is None:
+            return None
+        now = self._draft_state()
+        said = now[-1][-1:] == (("user", text),)               # these words, and not joined to an unanswered turn
+        if (draft.words == same_words(text) and said and draft.state == (*now[:-1], now[-1][:-1])
+                and time.monotonic() - draft.started < PARTIAL_TTL_S):
+            return draft
+        draft.drop()
+        return None
+
+    def _drop_draft(self) -> None:
+        if self.draft_timer is not None:
+            self.draft_timer.cancel()
+        if self.draft is not None:
+            self.draft.drop()
+            self.draft = None
+
+    def _system_now(self) -> str:
+        return self.system + (PLAIN_NOTE if self.plain else "") + (SLOW_NOTE if self.slow else "")
+
+    def _for_model(self, window: list[Turn]) -> list[Turn]:
+        return [Turn(t.role, fiction.to_fiction(self._without_private(t.text))) for t in window]
 
     async def _answer_pending(self, text: str, turn: int) -> str | None:
         """If a change is waiting and the caller gave a clear yes/no, apply it here."""
@@ -1210,6 +1498,8 @@ class CallSession:
                 self.first_token_ms.append(ms)
                 log_event(log, "first_token", call=self.call_sid, gen=gen, ms=round(ms))
                 self.event("first_words", ms=round(ms), turn=turn, **({"over": True} if ms > FIRST_WORDS_TARGET_MS else {}))
+            if text.strip():
+                live.step(self.call_sid, "voice")
             sent.append(text)
             self.streamed[gen] = "".join(sent)
             self._emit(gen, text, False)
@@ -1217,7 +1507,7 @@ class CallSession:
         def finish(spoken: str) -> None:
             """A whole reply that the server already has."""
             emit(spoken)
-            self._emit(gen, "", True)
+            self._emit(gen, self._keys_hint(spoken), True)
             self.reply_turn[gen] = self._add("assistant", spoken)
             self._spoke(spoken)
 
@@ -1228,16 +1518,18 @@ class CallSession:
             """"One sec." on its own is a promise, not an answer."""
             return "".join(sent).strip() in ("", FILLER.strip())
 
+        draft = self._take_draft(text)
         nudger = asyncio.create_task(nudge())
         try:
-            direct = await self._answer_pending(text, turn) or await self._another_alert(gen, text, turn) \
+            direct = await self._answer_pending(text, turn) or await self._from_keys(gen, text, turn) \
+                or await self._another_alert(gen, text, turn) \
                 or await self._catch_up(text)
             if direct is not None:
                 if gen != self.generation:
                     return
                 finish(clean(direct))
                 return
-            system = self.system + (PLAIN_NOTE if self.plain else "") + (SLOW_NOTE if self.slow else "")
+            system, facts = self._system_now(), None
             if self.tool_ctx is not None:
                 op = await db.pending_operation(self.tool_ctx.user_id, self.call_sid)
                 term = asked_term(text)
@@ -1250,6 +1542,9 @@ class CallSession:
                     self.event("glossary")
                     finish(clean(lookup(term)))
                     return
+                if op is not None and draft is not None:
+                    draft.drop()
+                    draft = None
                 if op is not None:
                     # History keeps only text, so tell the model a change is already waiting;
                     # otherwise it proposes the same change again and asks twice.
@@ -1282,10 +1577,13 @@ class CallSession:
                     if calls:
                         ready = self._take_early(calls)
                         t1 = time.perf_counter()
-                        system += await prefetch(turn_ctx, calls, speculative, ready)
+                        facts = (turn_ctx, calls, speculative, ready)
+                        if draft is None:                      # an early answer has them already
+                            system, facts = system + await prefetch(*facts), None
                         if gen == self.generation:
                             self.event("lookup", page_only={"tools": [n for n, _ in calls]}, count=len(calls), early=len(ready),
                                        ms=round((time.perf_counter() - t1) * 1000))
+                        live.step(self.call_sid, "data")
                         syms = [v for _, a in calls for k, v in a.items() if k.startswith("symbol")]
                         self.recent_symbols = list(dict.fromkeys(syms)) or self.recent_symbols
                         self.discussed += syms
@@ -1297,9 +1595,33 @@ class CallSession:
                     self._drop_early()
                 tools = (lambda name, args, c=turn_ctx, g=gen: self._guarded_tool(c, g, name, args)) \
                     if self.tool_ctx else None
-                window = [Turn(t.role, fiction.to_fiction(self._without_private(t.text))) for t in self._window()]
+                window = self._for_model(self._window())
                 ON_BACKUP.set(lambda: self.event("backup_model", turn=turn) if gen == self.generation else None)
-                async for chunk in self.llm.stream(fiction.to_fiction(system), window, tools):
+
+                async def answer() -> AsyncIterator[str]:
+                    if draft is not None:
+                        started = False
+                        if gen == self.generation:
+                            self.event("early_answer", lead_ms=draft.adopt(tools), turn=turn)
+                            if draft.backup:
+                                self.event("backup_model", turn=turn)
+                        try:
+                            async for chunk in draft.read():
+                                started = started or chunk != FILLER
+                                yield chunk
+                        except Exception as e:  # noqa: BLE001 - a guess that failed is no reason to fail the turn
+                            if started:
+                                raise
+                            log.info("early answer failed call=%s err=%s", self.call_sid, type(e).__name__)
+                        if draft.used_tool:
+                            self.tool_gen = max(gen, self.tool_gen)
+                        if started:
+                            return
+                    asked = system + (await prefetch(*facts) if facts is not None else "")
+                    async for chunk in self.llm.stream(fiction.to_fiction(asked), window, tools):
+                        yield chunk
+                live.step(self.call_sid, "model")
+                async for chunk in answer():
                     if gen != self.generation:
                         return
                     if nudged and chunk == FILLER and not sent:
@@ -1317,7 +1639,7 @@ class CallSession:
                     emit(" " + offer)
             else:
                 self.lost = 0
-            self._emit(gen, "", True)
+            self._emit(gen, self._keys_hint("".join(sent)), True)
             self.reply_turn[gen] = self._add("assistant", "".join(sent).strip())
             self._spoke("".join(sent).strip())
             if failed:
@@ -1337,6 +1659,8 @@ class CallSession:
                 self.last_reply = None
         finally:
             nudger.cancel()
+            if draft is not None:
+                draft.drop()
 
     # ---------------- limits & shutdown ----------------
 
@@ -1374,6 +1698,7 @@ class CallSession:
         self.generation += 1
         await self._stop_current()
         self._drop_early()
+        self._drop_draft()
         if not self.events or self.events[-1]["kind"] != "ended":
             self.event("ended", reason=self.end_reason, turns=self.turns)
         self.out.put_nowait((None, None))

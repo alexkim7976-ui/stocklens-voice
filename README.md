@@ -65,6 +65,8 @@ seconds. Ask it why the stock moved, or talk over it.
 If no text comes, press **#** and you hear the same alert on the call you are on. In a browser (`/call`) that happens
 by itself, because there is no phone to call back.
 
+Anyone can also just say **"Show me"**: the same call then plays an alert, with no code and no phone number needed.
+
 ## What it does
 
 - **Real-time voice conversation.** Gemini's reply is streamed to Twilio ConversationRelay as it is
@@ -99,6 +101,10 @@ by itself, because there is no phone to call back.
 - **Faster first words.** ConversationRelay's `partialPrompts` sends the caller's words while they are
   still talking. The server starts the market lookups those words make obvious, and the final question
   reuses them if it asks the same thing. Only read-only market lookups start early.
+- **An answer that starts before the caller stops.** When the words so far already make a question, the server asks the model
+  while the caller is still talking (`app/voice/draft.py`). If the final words are the same, the answer is already on its way; if
+  not, it is thrown away unheard. A draft can look things up but never save, change or delete anything, and codes and safe words
+  are never drafted. `./test.sh speed` measures the difference on the deployed server. `EARLY_ANSWER=false` switches it off.
 - **Personal information is encapsulated.** `app/privacy.py` wraps phone numbers and the caller's words so that
   printing, logging or serializing them never shows the real value. Per-caller limits are stored under a keyed hash.
 - **Backup model.** `GEMINI_FALLBACK_MODEL` (default `gemini-3.5-flash-lite`) answers when the first model fails, or
@@ -144,6 +150,16 @@ by itself, because there is no phone to call back.
   calls we placed or after the code or PIN, because a caller ID can be faked.
 - **Keep the conversation.** After a browser call, a button saves the captions as a text file on the visitor's own device. The
   page makes the file itself; the server never gets or keeps it.
+- **"Show me."** Anyone who calls in hears what an alert call is like, on the call they are on. The move is made up for that caller
+  only: it changes nobody else's market and rings no phone.
+- **"Hold on."** The agent waits quietly for up to two minutes. What is said meanwhile isn't kept or sent to the model. "I'm back", or a
+  clear question, goes on with the open question.
+- **The keypad alone.** 0 opens a spoken menu: prices, the market, and an alert from choosing the stock to saving it, without a word. An alert
+  made with keys is read back and saved only after pressing 1, like a spoken one.
+- **A screen for the video.** `/stage` shows large captions and which part is working: phone, Twilio, server, model. It needs the
+  admin token, shows the owner's own calls only, and hides numbers and safe words.
+- **Someone is watching.** During the judging weeks GitHub checks every half hour that the server is up, the number leads to it and the
+  Twilio account has credit. A failed check sends the owner an email (`scripts/watch.py`). The public log never shows the balance.
 - **Call me back later.** On an alert call, "call me back in 10 minutes" (2 minutes to 3 hours) books one more call to the
   same phone. It counts toward the same daily limits, a guest is not called at night, and "stop calling me" cancels it.
 - **Many calls at once.** `./test.sh load 100` starts 100 calls at the same moment on this computer and checks that nobody
@@ -243,12 +259,14 @@ python scripts/ws_simulator.py  # talk to the agent in your terminal (/interrupt
 
 | Command | What it runs |
 |---|---|
-| `./test.sh unit` | pytest with a fake LLM and a fake Twilio client (about 10 seconds) |
+| `./test.sh unit` | pytest with a fake LLM and a fake Twilio client (about 4 minutes) |
 | `./test.sh tdd` | The same, re-run on every save, last failure first. `./test.sh new <name>` starts a new failing test |
 | `./test.sh e2e` | A real server with a simulated Twilio: signed webhooks, the WebSocket, keypad, alert and briefing calls |
 | `./test.sh regression` | unit + e2e, compared with `tests/regression_baseline.json`. `./test.sh baseline` accepts the current results |
 | `./test.sh live` | Talks to the **deployed** server the way Twilio does, with the real model, and prints time to first words per turn |
 | `./test.sh verify` | Checks the deployment from outside: same commit as local `HEAD`, GitHub Actions results, the settings the server really uses (`/admin/config`), dashboard numbers, Twilio's call log and errors. `--call test` or `--call briefing` also places one real call to `OWNER_PHONE` and follows it. Report in `reports/` |
+| `./test.sh speed` | Asks the deployed server the same questions with and without an early start, and prints how much sooner the first words come |
+| `./test.sh watch` | One look: is the demo up, does the number lead to it, is there credit left |
 
 GitHub Actions runs `regression` on every push (`.github/workflows/tests.yml`) and `live` once a day
 (`.github/workflows/live.yml`, needs the `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` and `TWILIO_NUMBER`
@@ -260,7 +278,7 @@ repository secrets).
 | `scripts/e2e_fake_phone.py` | Starts the real server and plays Twilio's part end to end: signed webhooks, the WebSocket, barge-in, consent, an alert call placed by the background watcher, lost-reply handling. No keys or network needed |
 | `scripts/ws_simulator.py` | Acts like Twilio ConversationRelay, so you can test conversations without a phone |
 | `scripts/gemini_smoke.py` | Checks your Gemini key and model, and prints the time to first token |
-| `scripts/attack_local.py` | Used by `./test.sh attack`. Starts a private copy with a pretend Twilio and attacks it 45 ways, including a language model under an attacker's control; lists what got through |
+| `scripts/attack_local.py` | Used by `./test.sh attack`. Starts a private copy with a pretend Twilio and attacks it 46 ways, including a language model under an attacker's control; lists what got through |
 | `scripts/thinking_check.py` | Used by `./test.sh thinking`. Compares Gemini thinking settings: time to first words, hidden reasoning, empty replies |
 | `scripts/call_me.py` | Asks the deployed server to call `OWNER_PHONE` |
 | `scripts/demo_alert.py NVDA -6.2` | Sets a market event and runs the watcher now, so the alert call arrives immediately |

@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>StockLens Voice: live call</title>
+<style nonce="__NONCE__">
+  :root { color-scheme:dark; --page:#101010; --card:#191919; --text:#f2f2f0; --muted:#a3a3a3; --line:#3a3a3a; --go:#3ecf6e; --tint:#13291a; }
+  * { box-sizing:border-box; }
+  html, body { height:100%; }
+  body { margin:0; background:var(--page); color:var(--text); font:20px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif; }
+  [hidden] { display:none !important; }
+  main { height:100%; display:grid; grid-template-rows:auto minmax(0,1fr) auto; padding:clamp(20px,3.2vw,56px); gap:clamp(20px,3vh,44px); }
+  header { display:flex; justify-content:space-between; align-items:baseline; gap:24px; }
+  h1 { font-size:clamp(20px,2vw,32px); margin:0; letter-spacing:-.01em; } .muted { color:var(--muted); font-size:clamp(14px,1.2vw,20px); margin:0; }
+  #lines { align-self:end; display:grid; gap:clamp(14px,2.4vh,30px); max-width:24ch; min-width:100%; overflow:hidden; height:100%; min-height:0; align-content:end; }
+  #lines p { margin:0; font-size:clamp(24px,3vw,50px); line-height:1.25; letter-spacing:-.015em; max-width:44ch; text-wrap:pretty; }
+  #lines .long { font-size:clamp(21px,2.3vw,38px); max-width:56ch; }
+  #lines b { display:block; font-size:clamp(14px,1.1vw,19px); letter-spacing:0; color:var(--muted); font-weight:600; margin-bottom:4px; }
+  #lines .me { justify-self:end; background:var(--tint); border-radius:18px; padding:14px 24px; }
+  #lines .old { opacity:.42; } #lines i { font-style:normal; color:var(--muted); font-size:.55em; margin-left:.5em; white-space:nowrap; }
+  #path { list-style:none; margin:0; padding:0; display:grid; grid-template-columns:repeat(4,1fr); gap:clamp(18px,3vw,52px); }
+  #path li { position:relative; border:2px solid var(--line); border-radius:16px; padding:clamp(10px,1.1vw,20px); background:var(--card); min-height:5.2em;
+             transition:border-color .18s, background-color .18s; }
+  #path b { display:block; font-size:clamp(15px,1.45vw,25px); line-height:1.25; } #path small { color:var(--muted); font-size:clamp(13px,1.05vw,18px); font-variant-numeric:tabular-nums; }
+  #path li + li::before { content:""; position:absolute; right:100%; top:50%; width:clamp(18px,3vw,52px); border-top:2px solid var(--line); transition:border-color .18s; }
+  #path .on { border-color:var(--go); background:var(--tint); } #path .on::before { border-color:var(--go); }
+  #ask { place-self:center; background:var(--card); border:1px solid var(--line); border-radius:16px; padding:28px; width:min(440px,90vw); }
+  #ask label { display:block; margin:0 0 8px; font-size:16px; }
+  #ask input, #ask button { font:inherit; font-size:18px; width:100%; min-height:48px; border-radius:10px; border:1px solid var(--line); padding:8px 14px;
+             background:var(--page); color:var(--text); }
+  #ask button { margin-top:12px; background:var(--go); border-color:var(--go); color:#06210f; font-weight:600; cursor:pointer; }
+  :focus-visible { outline:3px solid #6aa9ff; outline-offset:2px; }
+  @media (max-width:700px) { #path { grid-template-columns:1fr 1fr; } #path li + li::before { display:none; } }
+  @media (prefers-reduced-motion:reduce) { * { transition:none !important; } }
+</style>
+</head>
+<body>
+<main>
+  <header><h1>StockLens Voice</h1><p class="muted" id="about">Simulated market data</p></header>
+  <form id="ask">
+    <label for="token">Admin token (it stays in this tab and is never shown)</label>
+    <input id="token" type="password" autocomplete="off" spellcheck="false" required>
+    <button>Show my next call</button>
+    <p class="muted" id="msg" role="status"></p>
+  </form>
+  <div id="lines" role="log" aria-label="Captions" hidden></div>
+  <ol id="path" aria-label="Where the call is now">
+    <li id="n-phone"><b>Phone</b><small></small></li>
+    <li id="n-twilio"><b>Twilio ConversationRelay</b><small></small></li>
+    <li id="n-server"><b>StockLens server</b><small></small></li>
+    <li id="n-model"><b>AI model</b><small></small></li>
+  </ol>
+</main>
+<script nonce="__NONCE__">
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const NODES = ["phone", "twilio", "server", "model"];
+  let token = "", drawn = "", turn = -1, queue = [], next = 0, busy = false, failed = 0;
+  const node = (name, on, note) => {
+    const li = $("n-" + name);
+    li.classList.toggle("on", on);
+    if (note !== undefined) li.querySelector("small").textContent = note;
+  };
+  const clear = () => NODES.forEach((n) => node(n, false, ""));
+  const secs = (ms) => ms < 100 ? "at once" : "after " + (ms / 1000).toFixed(1) + " s";
+  // Each step stays lit long enough to be seen, even when the server needed four thousandths of a second.
+  function play() {
+    if (!queue.length || Date.now() < next) return;
+    queue.shift()(); next = Date.now() + 260;
+  }
+  setInterval(play, 60);
+
+  function steps(t, hearing) {
+    if (t.n !== turn) {
+      turn = t.n; queue = []; clear(); steps.seen = new Set();
+      if (t.n) queue.push(() => { node("phone", true, "caller spoke"); node("twilio", true, "speech to text"); });
+    }
+    if (hearing) { queue = []; clear(); node("phone", true, "caller is speaking"); node("twilio", true, "listening"); return; }
+    const say = {
+      server: () => node("server", true, "got your words"),
+      data: () => node("server", true, "looked up the numbers"),
+      model: () => node("model", true, "writing the answer"),
+      voice: () => { node("twilio", true, "text to speech"); node("phone", true, "answer " + secs(t.steps.voice));
+                     if (!t.steps.model && t.steps.model !== 0) node("server", true, "answered by itself"); },
+    };
+    for (const name of Object.keys(t.steps)) if (say[name] && !steps.seen.has(name)) { steps.seen.add(name); queue.push(say[name]); }
+  }
+  steps.seen = new Set();
+
+  function lines(all) {
+    const last = all.slice(-3), now = JSON.stringify(last);
+    if (now === drawn) return;
+    drawn = now;
+    $("lines").replaceChildren(...last.map((x, i) => {
+      const p = document.createElement("p"), b = document.createElement("b");
+      p.className = (x.who === "caller" ? "me" : "") + (i < last.length - 2 ? " old" : "") + (x.text.length > 130 ? " long" : "");
+      b.textContent = x.who === "caller" ? "Caller" : "StockLens Voice";
+      p.append(b, x.text.trim());
+      if (x.cut) { const c = document.createElement("i"); c.textContent = "interrupted"; p.append(c); }
+      return p;
+    }));
+    fit();
+  }
+  // Never half a line: the oldest caption goes first. One that is too long by itself keeps its newest words.
+  function fit() {
+    const box = $("lines"), room = () => box.scrollHeight <= box.clientHeight + 1;
+    while (!room() && box.children.length > 1) box.firstElementChild.remove();
+    const p = box.firstElementChild, text = p && [...p.childNodes].find((n) => n.nodeType === 3);
+    while (text && !room() && text.data.includes(" ")) text.data = "\u2026 " + text.data.replace(/^\u2026 /, "").replace(/^\S+\s*/, "");
+  }
+  addEventListener("resize", () => { drawn = ""; });
+
+  async function look() {
+    if (!token || busy) return;
+    busy = true;
+    try {
+      const r = await fetch("/admin/stage", { headers: { Authorization: "Bearer " + token }, cache: "no-store", credentials: "omit" });
+      if (r.status === 401 || r.status === 429) {
+        token = ""; $("ask").hidden = false; $("lines").hidden = true;
+        $("msg").textContent = r.status === 401 ? "That token was not accepted." : "Too many wrong tokens. Try again later.";
+        return;
+      }
+      if (!r.ok) throw new Error(r.status);
+      const d = await r.json(); failed = 0;
+      $("ask").hidden = true; $("lines").hidden = false;
+      if (!d.live) {
+        if (turn !== -1) { turn = -1; queue = []; clear(); }
+        $("about").textContent = "Waiting for a call. Simulated market data";
+        return;                                                  // the last words stay until the next call
+      }
+      $("about").textContent = d.about + ". Simulated market data";
+      lines(d.lines); steps(d.turn, d.hearing);
+    } catch (e) { if (++failed > 20) $("about").textContent = "No connection to the server"; }
+    finally { busy = false; }
+  }
+  setInterval(look, 250);
+  $("ask").addEventListener("submit", (e) => {
+    e.preventDefault(); token = $("token").value.trim(); $("token").value = ""; $("msg").textContent = ""; look();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "f" && e.target.tagName !== "INPUT") document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen();
+  });
+})();
+</script>
+</body>
+</html>

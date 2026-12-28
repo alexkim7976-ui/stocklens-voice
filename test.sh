@@ -12,6 +12,8 @@
 #   ./test.sh live                 talk to the DEPLOYED server as Twilio would (real Gemini)
 #   ./test.sh accept               one numbered test case per feature on the DEPLOYED server; report in reports/
 #   ./test.sh quality              ask the DEPLOYED server 30 questions and score the answers
+#   ./test.sh watch                is the demo up, does the number lead to it, is there credit? (GitHub runs it every 30 min)
+#   ./test.sh speed                measure the first word on the DEPLOYED server, with and without the early answer
 #   ./test.sh thinking             compare Gemini thinking settings for speed and empty replies (key from .env)
 #   ./test.sh verify [--call test|briefing]   check the deployment from outside; report in reports/
 #   (live, accept, quality and verify stop if your newest commit is not pushed, and wait for Railway to deploy it; NO_WAIT=1 skips that)
@@ -88,6 +90,13 @@ PYEOF
   quality)
     "$PY" scripts/wait_deploy.py
     exec "$PY" scripts/quality_eval.py "$@" ;;
+
+  watch)
+    exec "$PY" scripts/watch.py ;;
+
+  speed)
+    "$PY" scripts/wait_deploy.py
+    exec "$PY" scripts/speed_check.py ;;
 
   thinking)
     exec "$PY" scripts/thinking_check.py ;;

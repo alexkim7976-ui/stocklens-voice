@@ -852,6 +852,24 @@ async def acceptance_run(http):
     check(not bad and r.count()["PASS"] >= 24, f"every automatic test case passes: {r.count()} {bad}")
 
 
+async def speed_run(http):
+    print("\n[12] The answer starts while the caller is still talking")
+    import acceptance
+    import speed_check
+
+    class Slow(ScriptedLLM):
+        async def stream(self, *a, **k):
+            await asyncio.sleep(0.9)                           # about what the real model needs
+            async for chunk in super().stream(*a, **k):
+                yield chunk
+    before, app.state.llm = app.state.llm, Slow()
+    p = acceptance.Phone(BASE, {"TWILIO_ACCOUNT_SID": ACCOUNT, "TWILIO_AUTH_TOKEN": AUTH_TOKEN}, http)
+    plain, early = await speed_check.measure(p, speed_check.QUESTIONS[:4])
+    app.state.llm = before
+    print(speed_check.report(plain, early))
+    check(min(plain) >= 850 and max(early) <= 700, f"the wait is shorter by the head start: {max(early):.0f} ms, not {min(plain):.0f}")
+
+
 async def main():
     fake = FakeTwilio()
     app.state.llm, app.state.twilio = ScriptedLLM(), fake
@@ -875,6 +893,7 @@ async def main():
             await acceptance_run(http)
             check((texts, dials) == (len(fake.verify.sent), len(fake.calls.created)),
                   "the acceptance run texts nobody and calls nobody")
+            await speed_run(http)
     finally:
         server.should_exit = True
         await task

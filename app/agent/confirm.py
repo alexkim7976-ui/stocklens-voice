@@ -102,6 +102,54 @@ def classify_judge(text: str | None) -> bool:
     return bool(_JUDGE.fullmatch(t))
 
 
+_SHOW_ME = re.compile(
+    r"(?:(?:sorry|um|uh|oh|hey|hi|hello|okay|ok|yes|yeah|sure|please|now) )*(?:(?:can|could|would|will) you )?(?:please )?(?:just )?"
+    r"(?:(?:show|play|give) me(?: how (?:it|this|that) (?:works|sounds)| (?:the |a |an |your )?(?:demo |example |sample )?"
+    r"(?:alert(?: call)?|demo|example|sample|call))?|let me hear (?:it|(?:the |a |an )?(?:demo |example |sample )?(?:alert(?: call)?|demo|example))|"
+    r"demo|what does (?:it|an alert|an alert call|the alert|the alert call) sound like)(?: (?:please|again|now|thanks|thank you))*")
+
+
+def classify_show_me(text: str | None) -> bool:
+    """"Show me": hear what an alert call is like, on this call. With a stock's name it is a question."""
+    t = re.sub(r"\s+", " ", re.sub(r"[^a-z' ]", " ", (text or "").lower())).strip()
+    return bool(_SHOW_ME.fullmatch(t))
+
+
+_WHILE = r"(?:minute|second|sec|moment|bit|little bit|little while|few minutes|couple of minutes)"
+_HOLD = re.compile(
+    r"(?:(?:sorry|um|uh|oh|hey|okay|ok|well|no|please|wait|actually|excuse me) )*(?:(?:can|could|would|will) you )?(?:please )?(?:just )?"
+    rf"(?:(?:hold|hang) on(?: (?:a|one|just a|just one|for a) (?:more )?{_WHILE})?|hold|hold the line|please wait|"
+    rf"(?:wait|hold) (?:a|one|just a|just one|for a|for me|for one) ?{_WHILE}?|(?:just )?(?:one|a) (?:more )?{_WHILE}|"
+    rf"give me (?:a|one|just a|a few) ?{_WHILE}?|(?:i'll |i will )?be right back|brb)(?: (?:please|sorry|thanks|thank you|okay|ok))*")
+_BACK = re.compile(
+    r"(?:(?:sorry|um|uh|oh|hey|hi|hello|okay|ok|alright|yes|yeah|so|well|and|now) )*"
+    r"(?:(?:i'm|i am|we're) (?:back|here|ready)(?: (?:now|again))?|back|hello|are you (?:still )?(?:there|here)|"
+    r"(?:thanks|thank you|sorry) for (?:waiting|holding|the wait)|sorry about that|go ahead|go on|continue|ready)"
+    r"(?: (?:now|again|please|thanks|thank you|sorry about that|go ahead|go on|are you (?:still )?there))*")
+
+
+def _words_only(text: str | None) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"[^a-z' ]", " ", (text or "").lower().replace("’", "'"))).strip()
+
+
+def classify_hold(text: str | None) -> bool:
+    """"Hold on a second", and nothing else: "hold on, how is Tesla?" is a question."""
+    t = _words_only(text)
+    return t != "wait" and bool(_HOLD.fullmatch(t))
+
+
+def classify_back(text: str | None) -> bool:
+    return bool(_BACK.fullmatch(_words_only(text)))
+
+
+_MENU = re.compile(r"(?:(?:okay|ok|um|uh|hey|please) )*(?:(?:can|could|would) you )?(?:(?:open|show me|give me|go to|back to) )?"
+                   r"(?:the |a )?(?:main |keypad |key )?menu(?: please)?")
+
+
+def classify_menu(text: str | None) -> bool:
+    return bool(_MENU.fullmatch(_words_only(text)))
+
+
 _NO_TEXT = re.compile(
     r"(?:(?:sorry|um|uh|no|well) )*(?:no (?:text|code|message)|"
     r"(?:i )?(?:didn't|did not|haven't|have not|never) (?:get|got|receive|received|gotten) (?:the|a|any|your|that|my) "

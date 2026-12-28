@@ -144,7 +144,7 @@ async def pages_and_security(r: Results, p: Phone, env: dict) -> dict:
     _, forged = await p.dial("+12125550100", forged=True)
     r.add("A3", "A forged Twilio request is refused", forged.status_code == 403, f"HTTP {forged.status_code}")
     codes = {path: (await get(p.base + path)).status_code
-             for path in ("/admin/config", "/admin/stats", "/admin/live", "/admin/calls/abcdef/timeline")}
+             for path in ("/admin/config", "/admin/stats", "/admin/live", "/admin/stage", "/admin/calls/abcdef/timeline")}
     r.add("A4", "Admin pages refuse a visitor without the token", set(codes.values()) == {401}, str(codes))
     page = await get(f"{p.base}/admin/dashboard")
     r.add("A5", "The dashboard page holds no secret", page.status_code == 200 and "nonce-" in
@@ -160,6 +160,9 @@ async def pages_and_security(r: Results, p: Phone, env: dict) -> dict:
               "the daily limit is used up" if t.status_code == 429 else f"HTTP {t.status_code}")
     else:
         r.add("A7", "The browser call page hands out a call token", None, "./twilio_setup.sh --web-call")
+    screen = await get(f"{p.base}/stage")
+    r.add("A11", "The screen for the video opens, and holds no number and no secret", screen.status_code == 200
+          and (p.to or "+1") not in screen.text and env.get("ADMIN_TOKEN", "none") not in screen.text and "AI model" in screen.text)
     home = await get(f"{p.base}/")
     r.add("A10", "The first page shows the number to call and how it works", home.status_code == 200 and "<svg" in home.text
           and f"tel:{p.to}" in home.text)
@@ -298,6 +301,19 @@ async def after_the_call(r: Results, p: Phone, cfg: dict, env: dict, sid: str, f
           "only on calls I place" in a and "In simulated data" in a, a)
     wav = await p.http.get(f"{p.base}/sounds/saved.wav")
     r.add("C14", "The sound for 'saved' can be fetched", wav.status_code == 200 and wav.content[:4] == b"RIFF")
+    first, a = await c.say("Show me"), await c.reply()
+    r.add("C15", "'Show me' plays an alert on this call, for anyone and without a code",
+          "what an alert call is like" in first and says_move(a, -6.2) and "Want the details?" in a, a)
+    a = await c.say("Hold on a second")
+    await c.ws.send(json.dumps({"type": "prompt", "voicePrompt": "No, the blue one", "last": True}))
+    back = await c.say("I'm back")
+    r.add("C16", "'Hold on' waits, ignores the room, and goes on after 'I'm back'",
+          "take your time" in a and back.startswith("Welcome back.") and "Want the details?" in back, back)
+    menu, _, _ = await _keys(c, "0"), await _keys(c, "3"), await _keys(c, "3")
+    a = await _keys(c, "2")
+    no = await _keys(c, "2")
+    r.add("C17", "The keypad alone: a menu, a stock, an alert, read back before anything is saved",
+          menu.startswith("Keypad menu.") and "Tesla falls 5 percent" in a and "Press 1 to save it" in a and "won't" in no, a)
     a = await c.say("Goodbye")
     r.add("C6", "'Goodbye' ends the call at once", a.endswith("Goodbye!"), a)
     await c.ws.close()
@@ -322,6 +338,7 @@ async def submission(r: Results, http: httpx.AsyncClient, repo: str, cfg: dict) 
     r.manual("M3", "Pressing 9 on an alert call stops the calls", "the agent confirms, and no more calls come")
     r.manual("M7", "A pause in the middle of a sentence", "say 'How is...', wait a second, then 'Nvidia doing?': it lets you finish")
     r.manual("M8", "Sound and speed on a real phone", "say 'Speak slower': the voice slows down. Save an alert: a short sound, then 'Done'")
+    r.manual("M9", "The first word", "run ./test.sh speed: it measures how much sooner the answer starts")
     r.manual("M4", "Browser call", "open /call, press Start call, allow the microphone, and talk")
     r.manual("M5", "Demo video", "under 3 minutes, public on YouTube, recorded with made-up company names")
     r.manual("M6", "The server stays up until the judging ends (February 16)", "the Railway trial ends before that: choose a plan")

@@ -367,7 +367,7 @@ def test_a_call_that_never_connected_is_tried_once_more_the_simple_way(client, a
     assert "turnDetection" in first and "applicationReconnect" in first
     again = ended(client, sid, SessionStatus="failed")
     assert "<ConversationRelay" in again and "turnDetection" not in again and "Failover" not in again
-    assert "Which stock are you curious about?" in again and 'name="mode" value="inbound"' in again
+    assert "Ask me about a stock." in again and 'name="mode" value="inbound"' in again
     last = ended(client, sid, SessionStatus="failed")
     assert "<ConversationRelay" not in last and "<Say>Sorry" in last and "<Hangup" in last
     c = Line(client, sid=sid, dial=False).open()                          # and the simple way works
