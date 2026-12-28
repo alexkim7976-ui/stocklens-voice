@@ -408,7 +408,9 @@ async def owner_and_alert_call(http, fake):
     a = await c.say("What did I miss?")
     check("no other alert went off" in a and "Nvidia is down 6.2 percent" in a, f"what happened since: {a!r}")
     await c.ws.send(json.dumps({"type": "prompt", "voicePrompt": "Please speak slower", "last": True}))
-    first = json.loads(await asyncio.wait_for(c.ws.recv(), 5))
+    first = {"type": "hints"}
+    while first["type"] == "hints":                            # sent after the answer before
+        first = json.loads(await asyncio.wait_for(c.ws.recv(), 5))
     a = await c.reply()
     check(first["type"] == "config" and "-0.8_" in first["language"]["voice"] and a.startswith("Okay, slower. "),
           f"the voice itself slows down, and the answer is said again: {a!r}")
@@ -865,8 +867,14 @@ async def speed_run(http):
     before, app.state.llm = app.state.llm, Slow()
     p = acceptance.Phone(BASE, {"TWILIO_ACCOUNT_SID": ACCOUNT, "TWILIO_AUTH_TOKEN": AUTH_TOKEN}, http)
     plain, early = await speed_check.measure(p, speed_check.QUESTIONS[:4])
-    app.state.llm = before
     print(speed_check.report(plain, early))
+    import performance
+    data = {"date": "x", "commit": "x", "pause_s": 0.5, "answers": await performance.first_words(p, 1, speed_check.QUESTIONS[:3]),
+            "cuts": await performance.cutting_in(p, performance.CUTS[:2])}
+    app.state.llm = before
+    got = performance.summary(data)
+    check(got["failed"] == 0 and got["asked"] == 8 and got["early"]["median"] < got["plain"]["median"]
+          and got["old_words_max"] < 300, f"the performance report measures the same, and cutting in: {got}")
     check(min(plain) >= 850 and max(early) <= 700, f"the wait is shorter by the head start: {max(early):.0f} ms, not {min(plain):.0f}")
 
 

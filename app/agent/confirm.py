@@ -332,6 +332,31 @@ def about_the_last_answer(text: str) -> bool:
     return bool(_ABOUT_LAST.search(text.lower())) and not re.search(r"\bi(?:'m| am) (?:a beginner|new to this)\b", text.lower())
 
 
+_FALL = r"(?:fall(?:ing|en)?|fell|drop(?:ping|ped)?|declin(?:e|ing|ed)|slid(?:e|ing)?|sink(?:ing)?|crash(?:ing|ed)?|tank(?:ing|ed)?|(?:go|going|gone) down|selloff)"
+_RISE = r"(?:ris(?:e|ing|en)|rose|jump(?:ing|ed)?|climb(?:ing|ed)?|rall(?:y|ying|ied)|(?:go|going|gone) up|spik(?:e|ing|ed)|gain(?:ing|ed)?)"
+_MOVE = rf"(?:{_FALL}|{_RISE}|mov(?:e|ing|ed)|chang(?:e|ing|ed))"
+_WHO = r"(?:it|its|that|this|they|the|a|my|stock|stocks|share|shares|price|market|s and p 500|s&p 500|nasdaq|[a-z&]+(?:'s)?)"
+_SINCE_WHEN = re.compile(
+    r"(?:(?:um|uh|so|okay|ok|and|but|well|hey|wait|sorry|please|can you tell me|could you tell me|do you know|tell me) )*(?:"
+    rf"(?:when|since when|what time|at what time|how long ago)(?: exactly)? (?:did|has|was|is|were|have) (?:{_WHO} ){{1,4}}?"
+    rf"(?:been )?(?:start(?:ed)?(?: to)? |begin(?: to)? |began(?: to)? )?(?:{_MOVE}|happen(?:ed)?)(?: (?:start|begin|happen))?|"
+    rf"how (?:fast|quickly|suddenly) did (?:{_WHO} ){{1,4}}?{_MOVE}|"
+    rf"did (?:{_WHO} ){{1,4}}?{_MOVE} (?:all at once|suddenly|slowly|gradually|quickly|fast)|"
+    rf"was (?:it|that|the (?:{_MOVE})) (?:sudden|gradual|slow|fast|quick|all at once)|when was the (?:{_MOVE})|"
+    r"(?:walk|take|talk) me through (?:the|its|today|(?:[a-z&]+'s)) ?(?:day)?|how did (?:its|the|[a-z&]+'s) day go"
+    r")(?: (?:today|so far|this morning|like that|so much|that much|please|exactly|down|up|then|now))*")
+_SINCE_NOT = re.compile(r"\b(?:and|week|weeks|month|year|yesterday|last|earnings|alerts?|you|i|we|report|my day|open|close)\b")
+
+
+def classify_since_when(text: str | None) -> str | None:
+    """"When did it start falling?" "down", "up" or "any" for a question about how today's move went; None otherwise."""
+    t = re.sub(r"\s+", " ", re.sub(r"[^a-z0-9'& ]", " ", (text or "").lower().replace("’", "'"))).strip()
+    rest = re.sub(r"^(?:(?:um|uh|so|okay|ok|and|but|well|hey|wait|sorry|please|(?:can|could) you tell me|do you know|tell me) )+", "", t)
+    if _SINCE_NOT.search(rest.replace("s and p", "s p").replace("s & p", "s p")) or not _SINCE_WHEN.fullmatch(t):
+        return None
+    return "down" if re.search(rf"\b{_FALL}\b", t) else "up" if re.search(rf"\b{_RISE}\b", t) else "any"
+
+
 _OPT_OUT = re.compile(
     r"(?:(?:please|okay|ok|um|uh|hey) )*(?:stop calling me|(?:don't|dont|do not|never) (?:ever )?call me (?:again|any ?more)|"
     r"(?:remove|delete) my (?:phone )?number|unsubscribe(?: me)?|opt (?:me )?out|take me off (?:your|the|this) list)"

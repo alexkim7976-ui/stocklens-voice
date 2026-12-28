@@ -4,7 +4,7 @@ and never that a code or PIN was typed."""
 
 LOOKUPS = {"get_quote": "the price", "get_market_context": "the market", "get_news": "the headlines",
            "get_week": "the week's prices", "compare_stocks": "both stocks", "get_usual_moves": "how much it usually moves",
-           "get_market_overview": "the whole market", "get_earnings": "the earnings date", "list_alerts": "your alerts",
+           "get_day": "how today went", "get_market_overview": "the whole market", "get_earnings": "the earnings date", "list_alerts": "your alerts",
            "list_watchlist": "your watchlist", "get_portfolio": "your demo holdings", "list_alert_history": "past alerts",
            "explain_term": "the term", "what_if": "a what-if calculation"}
 
@@ -41,6 +41,8 @@ def words(kind: str, d: dict) -> str | None:
     return {
         "hold": "On hold: what it hears now is ignored and not kept",
         "show_me": "Your demo market changed for you alone, so follow-up questions have the same numbers",
+        "since_when": "Worked out from today's simulated prices, without the model",
+        "recap": "Read back from what is saved right now, not from the model's memory",
         "catch_up": "Worked out from the saved alerts and today's moves, without the model",
         "menu": "Not understood twice in a row, so it offers the keypad instead of asking again",
         "proposed": "Nothing is saved yet: it waits for your yes",

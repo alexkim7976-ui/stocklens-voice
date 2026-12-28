@@ -596,6 +596,19 @@ async def active_overrides(user_id: int | None = None) -> dict[str, float]:
     return await run(q)
 
 
+async def event_times(user_id: int | None, tour_s: float) -> dict[str, float]:
+    """When each demo event in force was set off. A tour's own event keeps only its end, `tour_s` later."""
+    def q(conn):
+        now = time.time()
+        out = {r["symbol"]: r["created_at"] for r in conn.execute(
+            "SELECT symbol, created_at FROM market_overrides WHERE expires_at > ?", (now,))}
+        if user_id is not None:
+            out.update({r["symbol"]: r["expires_at"] - tour_s for r in conn.execute(
+                "SELECT symbol, expires_at FROM user_events WHERE user_id=? AND expires_at > ?", (user_id, now))})
+        return out
+    return await run(q)
+
+
 async def list_alerts(user_id: int) -> list[dict]:
     def q(conn):
         rows = conn.execute(

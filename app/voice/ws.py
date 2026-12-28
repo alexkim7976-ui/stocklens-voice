@@ -106,6 +106,7 @@ async def _hang_up_socket(ws: WebSocket) -> None:
 
 async def _attach(session: CallSession, ws: WebSocket) -> None:
     old, session.ws, session.detached = session.ws, ws, False      # first: the old handler must see it was replaced
+    session.new_line()
     if session.grace is not None:
         session.grace.cancel()
     if session.pen is not None:

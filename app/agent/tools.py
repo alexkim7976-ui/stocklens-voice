@@ -13,7 +13,7 @@ import json
 import logging
 import secrets
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from dataclasses import dataclass, field
 from typing import Awaitable, Callable, Literal
@@ -25,6 +25,7 @@ from app.agent import glossary
 from app.agent.confirm import has_consent
 from app.config import get_settings
 from app.fiction import to_fiction
+from app.market.day import story
 from app.market.mock import BASE, NAMES, STOCKS, MockMarket
 
 log = logging.getLogger("tools")
@@ -32,6 +33,7 @@ MAX_ALERTS = 5
 MAX_WATCHLIST = 10
 MAX_HOLDINGS = 10
 TOOL_TIMEOUT_S = 3.0
+DEMO_EVENT_S = 15 * 60       # how long a demo drop for one caller lasts
 market = MockMarket()
 
 _NAME_TO_SYMBOL = {v.lower(): k for k, v in NAMES.items() if k in STOCKS}
@@ -391,6 +393,20 @@ async def get_week(ctx: ToolContext, a: SymbolIn):
     return market.week(a.symbol, ctx.scenario)
 
 
+async def day_story(user_id: int | None, symbol: str, scenario: dict[str, float], asked: str = "any") -> tuple[float, str]:
+    """Today's move, and how the day got there, in words."""
+    q = market.quote(symbol, scenario)
+    began = (await db.event_times(user_id, DEMO_EVENT_S)).get(symbol) if symbol in scenario else None
+    if symbol in scenario and began is None:
+        began = time.time()
+    return q.change_pct, story(symbol, q.change_pct, datetime.now(timezone.utc), asked, began, q.as_of[:10])
+
+
+async def get_day(ctx: ToolContext, a: SymbolIn):
+    pct, say = await day_story(ctx.user_id, a.symbol, ctx.scenario)
+    return {"symbol": a.symbol, "change_pct_today": pct, "say": say, "data_mode": "simulated"}
+
+
 async def get_usual_moves(ctx: ToolContext, a: UsualIn):
     u = market.usual_moves(a.symbol)
     moves = u.pop("moves")
@@ -687,6 +703,7 @@ TOOLS: dict[str, tuple[type[BaseModel], Callable[..., Awaitable[dict]], str, dic
                         "required": ["symbol_a", "symbol_b"]}),
     "get_week": (SymbolIn, get_week, "A stock's last five sessions: daily moves, closes, the week's change, "
                                      "best and worst day.", _SYM),
+    "get_day": (SymbolIn, get_day, "How a stock's day went: when today's move started and how fast it was. Say its `say` text.", _SYM),
     "get_portfolio": (NoArgs, get_portfolio,
                       "The caller's demo holdings with today's simulated value and profit or loss.", _NONE),
     "what_if": (WhatIfIn, what_if,

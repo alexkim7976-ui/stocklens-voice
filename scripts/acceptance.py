@@ -283,7 +283,9 @@ async def after_the_call(r: Results, p: Phone, cfg: dict, env: dict, sid: str, f
     r.add("C10", "'Another 2 percent' becomes a price, and is read back first",
           "Tesla" in a and "or less" in a and a.endswith("Should I save that?"), a)
     await c.ws.send(json.dumps({"type": "prompt", "voicePrompt": "Speak slower please", "last": True}))
-    first = json.loads(await asyncio.wait_for(c.ws.recv(), 10))
+    first = {"type": "hints"}
+    while first["type"] == "hints":                            # sent after the answer before
+        first = json.loads(await asyncio.wait_for(c.ws.recv(), 10))
     again = await c.reply()
     r.add("C12", "'Speak slower' changes the voice, says it again, and keeps the question open",
           first.get("type") == "config" and again == "Okay, slower. " + a, again)
@@ -320,6 +322,32 @@ async def after_the_call(r: Results, p: Phone, cfg: dict, env: dict, sid: str, f
           menu.startswith("Keypad menu.") and "Tesla falls 5 percent" in a and "Press 1 to save it" in a and "won't" in no, a)
     a = await c.say("Goodbye")
     r.add("C6", "'Goodbye' ends the call at once", a.endswith("Goodbye!"), a)
+    frm = fictional_number()
+    sid, res = await p.dial(frm)
+    c = await p.connect(sid, frm, res.text)
+    await c.say("How is Tesla doing?")
+    heard = None
+    try:
+        while heard is None:
+            m = json.loads(await asyncio.wait_for(c.ws.recv(), 3))
+            heard = m["hints"] if m.get("type") == "hints" else None
+    except TimeoutError:
+        pass
+    if heard is None:
+        r.off("C21", "Speech recognition is told what may be said next", "set DYNAMIC_HINTS=true in Railway")
+    else:
+        r.add("C21", "Speech recognition is told what may be said next: the stock being talked about, and every other one",
+              "Tesla" in heard and "Nvidia" in heard and heard.index("Tesla") < heard.index("Nvidia"), heard[:90])
+    a, b = await c.say("When did it start moving?"), await c.say("When did it start moving?")
+    r.add("C19", "'When did it start?' tells how the simulated day went, and the same story when asked again",
+          a.startswith("In simulated data, Tesla") and a == b, a)
+    for keys in ("0", "3", "3", "2"):
+        await _keys(c, keys)
+    saved = await _keys(c, "1")
+    a = await c.say("Goodbye")
+    r.add("C20", "Before the goodbye: one line with what was saved, and that it won't ring this phone",
+          saved.startswith("Done, saved") and a.startswith("Before you go: your alert for when Tesla falls 5 percent") and "won't ring" in a
+          and a.endswith("Goodbye!"), a)
     await c.ws.close()
 
 

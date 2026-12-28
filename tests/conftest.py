@@ -9,6 +9,7 @@ import pytest
 
 _tmp = tempfile.mkdtemp()
 os.environ.update({
+    "DYNAMIC_HINTS": "false",               # one more message after many replies: only its own tests (test_hints.py) want it
     "ENV": "dev",
     "PUBLIC_BASE_URL": "https://example.test",
     "TWILIO_ACCOUNT_SID": "AC" + "0" * 32,

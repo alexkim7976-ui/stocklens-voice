@@ -79,6 +79,8 @@ class Settings(BaseSettings):
     # Start the answer while the caller is still talking, and use it only if the final words are the same.
     # Faster first words for some extra model requests (at most two a turn).
     early_answer: bool = True
+    # Tell the speech recognizer during the call what may be said next (app/voice/hints.py).
+    dynamic_hints: bool = True
     # Whether the caller is finished is decided from what they said, not only from the silence, so a pause in
     # the middle of a sentence isn't taken for the end. The minimum silence is Twilio's own default.
     turn_detection: bool = True

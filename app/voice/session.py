@@ -32,12 +32,14 @@ from app.agent import confirm
 from app.agent import router as router_mod
 from app.agent.router import find_symbols, plan, prefetch
 from app.market.mock import NAMES, STOCKS, MockMarket
-from app.agent.tools import (MAX_ALERTS, MAX_HOLDINGS, MAX_WATCHLIST, WRITE_TOOLS, ToolContext, alert_condition,
-                             run_tool)
+from app.agent.tools import (DEMO_EVENT_S, MAX_ALERTS, MAX_HOLDINGS, MAX_WATCHLIST, WRITE_TOOLS, ToolContext, alert_condition,
+                             day_story, run_tool)
 from app.config import get_settings
 from app.logutil import log_event
 from app.privacy import CallerWords, PhoneNumber
+from app.voice import hints
 from app.voice.draft import Draft, same_words
+from app.voice.twiml import stt_hints
 from app.worker.alert_watcher import alert_greeting, missed_summary, quiet_for_phone
 
 log = logging.getLogger("session")
@@ -90,6 +92,7 @@ CALL_LATER_MIN = (2, 180)
 ANOTHER_PCT = (1, 50)        # "another N percent", the same range as an ordinary alert
 _NEWS = re.compile(r"^.*?simulated data.*?[.!?](?= )(?: Press 9[^.]*\.)?")      # why we called, up to its full stop
 SAFE_WORDS_WAIT_S = 1.0
+RECAP_WAIT_S, RECAP_MAX = 1.0, 2       # the line before the goodbye: how long to look, how many things to name
 SAFE_WORDS_SAID = "(The server told the caller their safe words.)"
 BIG_MOVE_PCT = 1.0           # worth a mention in "what did I miss?"
 KEY_STOCKS = ("NVDA", "AAPL", "TSLA", "MSFT", "AMZN", "META", "GOOGL", "AMD")      # keys 1 to 8
@@ -103,6 +106,8 @@ CATCH_UP_DAYS = 7            # how far back, at most
 SLOW_NOTE = """
 The caller asked you to speak slowly. One short sentence with one fact, two sentences at most."""
 SPEED_ERROR_S = 10.0         # Twilio's refusal of a new voice comes within this time, or it was accepted
+_VOICE_ONLY = re.compile(r"voice|tts", re.I)
+_HINT_ERROR = re.compile(r"hint|transcription|speech ?model|stt", re.I)
 _VOICE_ERROR = re.compile(r"voice|provider|config|parameter|language", re.I)
 PLAIN_NOTE = """
 The caller asked for everyday words, until they say otherwise. One short sentence, two at most, with words a
@@ -113,7 +118,7 @@ CODE_DIGITS = 6
 CODE_TRIES = 3
 CODES_PER_NUMBER_PER_DAY = 3
 JUDGE_DEMO = ("NVDA", -6.2, 5.0)          # the stock, its simulated move, and the alert's threshold
-JUDGE_DEMO_S = 15 * 60
+JUDGE_DEMO_S = DEMO_EVENT_S
 OPT_OUT_DAYS = 30            # a number that opted out gets no codes for this long
 VERIFY_TIMEOUT_S = 8.0
 _SPOKEN_CODE = re.compile(r"(?:(?:it's|its|it is|the|my|code|is|um|uh|okay|ok)\s+)*(\d(?:[\s,.-]*\d){5})\W*", re.I)
@@ -251,6 +256,7 @@ class CallSession:
         self.draft: Draft | None = None        # an answer started early, waiting for the final words
         self.draft_timer: asyncio.Task | None = None
         self.drafts, self.turn_drafts = 0, 0
+        self.hints, self.hints_sent, self.can_hint = stt_hints(), 0.0, True      # what the recognizer was told to expect
         self.lost = 0                          # answers in a row that said "I didn't catch that"
         self.repeats = 0                       # times in a row the caller asked to hear it again
         self.menu: dict[str, str | tuple] = {}     # what each key stands for, for the very next answer
@@ -1013,6 +1019,20 @@ class CallSession:
         the time it takes to say (Twilio's speaker events correct this when they arrive)."""
         self.last_reply = text.removeprefix(FILLER)
         self.quiet_since = time.monotonic() + speech_seconds(text)
+        self._tune_hearing(text)
+
+    def _tune_hearing(self, last: str) -> None:
+        """Tell the speech recognizer what may be said now. Sent after our own words, and only if it changed."""
+        if not (self.can_hint and get_settings().dynamic_hints) or self.ending:
+            return
+        words = hints.for_moment(self.recent_symbols, on_hold=self.on_hold, **hints.asked(last))
+        if words != self.hints:
+            self.hints, self.hints_sent = words, time.monotonic()
+            self.out.put_nowait((None, {"type": "hints", "hints": words}))
+
+    def new_line(self) -> None:
+        """A new connection: what the last one was told may be gone, so it is told again after the next reply."""
+        self.hints = stt_hints()
 
     def on_info(self, name: str, value) -> None:
         """Twilio's speaker events."""
@@ -1144,7 +1164,14 @@ class CallSession:
         await self._say(line("slower") + " What would you like to know?" if slow else line("normal_speed"))
 
     async def on_error(self, description: str) -> None:
-        """Twilio refused something. Only a refused speed matters to the caller: they were told it changed."""
+        """Twilio refused something. Only a refused speed matters to the caller: they were told it changed.
+        A refused list of hints is never tried again: ten bad messages in a row would end the connection."""
+        voice = bool(_VOICE_ONLY.search(description))
+        if self.hints_sent and time.monotonic() - self.hints_sent < SPEED_ERROR_S and not voice:
+            self.can_hint = False
+            self.event("hints_refused")
+            if _HINT_ERROR.search(description):
+                return
         if not (self.slow and self.speed_sent and time.monotonic() - self.speed_sent < SPEED_ERROR_S
                 and _VOICE_ERROR.search(description)) or self.ending:
             return
@@ -1306,7 +1333,7 @@ class CallSession:
         return (confirm.classify(text) is not None or confirm.classify_another(text) is not None or asked_term(text) is not None
                 or any(is_it(text) for is_it in (
                     confirm.classify_goodbye, confirm.classify_opt_out, confirm.classify_repeat, confirm.classify_judge,
-                    confirm.classify_show_me, confirm.classify_hold, confirm.classify_menu, confirm.classify_catch_up,
+                    confirm.classify_since_when, confirm.classify_show_me, confirm.classify_hold, confirm.classify_menu, confirm.classify_catch_up,
                     confirm.classify_safe_words, confirm.classify_speed, confirm.classify_plain_words,
                     confirm.classify_call_later)))
 
@@ -1452,6 +1479,22 @@ class CallSession:
         moves = " and ".join(f"{NAMES[q.symbol]} is {'down' if q.change_pct < 0 else 'up'} {abs(q.change_pct):.1f}%" for q in big)
         return f"{first} In simulated data, {moves} today. Want to know why {NAMES[big[0].symbol]} moved?"
 
+    async def _since_when(self, text: str) -> str | None:
+        """"When did it start falling?" The day as a short story, worked out here. None: not that, or not clear which stock."""
+        if self.tool_ctx is None or (way := confirm.classify_since_when(text)) is None:
+            return None
+        symbols = find_symbols(text) or (["SPY"] if re.search(r"\bmarket\b|\bs (?:and|&) p\b", text, re.I) else
+                                         self.recent_symbols[:1])
+        if len(symbols) != 1:
+            return None
+        self.recent_symbols = [symbol] = symbols
+        self.discussed.append(symbol)
+        await self._save_symbols()
+        self.event("since_when")
+        scenario = await db.active_overrides(self.tool_ctx.user_id)
+        _, said = await day_story(self.tool_ctx.user_id, symbol, scenario, way)
+        return f"{said} {line('since_when_ask' if symbol != 'SPY' else 'since_when_ask_market')}"
+
     async def _offer_keypad(self) -> str:
         """After the second "I didn't catch that" in a row: another way in, instead of asking a third time."""
         if self.code_entry or self.judge_entry or self.judge_offer or self._pin_open() or (
@@ -1555,6 +1598,7 @@ class CallSession:
         try:
             direct = await self._answer_pending(text, turn) or await self._from_keys(gen, text, turn) \
                 or await self._another_alert(gen, text, turn) \
+                or await self._since_when(text) \
                 or await self._catch_up(text)
             if direct is not None:
                 if gen != self.generation:
@@ -1712,9 +1756,57 @@ class CallSession:
         self.end_reason = reason
         self.generation += 1
         await self._stop_current()
-        self._emit(None, words or line({"caller_goodbye": "goodbye_caller", "silence": "goodbye_silence",
-                               "voicemail": "goodbye_voicemail"}.get(reason, "goodbye")), True)
+        recap = await self._recap() if reason in ("caller_goodbye", "time_limit", "turn_limit") else ""
+        self._emit(None, recap + (words or line({"caller_goodbye": "goodbye_caller", "silence": "goodbye_silence",
+                               "voicemail": "goodbye_voicemail"}.get(reason, "goodbye"))), True)
         self.out.put_nowait((None, {"type": "end", "handoffData": json.dumps({"reason": reason})}))
+
+    async def _recap(self) -> str:
+        """One line before the goodbye: what this call saved and what is still saved now. Never a reason not to say goodbye."""
+        if self.tool_ctx is None:
+            return ""
+        try:
+            return clean(await asyncio.wait_for(self._saved_here(), RECAP_WAIT_S))
+        except Exception as e:  # noqa: BLE001
+            log.warning("no recap call=%s err=%s", self.call_sid, type(e).__name__)
+            return ""
+
+    async def _saved_here(self) -> str:
+        uid, can_call = self.tool_ctx.user_id, self.tool_ctx.can_call
+        done = await db.committed_operations(self.call_sid)
+        now: set[str] = set()
+        if done:
+            now = {f"{a['symbol']} earnings" if a["kind"] == "earnings" else _alert_words(a) for a in await db.list_alerts(uid)}
+            now |= {f"{s} watched" for s in await db.list_watchlist(uid)} | {f"{h['symbol']} held {h['shares']:g}" for h in await db.list_holdings(uid)}
+        parts: list[str] = []
+        for op in done:
+            p, kind = json.loads(op["payload"]), op["kind"]
+            if kind in ("create_alert", "update_alert"):
+                earnings = p.get("event") == "earnings"
+                what = f"{p['symbol']} earnings" if earnings else alert_condition(p)
+                if what not in now:
+                    continue                                   # changed or deleted since
+                when = f"the day before {p['symbol']}'s simulated earnings" if earnings else f"when {what}"
+                parts.append(f"I'll call you {when}" if can_call else f"your alert for {when} is saved, but it won't ring this phone")
+            elif kind == "watch_add" and f"{p['symbol']} watched" in now:
+                parts.append(f"{NAMES[p['symbol']]} is on your watchlist")
+            elif kind == "holding_set" and f"{p['symbol']} held {p['shares']:g}" in now:
+                parts.append(f"I noted {p['shares']:g} shares of {NAMES[p['symbol']]}")
+            elif kind == "schedule_briefing" and p["action"] == "schedule" and await db.pending_scheduled(uid) is not None:
+                parts.append(f"I'll call you with a briefing {p['label']}")
+            elif kind == "pause_alerts" and p["action"] == "pause":
+                parts.append(f"no {p['symbol'] + ' alert calls' if p.get('symbol') else 'alert or briefing calls'} {p['label']}")
+        parts = list(dict.fromkeys(parts))
+        said, more = parts[:RECAP_MAX], len(parts) - RECAP_MAX
+        text = line("recap").format(saved=", and ".join(said)) if said else ""
+        if more > 0:
+            text += line("recap_one_more") if more == 1 else line("recap_more").format(n=more)
+        open_op = await db.pending_operation(uid, self.call_sid)
+        if open_op is not None and open_op["kind"] != "verify_phone" and open_op["proposed_turn"] >= self.turns - 1:
+            text += line("recap_unsaved")
+        if text:
+            self.event("recap", count=len(parts))
+        return text
 
     def metrics(self) -> dict:
         ft = sorted(self.first_token_ms)

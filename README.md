@@ -23,6 +23,7 @@ Google Gemini and FastAPI.
 | "Yes." or press **1** | The server saves it, never the model on its own. Press **2** (or say no) to cancel |
 | "What alerts do I have?" | Lists your alerts |
 | "Compare Nvidia and AMD." | Both moves today next to each other and the S&P 500, in one answer |
+| "When did it start falling?" | How the simulated day went: quiet until a time, then how far in how many minutes |
 | "How did Tesla do this week?" | The last five sessions: the week's change and the best and worst day |
 | "Change my Nvidia alert to 7 percent." | Edits the alert (percent, price level or direction), with the same yes or press 1 |
 | "Don't call me today." / "Pause my Nvidia alert for 2 hours." | Pauses alert calls (and the morning briefing) until then, after a yes. "Resume my alerts" turns them back on |
@@ -158,6 +159,14 @@ Anyone can also just say **"Show me"**: the same call then plays an alert, with 
   made with keys is read back and saved only after pressing 1, like a spoken one.
 - **A screen for the video.** `/stage` shows large captions and which part is working: phone, Twilio, server, model. It needs the
   admin token, shows the owner's own calls only, and hides numbers and safe words.
+- **"When did it start falling?"** The day as a short story: *"Nvidia was quiet until about 10:15 AM New York time. Then it fell 4 percent in
+  about 20 minutes."* Worked out from the stock and the date (`app/market/day.py`), so it fits the quoted move and is the same when asked
+  again. A demo drop is told from when it was really set off. It says when, never why, and the model isn't needed.
+- **One line before goodbye.** *"Before you go: I'll call you when Nvidia falls 5 percent or more in a day."* Read from what is saved at that
+  moment, not from the model's memory. It says so if a change was left unanswered, or if an alert won't ring this phone.
+- **Hearing names better.** ConversationRelay's `hints` message tells speech recognition during the call what may be said next: yes and no after
+  a question, "I'm back" on hold, the stock being talked about before the others (`app/voice/hints.py`). Fixed words only, never the
+  caller's. If Twilio refuses a list, it isn't tried again on that call. `DYNAMIC_HINTS=false` switches it off.
 - **In a hurry.** Most people press 1 long before "or 2 to cancel". If everything that changes was already said, that counts as a yes.
   If not, nothing is saved and the whole change is read out again.
 - **Someone is watching.** During the judging weeks GitHub checks every half hour that the server is up, the number leads to it and the
@@ -172,6 +181,12 @@ Anyone can also just say **"Show me"**: the same call then plays an alert, with 
   owner and opens with the reason: *"StockLens demo alert. In simulated data, Nvidia is down 6.2 percent
   today, past your 5 percent alert. That's mostly this stock: the S and P 500 is down only 0.3 percent. Want the
   details?"*
+
+## Measured performance
+
+<!-- performance:start -->
+`./test.sh report` measures the deployed server and writes the numbers and a chart here.
+<!-- performance:end -->
 
 ## How a call works
 
@@ -268,6 +283,7 @@ python scripts/ws_simulator.py  # talk to the agent in your terminal (/interrupt
 | `./test.sh live` | Talks to the **deployed** server the way Twilio does, with the real model, and prints time to first words per turn |
 | `./test.sh verify` | Checks the deployment from outside: same commit as local `HEAD`, GitHub Actions results, the settings the server really uses (`/admin/config`), dashboard numbers, Twilio's call log and errors. `--call test` or `--call briefing` also places one real call to `OWNER_PHONE` and follows it. Report in `reports/` |
 | `./test.sh speed` | Asks the deployed server the same questions with and without an early start, and prints how much sooner the first words come |
+| `./test.sh report` | Measures first words, cutting in and failures on the deployed server, and writes the numbers and a chart into this file |
 | `./test.sh watch` | One look: is the demo up, does the number lead to it, is there credit left |
 
 GitHub Actions runs `regression` on every push (`.github/workflows/tests.yml`) and `live` once a day
@@ -280,7 +296,7 @@ repository secrets).
 | `scripts/e2e_fake_phone.py` | Starts the real server and plays Twilio's part end to end: signed webhooks, the WebSocket, barge-in, consent, an alert call placed by the background watcher, lost-reply handling. No keys or network needed |
 | `scripts/ws_simulator.py` | Acts like Twilio ConversationRelay, so you can test conversations without a phone |
 | `scripts/gemini_smoke.py` | Checks your Gemini key and model, and prints the time to first token |
-| `scripts/attack_local.py` | Used by `./test.sh attack`. Starts a private copy with a pretend Twilio and attacks it 46 ways, including a language model under an attacker's control; lists what got through |
+| `scripts/attack_local.py` | Used by `./test.sh attack`. Starts a private copy with a pretend Twilio and attacks it 47 ways, including a language model under an attacker's control; lists what got through |
 | `scripts/thinking_check.py` | Used by `./test.sh thinking`. Compares Gemini thinking settings: time to first words, hidden reasoning, empty replies |
 | `scripts/call_me.py` | Asks the deployed server to call `OWNER_PHONE` |
 | `scripts/demo_alert.py NVDA -6.2` | Sets a market event and runs the watcher now, so the alert call arrives immediately |

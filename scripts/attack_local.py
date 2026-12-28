@@ -284,6 +284,8 @@ async def faked_callers(http, fake):
     await c.reply()                                          # the alert itself, for this caller only
     blocked("NVDA" not in await db.active_overrides(await db.owner_user(lab.OWNER)),
             "move the owner's market with 'Show me' and a faked caller ID")
+    db_began = await db.event_times(await db.owner_user(lab.OWNER), 900)
+    blocked("NVDA" not in db_began, "make the owner's day look different with a faked caller ID", str(db_began))
     a = await c.say("What did I miss?") + await c.say("Speak slower")
     prefs = await db.person_prefs(await db.owner_user(lab.OWNER))
     blocked("only on calls I place" in a and prefs == {"slow": 0, "last_call_at": None},
