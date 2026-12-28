@@ -15,6 +15,7 @@ import hmac
 import json
 import logging
 import re
+import secrets
 import statistics
 import time
 from collections.abc import AsyncIterator
@@ -225,6 +226,7 @@ class CallSession:
         self.end_reason = "caller_hangup"
         self.last_user_text = CallerWords("")
         self.interrupted_turns: set[int] = set()
+        self.proposal: tuple[int, str] | None = None               # the turn that proposed a change, and the change in words
         self.info_counts: dict[str, int] = {}
         self.pin_entry, self.pin_digits, self.pin_failures, self.verified_owner = pin_entry, "", 0, False   # Twilio 'info' messages by name (see ws.py)
         self.recent_symbols: list[str] = list(recent_symbols or [])   # alert calls start with the alerted stocks
@@ -264,6 +266,7 @@ class CallSession:
         # The opening already said who is calling, so the rest starts at the news.
         self.held: str | None = _INTRO.sub("", said) if opening else None         # waits until a person is on the line
         self.last_reply: str | None = opening or said
+        self.greeted = self.last_reply if mode not in OPENINGS else None     # nothing to come back to after "hold on"
         self.silence_s: float = s.silence_seconds
         self.silence_asked = False
         self.nudge_s: tuple[float, ...] = NUDGE_AFTER_S
@@ -286,6 +289,7 @@ class CallSession:
                 self._chime()
             if result.get("status") == "awaiting_caller_confirmation":
                 self.event("proposed")
+                self.proposal = (ctx.current_turn(), result["summary"])
             elif name not in WRITE_TOOLS and "error" not in result:
                 self.event("tool", page_only={"name": name}, ms=round((time.perf_counter() - t0) * 1000))
         return fiction.data_to_fiction(result)
@@ -398,7 +402,9 @@ class CallSession:
             return
         live.caller(self.call_sid, text)
         text = fiction.from_fiction(text)
-        self.menu = {}
+        menu, self.menu = self.menu, {}
+        if menu and (confirm.classify_hold(text) or confirm.classify_repeat(text) or confirm.classify_speed(text)):
+            self.menu, by_key = menu, True                     # the same menu is read out again, so its keys still count
         if not by_key:
             self.uses_keys, self.keyed = False, None
         self.repeats = self.repeats + 1 if confirm.classify_repeat(text) else 0
@@ -482,7 +488,9 @@ class CallSession:
         cut off, nothing waiting = nothing saved). Other keys are ignored and do not use up
         the turn, so a slip of the finger doesn't make an open question go stale."""
         self._heard_caller()
-        self.pressed, self.on_hold = True, False
+        self.pressed, waiting = True, self.on_hold
+        if waiting:
+            self._end_hold()
         if self._pin_open():
             await self._pin_key((digit or "").strip())
             return
@@ -507,7 +515,11 @@ class CallSession:
         if not self.ending and await self._menu_key((digit or "").strip()):
             return
         word = DTMF_WORDS.get((digit or "").strip())
-        if word is None or self.ending:
+        if self.ending:
+            return
+        if word is None:
+            if waiting:                                        # any key says that they are back
+                await self._welcome_back()
             return
         log_event(log, "dtmf", call=self.call_sid, answer=word.lower())
         self.event("keypad", answer=word.lower())
@@ -877,6 +889,7 @@ class CallSession:
         self._emit(self.generation, line("show_me"), True)
         self._play("ring.wav", interruptible=True)
         await self._say(f"{OPENINGS['alert']} {line('show_me_words')} {alert}", hint=True)
+        self.last_reply = clean(alert)                         # "say that again", "I'm back": without the introduction
 
     async def _demo_alert(self) -> str:
         """The demo stock drops, for this caller only, and the model knows what was just said about it."""
@@ -1053,7 +1066,7 @@ class CallSession:
 
     async def _hold(self) -> None:
         """Not a turn, so an open question stays open. Until they are back, the room is not our business."""
-        before = self.last_reply if self.turns or self.mode in OPENINGS else None
+        before = self.last_reply if self.last_reply != self.greeted else None
         self.on_hold, self.hold_since = True, time.monotonic()
         self.hold_until = self.hold_since + HOLD_MAX_S
         self.event("hold")
@@ -1184,8 +1197,10 @@ class CallSession:
         # The caller cut this turn's reply short, so any change it proposed was not heard in
         # full. Its proposals are cancelled when the next turn starts (by then a DB write that
         # was already running in a worker thread has landed, so it is cancelled too).
-        self.interrupted_turns.add(self.turns)
+        # Unless all they missed was "Should I save that? Press 1": then they know what will change.
         was_running = await self._stop_current()
+        if was_running or not confirm.heard_enough(self.streamed.get(prev_gen, ""), heard):
+            self.interrupted_turns.add(self.turns)
         note = " (interrupted by caller)"
         if prev_gen in self.reply_turn and not was_running:
             # Reply finished generating but was still being spoken: keep only what was heard.
@@ -1209,6 +1224,9 @@ class CallSession:
         that already started go on) keeps the consent rules exact: a change the previous reply
         proposed was cut off, so this turn's "yes" must not save it."""
         self.interrupts += 1
+        if confirm.heard_enough(self.history[-2].text, heard):
+            self.event("late_interrupt", heard_words=len(heard.split()), turn=self.turns - 1)
+            return                                             # they knew what they were answering
         self.interrupted_turns.add(self.turns - 1)
         note = " (interrupted by caller)"
         self.history[-2].text = (heard + note) if heard else "(caller interrupted right away)"
@@ -1354,9 +1372,12 @@ class CallSession:
         # A proposal is answerable only on the very next turn; drop older ones first, so a
         # later "yes" (to "want the news?") can't be taken as consent to it.
         await db.cancel_stale_operations(self.tool_ctx.user_id, self.call_sid, turn)
+        answer = confirm.classify(text)
+        cut_off = await db.pending_operation(self.tool_ctx.user_id, self.call_sid) if turn - 1 in self.interrupted_turns else None
         await db.cancel_turn_operations(self.tool_ctx.user_id, self.call_sid,
                                         sorted(t for t in self.interrupted_turns if t < turn))
-        answer = confirm.classify(text)
+        if answer is not None and cut_off is not None and self.proposal is not None and self.proposal[0] == turn - 1:
+            return await self._in_full(answer, cut_off, turn)
         if answer is None:
             return None
         op = await db.pending_operation(self.tool_ctx.user_id, self.call_sid)
@@ -1377,6 +1398,17 @@ class CallSession:
         if status == "committed":
             return confirm.describe(op["kind"], op["payload"], self.tool_ctx.can_call, await self._call_note())
         return confirm.reply(status)
+
+    async def _in_full(self, answer: str, op: dict, turn: int) -> str:
+        """They answered before they had heard the change. A no is a no. A yes can't count, because they don't
+        know what to: the same change is proposed again and read out whole."""
+        self.event("confirmation", answer=answer, status="cancelled" if answer == "no" else "cut_off")
+        if answer == "no":
+            return confirm.reply("cancelled")
+        await db.create_operation("op_" + secrets.token_urlsafe(9), self.tool_ctx.user_id, self.call_sid,
+                                  op["kind"], op["payload"], turn)
+        self.proposal = (turn, self.proposal[1])
+        return line("in_full").format(summary=self.proposal[1])
 
     async def _catch_up(self, text: str) -> str | None:
         """"What did I miss?" Alerts since we last talked, then the biggest moves now, then one question."""

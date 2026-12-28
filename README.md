@@ -158,6 +158,8 @@ Anyone can also just say **"Show me"**: the same call then plays an alert, with 
   made with keys is read back and saved only after pressing 1, like a spoken one.
 - **A screen for the video.** `/stage` shows large captions and which part is working: phone, Twilio, server, model. It needs the
   admin token, shows the owner's own calls only, and hides numbers and safe words.
+- **In a hurry.** Most people press 1 long before "or 2 to cancel". If everything that changes was already said, that counts as a yes.
+  If not, nothing is saved and the whole change is read out again.
 - **Someone is watching.** During the judging weeks GitHub checks every half hour that the server is up, the number leads to it and the
   Twilio account has credit. A failed check sends the owner an email (`scripts/watch.py`). The public log never shows the balance.
 - **Call me back later.** On an alert call, "call me back in 10 minutes" (2 minutes to 3 hours) books one more call to the

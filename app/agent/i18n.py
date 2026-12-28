@@ -74,6 +74,7 @@ LINES = {
     "keys_unknown": "That key isn't in this menu. ",
     "keys_unsaved": "Okay, nothing was saved. ",
     "keys_save": "An alert when {condition}. Press 1 to save it, or 2 to cancel.",
+    "in_full": "Let me say it in full first. {summary}. Should I do that?",
     "keys_no_alerts": "You have no alerts yet.",
     "hold": "Okay, take your time. Say: I'm back, when you're ready.",
     "back": "Welcome back.",

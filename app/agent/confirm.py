@@ -37,6 +37,38 @@ def _is_chain(words: list[str], phrases: set[tuple[str, ...]]) -> bool:
     return len(words) in reach
 
 
+_TAIL = frozenset("should shall can could would i we do want me you to save send set change record add remove delete that this it the code "
+                  "say yes no or press key 0 1 2 one two for confirm cancel menu please just".split())
+
+
+def _spoken(text: str) -> list[str]:
+    return [w.strip(".'") for w in re.sub(r"[^\w%$.' ]", " ", (text or "").lower().replace("’", "'")).split() if w.strip(".'")]
+
+
+def heard_enough(full: str, heard: str) -> bool:
+    """A read-back was cut off. True if only words like "Should I save that? Press 1" were missed, so the caller
+    heard everything that will change. `heard` may start with other words of ours, and end with some."""
+    f, h = _spoken(full), _spoken(heard)
+    return _reached_the_end(f, h) or _reached_the_end(f, h[:-1])     # the last word may be half a word: then it wasn't heard
+
+
+def _reached_the_end(f: list[str], h: list[str]) -> bool:
+    if not f or not h:
+        return False
+    for k in range(len(h)):                                    # from the start of the read-back
+        n = min(len(h) - k, len(f))
+        if h[k:k + n] == f[:n]:
+            return _changes_only_before(f, n)
+    for i in range(1, len(f) - len(h) + 1):                    # only its last piece: the first place it fits
+        if f[i:i + len(h)] == h:
+            return _changes_only_before(f, i + len(h))
+    return False
+
+
+def _changes_only_before(f: list[str], n: int) -> bool:
+    return any(w not in _TAIL for w in f[:n]) and all(w in _TAIL for w in f[n:])
+
+
 def classify(text: str) -> str | None:
     """A clear yes or no the server can act on without the model, else None.
 
@@ -106,6 +138,9 @@ _SHOW_ME = re.compile(
     r"(?:(?:sorry|um|uh|oh|hey|hi|hello|okay|ok|yes|yeah|sure|please|now) )*(?:(?:can|could|would|will) you )?(?:please )?(?:just )?"
     r"(?:(?:show|play|give) me(?: how (?:it|this|that) (?:works|sounds)| (?:the |a |an |your )?(?:demo |example |sample )?"
     r"(?:alert(?: call)?|demo|example|sample|call))?|let me hear (?:it|(?:the |a |an )?(?:demo |example |sample )?(?:alert(?: call)?|demo|example))|"
+    r"show me (?:what (?:it|this|that|an alert|the alert|an alert call|the alert call|a call) (?:is|sounds) like|what it's like)|show it to me|"
+    r"play (?:the |a |an )?(?:demo |example |sample )?(?:alert(?: call)?|demo|example)|"
+    r"(?:i want to|i'd like to|can i|could i|let me) hear (?:the |a |an )(?:demo |example |sample )?(?:alert(?: call)?|demo|example)|"
     r"demo|what does (?:it|an alert|an alert call|the alert|the alert call) sound like)(?: (?:please|again|now|thanks|thank you))*")
 
 
@@ -120,7 +155,10 @@ _HOLD = re.compile(
     r"(?:(?:sorry|um|uh|oh|hey|okay|ok|well|no|please|wait|actually|excuse me) )*(?:(?:can|could|would|will) you )?(?:please )?(?:just )?"
     rf"(?:(?:hold|hang) on(?: (?:a|one|just a|just one|for a) (?:more )?{_WHILE})?|hold|hold the line|please wait|"
     rf"(?:wait|hold) (?:a|one|just a|just one|for a|for me|for one) ?{_WHILE}?|(?:just )?(?:one|a) (?:more )?{_WHILE}|"
-    rf"give me (?:a|one|just a|a few) ?{_WHILE}?|(?:i'll |i will )?be right back|brb)(?: (?:please|sorry|thanks|thank you|okay|ok))*")
+    rf"give me (?:a|one|just a|a few) ?{_WHILE}?|(?:i'll |i will )?be right back|brb|let me (?:think|check|see))"
+    r"(?: (?:let me (?:think|check|see|look)|i (?:have|got|i've got) (?:a|another) call|(?:someone|somebody)(?:'s| is) (?:at the door|here|calling)|"
+    r"i'll be right back|i have to (?:check|think)))?(?: (?:please|sorry|thanks|thank you|okay|ok))*"
+    rf"|(?:can|could|would|will) you (?:please )?wait(?: (?:a|one|just a|for a) {_WHILE})?(?: please)?")
 _BACK = re.compile(
     r"(?:(?:sorry|um|uh|oh|hey|hi|hello|okay|ok|alright|yes|yeah|so|well|and|now) )*"
     r"(?:(?:i'm|i am|we're) (?:back|here|ready)(?: (?:now|again))?|back|hello|are you (?:still )?(?:there|here)|"

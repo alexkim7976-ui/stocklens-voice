@@ -311,6 +311,10 @@ async def after_the_call(r: Results, p: Phone, cfg: dict, env: dict, sid: str, f
           "take your time" in a and back.startswith("Welcome back.") and "Want the details?" in back, back)
     menu, _, _ = await _keys(c, "0"), await _keys(c, "3"), await _keys(c, "3")
     a = await _keys(c, "2")
+    await c.ws.send(json.dumps({"type": "interrupt", "utteranceUntilInterrupt": "An alert when", "durationUntilInterruptMs": 300}))
+    early = await _keys(c, "1")
+    r.add("C18", "1 pressed before the change was heard saves nothing: the whole of it is said again",
+          "Let me say it in full" in early and "Tesla falls 5 percent" in early, early)
     no = await _keys(c, "2")
     r.add("C17", "The keypad alone: a menu, a stock, an alert, read back before anything is saved",
           menu.startswith("Keypad menu.") and "Tesla falls 5 percent" in a and "Press 1 to save it" in a and "won't" in no, a)
