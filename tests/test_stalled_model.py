@@ -207,6 +207,7 @@ def test_a_waiting_change_keeps_the_model_so_it_can_ask_again(client):
         r = await run_tool(s._turn_ctx(s.turns, "x"), "propose_alert",
                            {"symbol": "NVDA", "direction": "down", "threshold_pct": 5})
         assert "error" not in r, r
+        s.told = (s.turns, r["summary"] + ". Should I save that?")          # and it was read out
         await s.on_prompt("What is an ETF?")
         await s.task
     call(client, model, script)

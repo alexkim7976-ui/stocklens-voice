@@ -73,7 +73,7 @@ def test_when_the_model_confirms_it_plays_once_too(on, app):  # noqa: F811
         async def stream(self, system, history, run_tool=None):
             if "alert" in history[-1].text:
                 await run_tool("propose_alert", {"symbol": "NVDA", "direction": "down", "threshold_pct": 5})
-                yield "Should I save that?"
+                yield "I can save an alert for when Nvidia falls 5 percent. Should I save that?"
             else:
                 r = await run_tool("confirm_pending", {})
                 r = await run_tool("confirm_pending", {})         # a model that asks twice

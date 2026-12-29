@@ -209,7 +209,7 @@ def test_yes_confirms_pending_alert_without_model(client, app):
             self.n += 1
             if self.n == 1:
                 await run_tool("propose_alert", {"symbol": "NVDA", "direction": "down", "threshold_pct": 5})
-                yield "Should I save that?"
+                yield "I can save an alert for when Nvidia falls 5 percent. Should I save that?"
             else:
                 yield "model should not be asked"
 
@@ -252,7 +252,7 @@ def test_model_is_told_about_pending_change(client, app):
             seen.append(system)
             if len(seen) == 1:
                 await run_tool("propose_alert", {"symbol": "NVDA", "direction": "down", "threshold_pct": 5})
-            yield "ok"
+            yield "I can save an alert for when Nvidia falls 5 percent. Should I save that?"
 
     class WS:
         async def send_text(self, t):

@@ -196,7 +196,7 @@ class _Eager:
             await run_tool("propose_alert", {"symbol": "NVDA", "direction": "down", "threshold_pct": 5})
         else:
             await run_tool("confirm_pending", {})
-        yield "ok"
+        yield "I can save an alert for when Nvidia falls 5 percent. Should I save that?" if self.n == 1 else "ok"
 
 
 class _WS:
@@ -258,7 +258,7 @@ def test_reproposing_keeps_the_question_open(client, app):
             self.n += 1
             if self.n <= 2:                                     # asked again on turn 2
                 await run_tool("propose_alert", {"symbol": "NVDA", "direction": "down", "threshold_pct": 5})
-            yield "Should I save that?"
+            yield "I can save an alert for when Nvidia falls 5 percent. Should I save that?"
 
     _, alerts = _session_alerts(["Alert me if Nvidia drops 5 percent", "Wait, what was the level?", "yes"],
                                 Repropose())
@@ -283,15 +283,18 @@ def test_slow_reply_cannot_use_newer_words_or_turns(client, app):
                 await asyncio.shield(asyncio.ensure_future(late()))     # ignores the cancel
             yield "Apple is up. Want the news?"
 
+    model = SlowPropose()
+
     async def interrupt_now(s):
-        await asyncio.sleep(0.05)                               # turn 1's reply has started
+        while model.n == 0:                                     # turn 1's reply has started (on a slow computer, later)
+            await asyncio.sleep(0.01)
         await s.on_interrupt("")                                # caller cuts in; cancel is ignored
 
     async def late_proposal_lands(s):
         await asyncio.sleep(0.5)                                # turn 2 is under way when it lands
 
     _, alerts = _session_alerts(["Alert me if Nvidia drops 5 percent", "How is Apple?", "yes"],
-                                SlowPropose(), between={0: interrupt_now, 1: late_proposal_lands})
+                                model, between={0: interrupt_now, 1: late_proposal_lands})
     assert alerts == []
 
 

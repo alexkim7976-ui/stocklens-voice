@@ -24,7 +24,7 @@ class Proposer:
         self.heard.append(text)
         if "alert me" in text.lower():
             await run_tool("propose_alert", {"symbol": "NVDA", "direction": "down", "threshold_pct": 5})
-            yield "Should I save that?"
+            yield "I can save an alert for when Nvidia falls 5 percent. Should I save that?"
         else:
             yield "Okay."
 
@@ -111,7 +111,7 @@ def test_pressing_1_after_cutting_off_the_readback_saves_nothing(client):
     async def go():
         s, uid, w = await _session("CAdtmf4", Proposer())
         await _turn(s, "Alert me if Nvidia drops 5 percent")
-        await s.on_interrupt("Should I")            # the caller never heard the whole question
+        await s.on_interrupt("I can save an")       # the caller never heard the change
         await _press(s, "1")
         w.cancel()
         return await db.list_alerts(uid)

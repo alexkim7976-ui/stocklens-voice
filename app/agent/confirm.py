@@ -7,6 +7,9 @@ details ("yes but make it 8 percent") goes to the model as usual.
 import json
 import re
 
+from app import fiction
+from app.market.mock import NAMES
+
 YES = {"yes", "yeah", "yep", "yup", "sure", "ok", "okay", "correct", "right", "please",
        "yes please", "sure thing", "go ahead", "do it", "save it", "please do", "sounds good",
        "that's right", "thats right", "yes save it", "yes do it", "yes go ahead", "ok save it",
@@ -63,6 +66,32 @@ def _reached_the_end(f: list[str], h: list[str]) -> bool:
         if f[i:i + len(h)] == h:
             return _changes_only_before(f, i + len(h))
     return False
+
+
+_OTHER_OFFER = re.compile(r"\b(?:news|headlines?|details|compar\w*|hear (?:about|more)|know (?:why|more|if|what))\b", re.I)
+_NO_STOCK = re.compile(r"\b(?:codes?|alerts?|calls?|briefings?|pause|answers?)\b", re.I)
+_ONES = ("zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen "
+         "eighteen nineteen twenty").split()
+
+
+def was_read_out(payload_json: str, said: str) -> bool:
+    """Did our own words name this change, and end by asking about it? A yes to "Want the news?" is no yes to an alert."""
+    said = (said or "").strip()
+    last_question = re.findall(r"[^.!?]*\?", said)[-1:] or [""]
+    if not said or _OTHER_OFFER.search(last_question[0]):
+        return False
+    p = json.loads(payload_json)
+    symbol = p.get("symbol")
+    if not symbol:
+        return "?" in said or bool(_NO_STOCK.search(said))     # "Should I delete that alert?", "Text a code to this phone."
+    names = {symbol, NAMES.get(symbol, symbol), fiction.NAMES.get(symbol, symbol), fiction.NAMES.get(symbol, symbol).split()[0]}
+    if any(re.search(rf"\b{re.escape(n)}\b", said, re.I) for n in names):
+        return True
+    n = p.get("threshold_pct") or p.get("target_price") or p.get("shares")
+    if n is None:
+        return False
+    words = [f"{n:g}", str(int(n))] + ([_ONES[int(n)]] if n == int(n) and 0 < n <= 20 else [])
+    return any(re.search(rf"\b{re.escape(w)}\b", said, re.I) for w in words)
 
 
 def _changes_only_before(f: list[str], n: int) -> bool:

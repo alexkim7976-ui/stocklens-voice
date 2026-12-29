@@ -232,6 +232,7 @@ class CallSession:
         self.last_user_text = CallerWords("")
         self.interrupted_turns: set[int] = set()
         self.proposal: tuple[int, str] | None = None               # the turn that proposed a change, and the change in words
+        self.told: tuple[int, str] = (0, "")                       # the last answered turn, and what was really said in it
         self.info_counts: dict[str, int] = {}
         self.pin_entry, self.pin_digits, self.pin_failures, self.verified_owner = pin_entry, "", 0, False   # Twilio 'info' messages by name (see ws.py)
         self.recent_symbols: list[str] = list(recent_symbols or [])   # alert calls start with the alerted stocks
@@ -1405,10 +1406,16 @@ class CallSession:
                                         sorted(t for t in self.interrupted_turns if t < turn))
         if answer is not None and cut_off is not None and self.proposal is not None and self.proposal[0] == turn - 1:
             return await self._in_full(answer, cut_off, turn)
-        if answer is None:
-            return None
         op = await db.pending_operation(self.tool_ctx.user_id, self.call_sid)
         if op is None:
+            return None
+        if self.told[0] == turn - 1 and not confirm.was_read_out(op["payload"], self.told[1]):
+            # The model prepared a change and talked about something else. Whatever they say now isn't about the change.
+            await db.cancel_operation(op["id"], self.tool_ctx.user_id, self.call_sid)
+            if answer is not None and self.proposal is not None and self.proposal[0] == turn - 1:
+                return await self._in_full(answer, op, turn)
+            return None
+        if answer is None:
             return None
         if answer == "no":
             await db.cancel_operation(op["id"], self.tool_ctx.user_id, self.call_sid)
@@ -1720,6 +1727,7 @@ class CallSession:
             self._spoke("".join(sent).strip())
             if failed:
                 self.last_reply = None            # "say that again" should mean the question, not the apology
+            self.told = (turn, self.streamed.get(gen, ""))
             self.event("reply_done", turn=turn)
         except asyncio.CancelledError:
             raise
@@ -1730,6 +1738,7 @@ class CallSession:
                     apologize()
                 self._emit(gen, "", True)
                 said = "".join(sent).strip()
+                self.told = (turn, said)
                 self.reply_turn[gen] = self._add("assistant", said)
                 self._spoke(said)                 # the wait for the model was not the caller's silence
                 self.last_reply = None

@@ -58,6 +58,7 @@ def briefing(client, app, monkeypatch):
     def q(conn):
         with db.tx(conn):
             conn.execute("UPDATE alerts SET status='deleted'")
+            conn.execute("DELETE FROM watchlist")               # the briefing starts with it
             conn.execute("DELETE FROM market_overrides")
             conn.execute("DELETE FROM rate_events WHERE key='outbound:global'")
             conn.execute("UPDATE outbound_jobs SET mode='briefing_old' WHERE mode='briefing'")

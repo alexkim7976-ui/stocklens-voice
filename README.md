@@ -77,7 +77,8 @@ Anyone can also just say **"Show me"**: the same call then plays an alert, with 
 - **Market tools.** The agent can look up a quote, compare a stock with the market and its sector, read
   headlines, and list, add or delete alerts.
 - **Confirm before write.** The model can only *propose* an alert. It is saved only after the caller says yes
-  in a later turn, and the server enforces that.
+  in a later turn, and the server enforces that. The server also checks its own words: a yes counts only if the change was
+  really named. If the model prepared an alert but asked "Want the news?", nothing is saved and the change is read out first.
 - **Keypad answers.** After "Should I save that?", pressing 1 means yes and 2 means no. A key press is
   handled as that turn's answer, so the same consent rules apply as for a spoken yes. Useful in a noisy
   place or when speech recognition mishears.
