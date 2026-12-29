@@ -31,8 +31,29 @@ def test_it_was_read_out(payload, said):
     assert was_read_out(json.dumps(payload), said)
 
 
+VERSUS = {"symbol": "AMD", "direction": "down", "threshold_pct": 4.0, "versus_market": True}
+
+
+# Found by making the same calls on the version before this rule: these were read out, and were asked a second time.
 @pytest.mark.parametrize("payload,said", [
-    (ALERT, "Apple is up. Want the news?"), (ALERT, "Okay."), (ALERT, ""), (ALERT, "Should I save that?"),
+    ({"symbol": "GOOGL", "direction": "up", "target_price": 9000}, "I can save an alert for when Google reaches 9,000 dollars. Should I save that?"),
+    ({"symbol": "GOOGL", "direction": "up", "target_price": 9000}, "When Google gets to nine thousand dollars, I'll let you know. Should I save that?"),
+    ({"symbol": "META", "event": "earnings"}, "Should I set a reminder for Facebook's earnings, the day before?"),
+    ({"symbol": "JPM"}, "Should I add JP Morgan to your watchlist?"), ({"symbol": "JPM"}, "I can put J.P. Morgan on your watchlist. Should I do that?"),
+    ({"symbol": "AMD"}, "Should I take A M D off your watchlist?"),
+    (VERSUS, "Should I alert you when AMD falls 4 percent compared to the S and P 500?"),
+    (VERSUS, "Should I save an alert for AMD falling 4 percent more than the market, comparing it with the S and P 500?"),
+    (ALERT, "Save an alert for when Nvidia falls 5 percent. Should I save that, or would you like more details first?"),
+    ({"brevity": "brief"}, "Should I keep the details short from now on, with Tesla as your default?"),
+    ({"action": "schedule"}, "Should I call you with the market news tomorrow at 10 AM?"),
+])
+def test_other_ways_to_read_it_out(payload, said):
+    assert was_read_out(json.dumps(payload), said)
+
+
+@pytest.mark.parametrize("payload,said", [
+    (ALERT, "Apple is up. Want the news?"), (VERSUS, "The market is damp. Should I save that?"),
+    (ALERT, "Nvidia fell 5 percent. Would you like to compare it with AMD?"), (ALERT, "Do you want to hear about Nvidia's news?"), (ALERT, "Okay."), (ALERT, ""), (ALERT, "Should I save that?"),
     (ALERT, "Nvidia is up 2 percent. Want the headlines?"), (ALERT, "Nvidia fell 5 percent today. Want to compare it with the market?"),
     (ALERT, "I can save an alert for when Nvidia falls 5 percent. Want to know why it moved?"),
     ({"symbol": "META", "event": "earnings"}, "Should I set a reminder?"), ({"alert_id": 3}, "Tesla is up. Want the details?"),

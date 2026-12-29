@@ -69,23 +69,32 @@ def _reached_the_end(f: list[str], h: list[str]) -> bool:
 
 
 _OTHER_OFFER = re.compile(r"\b(?:news|headlines?|details|compar\w*|hear (?:about|more)|know (?:why|more|if|what))\b", re.I)
+_OUR_QUESTION = re.compile(r"\b(?:save|set|alert (?:you|for)|add|remove|delete|schedule|record|note|remind(?:er)?|send|run|pause|call you|"
+                           r"keep (?:the|my|it)|change|do (?:that|it)|confirm)\b", re.I)
 _NO_STOCK = re.compile(r"\b(?:codes?|alerts?|calls?|briefings?|pause|answers?)\b", re.I)
 _ONES = ("zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen "
          "eighteen nineteen twenty").split()
+
+
+def _spelled(name: str) -> re.Pattern:
+    """The name, also with gaps or dots in it: "J.P. Morgan", "A M D"."""
+    return re.compile(r"\b" + r"[ .]{0,2}".join(re.escape(c) for c in name if c not in " .") + r"\b", re.I)
 
 
 def was_read_out(payload_json: str, said: str) -> bool:
     """Did our own words name this change, and end by asking about it? A yes to "Want the news?" is no yes to an alert."""
     said = (said or "").strip()
     last_question = re.findall(r"[^.!?]*\?", said)[-1:] or [""]
-    if not said or _OTHER_OFFER.search(last_question[0]):
-        return False
+    if not said or (_OTHER_OFFER.search(last_question[0]) and not _OUR_QUESTION.search(last_question[0])):
+        return False                                           # not "Should I alert you if it falls compared to the market?"
     p = json.loads(payload_json)
     symbol = p.get("symbol")
     if not symbol:
         return "?" in said or bool(_NO_STOCK.search(said))     # "Should I delete that alert?", "Text a code to this phone."
-    names = {symbol, NAMES.get(symbol, symbol), fiction.NAMES.get(symbol, symbol), fiction.NAMES.get(symbol, symbol).split()[0]}
-    if any(re.search(rf"\b{re.escape(n)}\b", said, re.I) for n in names):
+    from app.agent.tools import _NAME_TO_SYMBOL                # "Google" is Alphabet
+    names = {symbol, NAMES.get(symbol, symbol), fiction.NAMES.get(symbol, symbol), fiction.NAMES.get(symbol, symbol).split()[0],
+             *(name for name, s in _NAME_TO_SYMBOL.items() if s == symbol)}
+    if any(_spelled(n).search(said) for n in names):
         return True
     n = p.get("threshold_pct") or p.get("target_price") or p.get("shares")
     if n is None:
