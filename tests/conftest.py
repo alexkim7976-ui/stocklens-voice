@@ -105,6 +105,7 @@ def owner_alert(client, app):
             with db.tx(conn):
                 conn.execute("UPDATE alerts SET status='deleted'")
                 conn.execute("DELETE FROM market_overrides")
+                conn.execute("DELETE FROM callbacks")                      # "call me back" from another test
                 conn.execute("DELETE FROM rate_events WHERE key='outbound:global'")   # daily cap is shared
         await db.run(q)
         uid = await db.owner_user("+12025550123")
