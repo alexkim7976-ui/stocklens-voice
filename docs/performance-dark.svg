@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 232" width="760" height="232" role="img" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="14"><title>First word of the answer: median 1.43 s with an early start, 1.75 s without it, 16 and 16 answers</title>
+<rect width="760" height="232" rx="8" fill="#191919"/>
+<text x="20" y="30" fill="#efefef" font-size="16" font-weight="600">Time to the first word of the answer</text>
+<line x1="190.0" x2="190.0" y1="48" y2="182" stroke="#383838"/><text x="190.0" y="202" fill="#9c9c9c" font-size="12" text-anchor="middle">0</text>
+<line x1="326.5" x2="326.5" y1="48" y2="182" stroke="#383838"/><text x="326.5" y="202" fill="#9c9c9c" font-size="12" text-anchor="middle">1</text>
+<line x1="463.0" x2="463.0" y1="48" y2="182" stroke="#383838"/><text x="463.0" y="202" fill="#9c9c9c" font-size="12" text-anchor="middle">2</text>
+<line x1="599.5" x2="599.5" y1="48" y2="182" stroke="#383838"/><text x="599.5" y="202" fill="#9c9c9c" font-size="12" text-anchor="middle">3</text>
+<line x1="736.0" x2="736.0" y1="48" y2="182" stroke="#383838"/><text x="736.0" y="202" fill="#9c9c9c" font-size="12" text-anchor="middle">4</text>
+<text x="736" y="222" fill="#9c9c9c" font-size="12" text-anchor="end">seconds after the caller's last word</text>
+<text x="20" y="78" fill="#efefef" font-weight="600">Early start</text><text x="20" y="95" fill="#9c9c9c" font-size="12">answer begun while talking</text>
+<circle cx="381.9" cy="73" r="4.5" fill="#338ced" stroke="#191919" stroke-width="1.5"/>
+<circle cx="327.9" cy="82" r="4.5" fill="#338ced" stroke="#191919" stroke-width="1.5"/>
+<circle cx="324.6" cy="91" r="4.5" fill="#338ced" stroke="#191919" stroke-width="1.5"/>
+<circle cx="362.5" cy="73" r="4.5" fill="#338ced" stroke="#191919" stroke-width="1.5"/>
+<circle cx="380.8" cy="82" r="4.5" fill="#338ced" stroke="#191919" stroke-width="1.5"/>
+<circle cx="313.1" cy="91" r="4.5" fill="#338ced" stroke="#191919" stroke-width="1.5"/>
+<circle cx="348.2" cy="73" r="4.5" fill="#338ced" stroke="#191919" stroke-width="1.5"/>
+<circle cx="418.4" cy="82" r="4.5" fill="#338ced" stroke="#191919" stroke-width="1.5"/>
+<circle cx="615.6" cy="91" r="4.5" fill="#338ced" stroke="#191919" stroke-width="1.5"/>
+<circle cx="452.1" cy="73" r="4.5" fill="#338ced" stroke="#191919" stroke-width="1.5"/>
+<circle cx="389.2" cy="82" r="4.5" fill="#338ced" stroke="#191919" stroke-width="1.5"/>
+<circle cx="324.9" cy="91" r="4.5" fill="#338ced" stroke="#191919" stroke-width="1.5"/>
+<circle cx="452.8" cy="73" r="4.5" fill="#338ced" stroke="#191919" stroke-width="1.5"/>
+<circle cx="618.9" cy="82" r="4.5" fill="#338ced" stroke="#191919" stroke-width="1.5"/>
+<circle cx="417.8" cy="91" r="4.5" fill="#338ced" stroke="#191919" stroke-width="1.5"/>
+<circle cx="560.5" cy="73" r="4.5" fill="#338ced" stroke="#191919" stroke-width="1.5"/>
+<line x1="385.5" x2="385.5" y1="54" y2="100" stroke="#efefef" stroke-width="2"/><text x="391.5" y="64" fill="#efefef" font-size="13" font-weight="600">median 1.43 s</text>
+<text x="20" y="148" fill="#efefef" font-weight="600">Without it</text><text x="20" y="165" fill="#9c9c9c" font-size="12">answer begun afterwards</text>
+<circle cx="485.2" cy="143" r="4.5" fill="#e76624" stroke="#191919" stroke-width="1.5"/>
+<circle cx="410.0" cy="152" r="4.5" fill="#e76624" stroke="#191919" stroke-width="1.5"/>
+<circle cx="442.4" cy="161" r="4.5" fill="#e76624" stroke="#191919" stroke-width="1.5"/>
+<circle cx="344.2" cy="143" r="4.5" fill="#e76624" stroke="#191919" stroke-width="1.5"/>
+<circle cx="582.4" cy="152" r="4.5" fill="#e76624" stroke="#191919" stroke-width="1.5"/>
+<circle cx="702.3" cy="161" r="4.5" fill="#e76624" stroke="#191919" stroke-width="1.5"/>
+<circle cx="443.8" cy="143" r="4.5" fill="#e76624" stroke="#191919" stroke-width="1.5"/>
+<circle cx="389.0" cy="152" r="4.5" fill="#e76624" stroke="#191919" stroke-width="1.5"/>
+<circle cx="362.9" cy="161" r="4.5" fill="#e76624" stroke="#191919" stroke-width="1.5"/>
+<circle cx="409.6" cy="143" r="4.5" fill="#e76624" stroke="#191919" stroke-width="1.5"/>
+<circle cx="429.3" cy="152" r="4.5" fill="#e76624" stroke="#191919" stroke-width="1.5"/>
+<circle cx="429.6" cy="161" r="4.5" fill="#e76624" stroke="#191919" stroke-width="1.5"/>
+<circle cx="552.1" cy="143" r="4.5" fill="#e76624" stroke="#191919" stroke-width="1.5"/>
+<circle cx="408.8" cy="152" r="4.5" fill="#e76624" stroke="#191919" stroke-width="1.5"/>
+<circle cx="412.8" cy="161" r="4.5" fill="#e76624" stroke="#191919" stroke-width="1.5"/>
+<circle cx="485.4" cy="143" r="4.5" fill="#e76624" stroke="#191919" stroke-width="1.5"/>
+<line x1="429.4" x2="429.4" y1="124" y2="170" stroke="#efefef" stroke-width="2"/><text x="435.4" y="134" fill="#efefef" font-size="13" font-weight="600">median 1.75 s</text>
+</svg>

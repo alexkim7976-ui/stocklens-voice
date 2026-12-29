@@ -1,0 +1,189 @@
+{
+ "date": "2026-12-29",
+ "commit": "d4184d9",
+ "pause_s": 0.5,
+ "answers": [
+  {
+   "early": true,
+   "ms": 1406,
+   "ok": true
+  },
+  {
+   "early": false,
+   "ms": 2163,
+   "ok": true
+  },
+  {
+   "early": true,
+   "ms": 1010,
+   "ok": true
+  },
+  {
+   "early": false,
+   "ms": 1612,
+   "ok": true
+  },
+  {
+   "early": true,
+   "ms": 986,
+   "ok": true
+  },
+  {
+   "early": false,
+   "ms": 1849,
+   "ok": true
+  },
+  {
+   "early": true,
+   "ms": 1264,
+   "ok": true
+  },
+  {
+   "early": false,
+   "ms": 1130,
+   "ok": true
+  },
+  {
+   "early": false,
+   "ms": 2875,
+   "ok": true
+  },
+  {
+   "early": true,
+   "ms": 1398,
+   "ok": true
+  },
+  {
+   "early": false,
+   "ms": 3753,
+   "ok": true
+  },
+  {
+   "early": true,
+   "ms": 902,
+   "ok": true
+  },
+  {
+   "early": false,
+   "ms": 1859,
+   "ok": true
+  },
+  {
+   "early": true,
+   "ms": 1159,
+   "ok": true
+  },
+  {
+   "early": false,
+   "ms": 1458,
+   "ok": true
+  },
+  {
+   "early": true,
+   "ms": 1673,
+   "ok": true
+  },
+  {
+   "early": true,
+   "ms": 3118,
+   "ok": true
+  },
+  {
+   "early": false,
+   "ms": 1267,
+   "ok": true
+  },
+  {
+   "early": true,
+   "ms": 1920,
+   "ok": true
+  },
+  {
+   "early": false,
+   "ms": 1609,
+   "ok": true
+  },
+  {
+   "early": true,
+   "ms": 1459,
+   "ok": true
+  },
+  {
+   "early": false,
+   "ms": 1753,
+   "ok": true
+  },
+  {
+   "early": true,
+   "ms": 988,
+   "ok": true
+  },
+  {
+   "early": false,
+   "ms": 1755,
+   "ok": true
+  },
+  {
+   "early": false,
+   "ms": 2653,
+   "ok": true
+  },
+  {
+   "early": true,
+   "ms": 1925,
+   "ok": true
+  },
+  {
+   "early": false,
+   "ms": 1603,
+   "ok": true
+  },
+  {
+   "early": true,
+   "ms": 3142,
+   "ok": true
+  },
+  {
+   "early": false,
+   "ms": 1632,
+   "ok": true
+  },
+  {
+   "early": true,
+   "ms": 1669,
+   "ok": true
+  },
+  {
+   "early": false,
+   "ms": 2164,
+   "ok": true
+  },
+  {
+   "early": true,
+   "ms": 2714,
+   "ok": true
+  }
+ ],
+ "cuts": [
+  {
+   "old_words_ms": 169,
+   "ms": 4503,
+   "ok": true
+  },
+  {
+   "old_words_ms": 63,
+   "ms": 1572,
+   "ok": true
+  },
+  {
+   "old_words_ms": 149,
+   "ms": 1623,
+   "ok": true
+  },
+  {
+   "old_words_ms": 57,
+   "ms": 2287,
+   "ok": true
+  }
+ ]
+}

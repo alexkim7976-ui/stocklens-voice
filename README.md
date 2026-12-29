@@ -185,7 +185,25 @@ Anyone can also just say **"Show me"**: the same call then plays an alert, with 
 ## Measured performance
 
 <!-- performance:start -->
-`./test.sh report` measures the deployed server and writes the numbers and a chart here.
+Measured on 2026-12-29 at the deployed server (version `d4184d9`) by a program that talks to it the way Twilio does.
+The answer starts **0.32 s sooner** when it is begun while the caller is still talking.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/performance-dark.svg">
+  <img alt="First word of the answer: median 1.43 s with an early start, 1.75 s without it, 16 and 16 answers" src="docs/performance-light.svg" width="760">
+</picture>
+
+| | Median | 95th percentile | Answers |
+|---|---|---|---|
+| First word, with an early start | 1.43 s | 3.12 s | 16 |
+| First word, without it | 1.75 s | 2.88 s | 16 |
+| First word after cutting in with a new question | 1.96 s | | 4 |
+
+- **Cutting in:** the last word of the old answer arrived within 169 ms after the caller had cut in (4 tries).
+- **Failures:** 0 of 36 questions got no proper answer (none, an apology, or a broken connection).
+
+Not included: Twilio's speech recognition and voice, which add time on a real call, and the 0.5 s pause after the last word, which is
+ours. Every value, slow ones too, is in [docs/performance.json](docs/performance.json). `./test.sh report` measures again.
 <!-- performance:end -->
 
 ## How a call works
