@@ -467,10 +467,8 @@ def describe(kind: str, payload_json: str, can_call: bool, note: str = OWNER_ONL
 def pending_summary(kind: str, payload_json: str) -> str:
     p = json.loads(payload_json)
     if kind == "create_alert":
-        if p.get("target_price") is not None:
-            word = "rising" if p["direction"] == "up" else "falling"
-            return f"create an alert for {p['symbol']} {word} to {p['target_price']:.2f} dollars"
-        return f"create an alert for {p['symbol']} moving {p['direction']} {p['threshold_pct']:g} percent in a day"
+        from app.agent.tools import alert_condition            # the same words as in the read-back, for every kind of alert
+        return f"create an alert for when {alert_condition(p)}"
     if kind == "update_alert":
         from app.agent.tools import alert_condition
         return f"change the {p['symbol']} alert to {alert_condition(p)}"

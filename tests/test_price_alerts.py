@@ -49,7 +49,7 @@ def test_price_alert_down():
     p = confirm.describe("create_alert", '{"symbol": "AAPL", "direction": "down", "target_price": 190.5}', True)
     assert p == "Done. I'll call you when AAPL falls to $190.50 or less."
     s = confirm.pending_summary("create_alert", '{"symbol": "AAPL", "direction": "down", "target_price": 190.5}')
-    assert "AAPL falling to 190.50 dollars" in s
+    assert "AAPL falls to $190.50 or less" in s
 
 
 @pytest.mark.parametrize("args, why", [

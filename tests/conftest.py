@@ -126,3 +126,14 @@ def hang_up(ws, done=lambda: False, timeout_s: float = 2.0):
     end = time.monotonic() + timeout_s
     while time.monotonic() < end and not done():
         time.sleep(0.02)
+
+
+@pytest.fixture(autouse=True)
+def same_day(monkeypatch):
+    """An alert may ring again on the next day. "Eleven minutes later" in a test must not become the next day because
+    the test happened to run just before midnight in New York (GitHub did, on December 29)."""
+    import time as clock
+
+    from app.worker import alert_watcher
+    began, real = clock.time(), alert_watcher.day_start
+    monkeypatch.setattr(alert_watcher, "day_start", lambda now, tz: real(began if abs(now - began) < 12 * 3600 else now, tz))
