@@ -17,6 +17,8 @@ from app.market.mock import NAMES, STOCKS
 _URL = re.compile(r"(https?://|www\.)\S+", re.IGNORECASE)
 _MD = re.compile(r"[*_#`>\[\]|~]")
 _SPACES = re.compile(r"[ \t]{2,}")
+_ODD_SPACES = re.compile(r"[\u00a0\u2000-\u200a\u202f\u3000]")
+_INVISIBLE = re.compile("[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]")      # they could split a word or a number
 
 _DOLLARS = re.compile(r"\$(\d{1,3}(?:,\d{3})*|\d+)(?:\.(\d{1,2}))?\b")
 _PERCENT = re.compile(r"(?<![\w.])([+\-−])?(\d+(?:\.\d+)?)\s?%")
@@ -68,7 +70,7 @@ class SpeechFilter:
         return out
 
     def feed(self, chunk: str) -> str:
-        self._buf += chunk
+        self._buf += _INVISIBLE.sub("", _ODD_SPACES.sub(" ", chunk))
         cut = max(self._buf.rfind(" "), self._buf.rfind("\n"))
         if cut < 0:
             return ""

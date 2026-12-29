@@ -32,7 +32,7 @@ def read(client, key):
 
 
 def test_a_visitor_sees_their_own_call(web, app):  # noqa: F811
-    app.state.llm = FakeLLM(["Nvidia is ", "up 1.2% today."])
+    app.state.llm = FakeLLM(["Nvidia is ", "growing."])
     t = token(web)
     key = t.json()["captions"]
     assert read(web, key).json() == {"live": False, "lines": []}
@@ -41,7 +41,7 @@ def test_a_visitor_sees_their_own_call(web, app):  # noqa: F811
     d = read(web, key).json()
     assert d["live"] is True and d["lines"][0]["who"] == "agent"                 # the greeting
     assert [(x["who"], x["text"].strip()) for x in d["lines"] if x["who"] != "tech"][-2:] == \
-        [("caller", "How is Nvidia?"), ("agent", "Nvidia is up 1.2 percent today.")]
+        [("caller", "How is Nvidia?"), ("agent", "Nvidia is growing.")]
     c.ws.send_text(json.dumps({"type": "interrupt", "utteranceUntilInterrupt": "Nvidia is"}))
     c.say("Wait")
     assert any(x["cut"] for x in read(web, key).json()["lines"])

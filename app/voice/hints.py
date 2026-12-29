@@ -14,7 +14,7 @@ YES_NO = ("yes", "no", "yes please", "no thanks", "go ahead", "cancel")
 NUMBERS = ("percent", "dollars", *(f"{n} percent" for n in (3, 5, 10)), "shares")
 BACK = ("I'm back", "okay I'm back")
 ABOUT = ("price alert", "percent", "headlines", "compare", "why did it move", "when did it start")
-ALWAYS = ("S and P 500", "Nasdaq", "the market", "show me", "hold on", "say that again", "speak slower", "call my phone", "goodbye")
+ALWAYS = ("S and P 500", "Nasdaq", "the market", "show me", "hold on", "say that again", "speak slower", "call my phone", "what can you do", "did you call me", "goodbye")
 
 _NUMBER = re.compile(r"\b(?:what (?:percent|level|price)|which level|how (?:far|many|much))\b[^.!?]*\?", re.I)
 _YES_NO = re.compile(r"(?:^|[.!?] )(?:want|should|shall|would you like|do you|can you|is that|ready)\b[^.!?]*\?(?: say yes[^?]*| press [^?]*)?$", re.I)

@@ -282,6 +282,12 @@ async def rate_record(key: str) -> None:
     await run(q)
 
 
+async def last_placed(key: str, window_s: int) -> float | None:
+    """When we last called this phone, by its code. `key` is rate_key("placed")."""
+    return await run(lambda c: c.execute("SELECT MAX(created_at) FROM rate_events WHERE key=? AND created_at>?",
+                                         (key, time.time() - window_s)).fetchone()[0])
+
+
 async def ping() -> bool:
     return await run(lambda c: c.execute("SELECT 1").fetchone()[0] == 1)
 

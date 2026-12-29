@@ -43,6 +43,8 @@ Google Gemini and FastAPI.
 | (on an alert call) "What did I miss?" | Alerts that went off since you last talked, whether the call reached you, and the biggest moves now |
 | "Explain that simply." | The last answer again in everyday words, and simple words for the rest of the call |
 | "Call my phone." | Real alert calls on your own phone, after a texted code (see below). "Stop calling me" ends them |
+| "Did you just call me?" | Whether a call that said it was StockLens really was, if the phone network vouches for your number. Otherwise how to check a call |
+| "What can you do?" / "What else?" | Three things to say, chosen by what you haven't tried. After you try one, another follows |
 | "Goodbye." | The server says goodbye and ends the call |
 | (owner) "Call me tomorrow at 10." | One briefing call at that hour, in the `QUIET_TZ` time zone, which it says out loud |
 | (owner) "Keep my answers short." / "Make Tesla my default." | Remembered on the owner's next calls |
@@ -79,6 +81,16 @@ Anyone can also just say **"Show me"**: the same call then plays an alert, with 
 - **Confirm before write.** The model can only *propose* an alert. It is saved only after the caller says yes
   in a later turn, and the server enforces that. The server also checks its own words: a yes counts only if the change was
   really named. If the model prepared an alert but asked "Want the news?", nothing is saved and the change is read out first.
+- **Every number is checked before it is spoken.** The prompt asks the model to use only numbers from tools; this makes sure. Between
+  the model and the phone, each price and percent is compared with what the tools returned on this call and with today's simulated
+  market: the right stock, the right direction, the right amount. A wrong one is never sent. The caller hears the right sentence
+  instead, and a change that was read back wrongly is said again in full before a yes can count. Only the words that lead up to a
+  number wait for it, so answers start as fast as before. All 112 answers with numbers that the real model gave on test calls pass
+  word for word, and changing any single number in them is caught ([design](docs/design-checked-numbers.md), `app/agent/numbers.py`).
+- **"Did you just call me?"** Safe words prove a call that we place. This is the other direction: someone who got a suspicious call
+  dials the number they know and asks. The true answer is told only if the caller ID can't be faked (STIR/SHAKEN level A, or a code or
+  PIN typed on this call). Everyone else hears the same words whether we called or not, so nobody can find out who gets our calls.
+- **"What can you do?"** Three exact phrases that work, chosen by what this caller hasn't tried. A test runs every suggestion.
 - **Keypad answers.** After "Should I save that?", pressing 1 means yes and 2 means no. A key press is
   handled as that turn's answer, so the same consent rules apply as for a spoken yes. Useful in a noisy
   place or when speech recognition mishears.
@@ -268,6 +280,8 @@ stateDiagram-v2
 | Tricking someone out of a texted code | A phone gets at most one text a minute and three a day, each ending with Twilio's warning not to share the code. A code works only on the call that asked for it, and allows at most two alert calls a day for a week; pressing 9 ends them |
 | Writing one number in several ways to get several shares of a limit | Every number is reduced to one spelling before it is counted, compared or dialed. Found by `tests/test_fuzz_calls.py`, which plays random callers and a hostile model against the call logic and checks after every step that no secret is said, nobody unverified is texted or called, and the owner's alerts don't change |
 | A scammer who pretends to be this agent | Safe words that only our own calls know. Someone who calls in, even with your number as a faked caller ID, is told only that they are never given out this way |
+| The model says a wrong number, or reads back another change than the one it prepared | `app/agent/numbers.py` compares every price and percent with the data before it is sent, and a read-back with what would really be saved. A mismatch is replaced, never spoken |
+| Finding out who uses StockLens by asking "did you call me?" with a faked number | Without proof of the number the answer is always the same text. The proven answer says only when, never why |
 | Guessing the admin token, the judge code or the owner's PIN | A few tries, counted atomically so that guesses sent at the same moment all count: 20 tokens per address in 15 minutes, 5 judge codes per phone per day, 5 PINs per day |
 | A web page that adds its own fields to a browser call | Twilio signs those fields too, so a call from the browser page never has a phone number or a vouched-for caller ID, whatever it says, and a repeated field is refused |
 | Prompt injection via tools | The model never chooses whose data it touches: user identity is bound by the server. Headlines are marked as untrusted text. Tool inputs are validated with Pydantic. Each tool has a 3-second timeout. |
@@ -315,7 +329,7 @@ repository secrets).
 | `scripts/e2e_fake_phone.py` | Starts the real server and plays Twilio's part end to end: signed webhooks, the WebSocket, barge-in, consent, an alert call placed by the background watcher, lost-reply handling. No keys or network needed |
 | `scripts/ws_simulator.py` | Acts like Twilio ConversationRelay, so you can test conversations without a phone |
 | `scripts/gemini_smoke.py` | Checks your Gemini key and model, and prints the time to first token |
-| `scripts/attack_local.py` | Used by `./test.sh attack`. Starts a private copy with a pretend Twilio and attacks it 55 ways, including a language model under an attacker's control; lists what got through |
+| `scripts/attack_local.py` | Used by `./test.sh attack`. Starts a private copy with a pretend Twilio and attacks it 58 ways, including a language model under an attacker's control; lists what got through |
 | `scripts/thinking_check.py` | Used by `./test.sh thinking`. Compares Gemini thinking settings: time to first words, hidden reasoning, empty replies |
 | `scripts/call_me.py` | Asks the deployed server to call `OWNER_PHONE` |
 | `scripts/demo_alert.py NVDA -6.2` | Sets a market event and runs the watcher now, so the alert call arrives immediately |

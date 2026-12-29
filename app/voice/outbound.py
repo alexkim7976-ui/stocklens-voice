@@ -89,6 +89,8 @@ async def place_call(client, to: str, mode: str, context: dict | None = None,
         # Timeout or lost connection: the call may exist. Keep the job 'queued' so that if the
         # phone rings, answering works and the status callback closes it normally.
         log.warning("outbound create outcome unknown: %s", str(e)[:300])
+        await db.rate_record(to_num.rate_key("placed"))
         raise OutboundError(504, "twilio response lost; call may have been placed", maybe_placed=True)
+    await db.rate_record(to_num.rate_key("placed"))            # for "did you just call me?": a code and a time, no number
     log_event(log, "outbound_created", call=call.sid, mode=mode, to=to_num.masked)
     return call.sid

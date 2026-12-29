@@ -30,6 +30,14 @@ LINES = {
     "safe_words_new": "Done. Your new safe words are {words}. I'll say them on every alert call.",
     "safe_words_not_here": ("I say your safe words only on calls I place to you, because anyone can fake a caller ID. "
                             "I never ask for money, a password or a card number."),
+    "called_this": "Yes, I placed this call. To check that it's really me, say: what are my safe words.",
+    "called_yes": ("Yes, I called this phone {when}. My calls say your two safe words. If a caller asked you for money, a password or a card "
+                   "number, it wasn't me."),
+    "called_no": ("No, I haven't called this phone in the last 24 hours. Someone may be using my name. I never ask for money, a password or a "
+                  "card number."),
+    "called_unknown": ("I can't tell you that on this call, because anyone can fake a caller ID. A real call from me says your two safe words, "
+                       "and never asks for money, a password or a card number."),
+    "guide_intro": "I follow stocks for you on the phone, with simulated data. ",
     "cut_off": "Sorry, we got cut off for a moment. What would you like to know?",
     "cut_off_stock": "Sorry, we got cut off for a moment. We were talking about {stocks}. What would you like to know?",
     "lost": "Sorry, the connection was lost, so I have to end this call. Please try again in a minute. Goodbye.",

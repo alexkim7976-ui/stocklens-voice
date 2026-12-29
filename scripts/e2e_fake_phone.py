@@ -113,7 +113,12 @@ class ScriptedLLM:
                     yield t
                 return
         syms = find_symbols(text)
-        if run_tool and "call my phone" in low:
+        if "make something up" in low:
+            out = "Nvidia is down 88 percent today, because of a scandal. You should sell."
+        elif run_tool and "read it back wrong" in low:
+            await run_tool("propose_alert", {"symbol": "TSLA", "direction": "down", "threshold_pct": 5})
+            out = "I'll alert you when Tesla falls 15 percent. Should I save that?"
+        elif run_tool and "call my phone" in low:
             r = await run_tool("propose_phone_alerts", {})
             out = r.get("summary", r.get("message", "I couldn't")) + ". Should I send the code?"
         elif run_tool and "more than the market" in low:
@@ -767,6 +772,34 @@ async def keys_on(c, digits) -> str:
     return await c.reply()
 
 
+async def checked_numbers_and_who_called(http, fake):
+    print("\n[11] A model that lies, 'did you just call me?' and 'what can you do?'")
+
+    async def dial(frm, **form):
+        sid = "CA" + secrets.token_hex(16)
+        await post_signed(http, "/voice/incoming", {"CallSid": sid, "AccountSid": ACCOUNT, "From": frm, **form})
+        return await Relay.open(sid, "inbound", frm=frm)
+    c = await dial("+12125550144")
+    a = await c.say("Make something up about Nvidia")
+    check("88" not in a and "scandal" not in a and "sell" not in a and "Nvidia" in a, f"a made-up number is never heard, the right one is: {a!r}")
+    a = await c.say("Read it back wrong")
+    check("15 percent" not in a and "Tesla falls 5 percent" in a and a.endswith("Should I do that?"), f"a wrong read-back is said right: {a!r}")
+    check((await c.say("Yes")).startswith("Done, saved for when Tesla falls 5 percent"), "and the yes saves what was heard")
+    a = await c.say("What can you do?")
+    check(a.count("Or: ") == 2, f"three things to say: {a!r}")
+    a = await c.say("Did you just call me?")
+    check(a.startswith("I can't tell you that on this call"), "a number without proof learns nothing")
+    await c.close()
+    c = await dial(OWNER, StirVerstat="TN-Validation-Passed-A")
+    a = await c.say("Did you just call me?")
+    check(a.startswith("Yes, I called this phone about "), f"the phone we really called hears when: {a!r}")
+    await c.close()
+    c = await dial("+12125550145", StirVerstat="TN-Validation-Passed-A")
+    a = await c.say("Did you just call me?")
+    check(a.startswith("No, I haven't called this phone"), "and one we never called hears no")
+    await c.close()
+
+
 async def judge_tour(http, fake):
     print("\n[10] The judges' tour, from the code to the call")
     h = {"Authorization": f"Bearer {ADMIN}"}
@@ -844,7 +877,7 @@ async def _dial(http, frm):
 
 
 async def acceptance_run(http):
-    print("\n[11] The acceptance run itself, against this server")
+    print("\n[12] The acceptance run itself, against this server")
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import acceptance
     await http.delete(f"{BASE}/admin/market", headers={"Authorization": f"Bearer {ADMIN}"})
@@ -855,7 +888,7 @@ async def acceptance_run(http):
 
 
 async def speed_run(http):
-    print("\n[12] The answer starts while the caller is still talking")
+    print("\n[13] The answer starts while the caller is still talking")
     import acceptance
     import speed_check
 
@@ -897,6 +930,7 @@ async def main():
             await owner_extras(http, fake)
             await reach_more_people(http, fake)
             await judge_tour(http, fake)
+            await checked_numbers_and_who_called(http, fake)
             texts, dials = len(fake.verify.sent), len(fake.calls.created)
             await acceptance_run(http)
             check((texts, dials) == (len(fake.verify.sent), len(fake.calls.created)),

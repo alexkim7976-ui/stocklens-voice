@@ -113,14 +113,14 @@ def test_before_the_first_question(c, app):
 
 
 def test_said_in_the_middle_of_an_answer(on, app):  # noqa: F811
-    app.state.llm = FakeLLM(["Nvidia is ", "down ", "1.2% ", "today."], delay=0.2)
+    app.state.llm = FakeLLM(["Nvidia is ", "quite ", "calm ", "today."], delay=0.2)
     c = Call(on)
     c.ws.send_text(json.dumps({"type": "prompt", "voicePrompt": "How is Nvidia?", "last": True}))
     c.ws.receive_json()
     c.ws.send_text(json.dumps({"type": "interrupt", "utteranceUntilInterrupt": "Nvidia is"}))
     assert c.say("Hold on").endswith("when you're ready.")
     a = c.say("I'm back")
-    assert a == "Welcome back. Nvidia is down 1.2 percent today."
+    assert a == "Welcome back. Nvidia is quite calm today."
     c.end()
 
 

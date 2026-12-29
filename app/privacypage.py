@@ -19,6 +19,7 @@ async def privacy():
                                  "After \"hold on\", Twilio still hears the line, but this app sends nothing to Gemini until you are back. "
                                  "Both companies handle it under their own terms. This app keeps no recording and no transcript. If you call from the browser page, it shows you your own call as text while the call lasts, and nobody else can see it. Please don't share private information."),
         ("Your phone number", "Twilio sees it, as with any call. This app uses it to count calls per day, stored as a one-way code instead of the number. "
+                              "When we call a phone, the time is kept for two days under the same kind of code, so that \"did you just call me?\" has a true answer. "
                               "If a call drops, the stocks you asked about are kept under that code for a few minutes. During a call they are kept with the call, so it can go on after a break."),
         ("Alert calls", f"Your number is stored only if you type the code we text you, for at most {s.guest_alert_days} days. "
                         "Press 9 on an alert call, or say \"stop calling me\", and it is deleted at once with its alerts and safe words (two random words that prove our calls are real). With your number we also keep whether you want slow speech and when we last talked; both go with it. We keep a one-way code for 30 days so we remember not to call."),

@@ -7,6 +7,7 @@ from app.agent.confirm import describe
 from app.agent.router import plan
 from app.agent.speech import SpeechFilter, normalize
 from app.agent.tools import ToolContext, run_tool
+from tests.conftest import todays
 
 
 # ---------- ① speech normalization ----------
@@ -57,7 +58,7 @@ def test_prefetch_goes_into_the_prompt_and_skips_a_round_trip(client, app):
     class LLM:
         async def stream(self, system, history, run_tool=None):
             seen.append(system)
-            yield "Nvidia is at $132.66."
+            yield f"Nvidia is {todays('NVDA')[0]} today."
 
     class WS:
         async def send_text(self, t):
@@ -78,7 +79,7 @@ def test_prefetch_goes_into_the_prompt_and_skips_a_round_trip(client, app):
     s = asyncio.run(go())
     assert "Data already fetched" in seen[0] and "get_quote" in seen[0]
     assert "get_market_context" in seen[1] and "get_news" in seen[1]   # "it" -> NVDA
-    assert s.history[1].text == "Nvidia is at 132 dollars and 66 cents."
+    assert s.history[1].text == f"Nvidia is {todays('NVDA')[1]} today."
 
 
 # ---------- ④ alert states + owner-only calling ----------

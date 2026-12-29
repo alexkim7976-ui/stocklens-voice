@@ -34,6 +34,11 @@ def words(kind: str, d: dict) -> str | None:
     if kind == "confirmation":
         return {"committed": "The server itself heard a clear yes, so it went ahead",
                 "cancelled": "The server itself heard a no: nothing was saved"}.get(d["status"], "Nothing was saved")
+    if kind == "numbers":
+        if d["fixed"]:
+            return "A number didn't match the data: you heard the right one instead"
+        return "Checked 1 number against the data before saying it" if d["checked"] == 1 else \
+            f"Checked {d['checked']} numbers against the data before saying them"
     if kind == "slower":
         return "The voice itself is slower now" if d["on"] else "The voice is back to its normal speed"
     if kind == "plain_words":

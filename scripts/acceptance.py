@@ -279,6 +279,14 @@ async def after_the_call(r: Results, p: Phone, cfg: dict, env: dict, sid: str, f
     r.add("C5", "A browser caller is told to use a real phone for alert calls", "phone" in a and "?" not in a.split(".")[0], a)
     a = await c.say("How do I know it's really you?")
     r.add("C9", "Safe words are never told to someone who calls in", "only on calls I place" in a and "words are" not in a, a)
+    a = await c.say("Did you just call me?")
+    r.add("C23", "'Did you just call me?' tells nothing to a caller whose number can't be checked",
+          a.startswith("I can't tell you that on this call") and "ago" not in a, a)
+    a = await c.say("How is Nvidia doing today?")
+    if p.pass_:
+        lines = (await p.http.get(f"{p.base}/call/captions", headers={"X-Captions-Key": p.pass_["captions"]})).json()["lines"]
+        checks = [x["text"] for x in lines if x["who"] == "tech" and ("Checked" in x["text"] or "didn't match" in x["text"])]
+        r.add("C24", "Every price and percent is checked against the data before it is said", bool(checks), f"{a} / {checks[-1] if checks else '-'}")
     a = await c.say("Alert me if Tesla drops another 2 percent")
     r.add("C10", "'Another 2 percent' becomes a price, and is read back first",
           "Tesla" in a and "or less" in a and a.endswith("Should I save that?"), a)
@@ -341,6 +349,9 @@ async def after_the_call(r: Results, p: Phone, cfg: dict, env: dict, sid: str, f
     a, b = await c.say("When did it start moving?"), await c.say("When did it start moving?")
     r.add("C19", "'When did it start?' tells how the simulated day went, and the same story when asked again",
           a.startswith("In simulated data, Tesla") and a == b, a)
+    a, b = await c.say("What can you do?"), await c.say("What else?")
+    r.add("C22", "'What can you do?' gives three things to say, and 'What else?' gives others",
+          a.count("Or: ") == 2 and b.count("Or: ") == 2 and "Alert me if Tesla drops 5 percent" in a and a.split("Or: ")[1] not in b, a)
     for keys in ("0", "3", "3", "2"):
         await _keys(c, keys)
     saved = await _keys(c, "1")

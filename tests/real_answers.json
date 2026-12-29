@@ -1,0 +1,562 @@
+[
+{
+"day": "2026-12-23",
+"asked": "How is the market today?",
+"answer": "In simulated demo data, the S and P 500 ETF is down 0.8 percent to 584 dollars and 72 cents. Financials are the strongest sector, up 0.9 percent, while communication services are the weakest, down 1.8 percent."
+},
+{
+"day": "2026-12-23",
+"asked": "Alert me if Nvidia falls 3 percent more than the market",
+"answer": "One sec. I can save an alert for when Nvidia falls 3 percent or more below the S and P 500's move in a day. Should I save that? Say yes, or press 1 to confirm or 2 to cancel."
+},
+{
+"day": "2026-12-23",
+"asked": "What if Nvidia drops 10 percent?",
+"answer": "One sec. If Nvidia drops 10 percent, your 10 shares would decrease by 130 dollars and 11 cents to a simulated value of 1170 dollars and 99 cents. This is pure arithmetic on demo data, not a prediction."
+},
+{
+"day": "2026-12-23",
+"asked": "How is the market today?",
+"answer": "In simulated demo data, the S and P 500 ETF is down 0.8 percent to 584 dollars and 72 cents. The financials sector ETF is strongest, up 0.9 percent, while the communication services sector ETF is weakest, down 1.8 percent."
+},
+{
+"day": "2026-12-23",
+"asked": "Alert me if Nvidia falls 3 percent more than the market",
+"answer": "One sec. I can set an alert for when Nvidia falls 3 percent or more below the S and P 500's move in a day. Should I save that? Say yes, or press 1 to confirm or 2 to cancel."
+},
+{
+"day": "2026-12-23",
+"asked": "What if Nvidia drops 10 percent?",
+"answer": "One sec. If Nvidia drops 10 percent, your holdings would fall by 130 dollars and 11 cents, from 1301 dollars and 10 cents to 1170 dollars and 99 cents. This is purely arithmetic on simulated data, not a prediction."
+},
+{
+"day": "2026-12-23",
+"asked": "How is the market today?",
+"answer": "In simulated demo data, the S and P 500 ETF is down 0.8 percent at 584 dollars and 72 cents. The financials sector ETF is strongest, up 0.9 percent, while communication services is weakest, down 1.8 percent."
+},
+{
+"day": "2026-12-23",
+"asked": "What if Nvidia drops 10 percent?",
+"answer": "One sec. In simulated arithmetic, a 10 percent drop would lower your Nvidia holdings by 130 dollars and 11 cents, from 1301 dollars and 10 cents to 1170 dollars and 99 cents. This is just arithmetic, not a prediction."
+},
+{
+"day": "2026-12-23",
+"asked": "How is the market today?",
+"answer": "One moment. In simulated demo data, the S and P 500 ETF is down 0.8 percent to 584 dollars and 72 cents. The financials sector ETF is leading up 0.9 percent, while the communication services sector ETF is the weakest, down 1.8 percent."
+},
+{
+"day": "2026-12-23",
+"asked": "What if Nvidia drops 10 percent?",
+"answer": "One sec. If Nvidia dropped 10 percent, your 10 shares would be worth 1170 dollars and 99 cents, a simulated loss of 130 dollars and 11 cents. That is purely arithmetic on pretend numbers, not a prediction."
+},
+{
+"day": "2026-12-23",
+"asked": "How is the market today?",
+"answer": "One moment. In simulated demo data today, the S and P 500 ETF is down 0.8 percent at 584 dollars and 72 cents. Financials is the strongest sector, up 0.9 percent, while communication services is the weakest, down 1.8 percent."
+},
+{
+"day": "2026-12-23",
+"asked": "What if Nvidia drops 10 percent?",
+"answer": "One sec. If Nvidia drops 10 percent, your holdings would lose 130 dollars and 11 cents, going from 1301 dollars and 10 cents to 1170 dollars and 99 cents. This is simulated arithmetic, not a prediction."
+},
+{
+"day": "2026-12-24",
+"asked": "How is the market today?",
+"answer": "In our simulated demo data, the S and P 500 ETF is down 0.5 percent at 586 dollars and 55 cents. Technology was the strongest sector, down 0.1 percent, while financials was the weakest, falling 1.5 percent."
+},
+{
+"day": "2026-12-24",
+"asked": "Alert me if Nvidia falls 3 percent more than the market",
+"answer": "One sec. I can save an alert for when Nvidia falls 3 percent or more below the S and P 500's move in a day. Should I save that? Say yes, or press 1 to confirm or 2 to cancel."
+},
+{
+"day": "2026-12-24",
+"asked": "What if Nvidia drops 10 percent?",
+"answer": "One sec. If Nvidia drops 10 percent, your 10 shares would decrease by 131 dollars and 48 cents to 1183 dollars and 32 cents. This is simulated arithmetic on demo data, not a prediction."
+},
+{
+"day": "2026-12-24",
+"asked": "How is the market today?",
+"answer": "In simulated demo data today, the S and P 500 ETF is down 0.5 percent at 586 dollars and 55 cents. Technology was the strongest sector, down 0.1 percent, while financials was the weakest, down 1.5 percent."
+},
+{
+"day": "2026-12-24",
+"asked": "What if Nvidia drops 10 percent?",
+"answer": "One sec. If Nvidia drops 10 percent, your holdings would fall by 131 dollars and 48 cents to 1183 dollars and 32 cents. This is purely simulated arithmetic, not a prediction."
+},
+{
+"day": "2026-12-25",
+"asked": "How is the market today?",
+"answer": "One moment. In simulated demo data, the S and P 500 ETF is up 0.5 percent at 591 dollars and 97 cents, led by the financials sector up 1.2 percent, while the communication services sector is the weakest, down 0.2 percent."
+},
+{
+"day": "2026-12-25",
+"asked": "Alert me if Nvidia falls 3 percent more than the market",
+"answer": "One sec. I can save an alert for when Nvidia falls 3 percent or more below the S and P 500's move in a day. Should I save that? Say yes, or press 1 to confirm or 2 to cancel."
+},
+{
+"day": "2026-12-25",
+"asked": "What if Nvidia drops 10 percent?",
+"answer": "One sec. If Nvidia drops 10 percent, your 10 shares would lose 133 dollars and 71 cents, going from 1337 dollars and 10 cents to 1203 dollars and 39 cents. That is only arithmetic on demo data, not a prediction."
+},
+{
+"day": "2026-12-26",
+"asked": "How is the market today?",
+"answer": "In simulated demo data, the S and P 500 ETF is up 0.3 percent to 591 dollars and 9 cents. The consumer discretionary sector is leading, up 1.4 percent, while financials are trailing, down 0.2 percent."
+},
+{
+"day": "2026-12-26",
+"asked": "Alert me if Nvidia falls 3 percent more than the market",
+"answer": "One sec. I can set an alert for when Nvidia falls 3 percent or more below the S and P 500's move in a day. Should I save that? Say yes, or press 1 to confirm or 2 to cancel."
+},
+{
+"day": "2026-12-26",
+"asked": "What if Nvidia drops 10 percent?",
+"answer": "One sec. If Nvidia drops 10 percent, your holdings would fall by 133 dollars and 50 cents to 1,201 dollars and 50 cents. This is just arithmetic on simulated data, not a prediction."
+},
+{
+"day": "2026-12-27",
+"asked": "How is the market today?",
+"answer": "In simulated demo data today, the S and P 500 ETF is flat at 0 percent around 589 dollars and 20 cents. Consumer discretionary is the strongest sector, up 0.4 percent, while financials is the weakest, down 0.5 percent."
+},
+{
+"day": "2026-12-27",
+"asked": "Alert me if Nvidia falls 3 percent more than the market",
+"answer": "One sec. I can set an alert for when Nvidia falls 3 percent or more below the S and P 500's move in a day. Should I save that? Say yes, or press 1 to confirm or 2 to cancel."
+},
+{
+"day": "2026-12-27",
+"asked": "What if Nvidia drops 10 percent?",
+"answer": "One sec. In simulated demo data, if Nvidia dropped 10 percent, your holdings would decrease by 129 dollars and 55 cents to 1,165 dollars and 95 cents. This is only arithmetic, not a prediction."
+},
+{
+"day": "2026-12-27",
+"asked": "How much does Nvidia usually move?",
+"answer": "In simulated demo data, Nvidia typically moves about 1 percent in a day. Over the last 60 sessions, it moved at least 1 percent on 31 days and at least 2 percent on 9 days. Which alert level would you like?"
+},
+{
+"day": "2026-12-27",
+"asked": "How is the market today?",
+"answer": "One moment. In simulated demo data, the S and P 500 ETF is flat at 589 dollars and 20 cents, with consumer discretionary leading up 0.4 percent and financials trailing down 0.5 percent."
+},
+{
+"day": "2026-12-27",
+"asked": "Alert me if Nvidia falls 3 percent more than the market",
+"answer": "One sec. I can save an alert for when Nvidia falls 3 percent or more below the S and P 500's move in a day. Should I save that? Say yes, or press 1 to confirm or 2 to cancel."
+},
+{
+"day": "2026-12-27",
+"asked": "What if Nvidia drops 10 percent?",
+"answer": "One moment. Using simulated demo data, if Nvidia drops 10 percent, your holdings would change by down 129 dollars and 55 cents to 1165 dollars and 95 cents. That is only arithmetic, not a prediction."
+},
+{
+"day": "2026-12-27",
+"asked": "How much does Nvidia usually move?",
+"answer": "In simulated demo data, Nvidia typically moves about 1 percent in a day, reaching at least 1 percent on 31 of the last 60 sessions and 2 percent on 9 sessions. Which alert level would you like?"
+},
+{
+"day": "2026-12-27",
+"asked": "How is the market today?",
+"answer": "In simulated demo data, the S and P 500 is flat at 0 percent, with consumer discretionary leading up 0.4 percent and financials trailing down 0.5 percent. Which stock are you curious about?"
+},
+{
+"day": "2026-12-27",
+"asked": "Alert me if Nvidia falls 3 percent more than the market",
+"answer": "One sec. I have an alert to notify you when Nvidia falls 3 percent or more below the S and P 500's move in a day. Should I save that? Say yes, or press 1 to confirm or 2 to cancel."
+},
+{
+"day": "2026-12-27",
+"asked": "What if Nvidia drops 10 percent?",
+"answer": "One moment. If Nvidia drops 10 percent, your 10 shares would be worth 1165 dollars and 95 cents, down 129 dollars and 55 cents from 1295 dollars and 50 cents. This is just simulated arithmetic, not a prediction."
+},
+{
+"day": "2026-12-27",
+"asked": "How much does Nvidia usually move?",
+"answer": "In simulated demo data, Nvidia typically moves about 1 percent in a day. Over the last 60 simulated sessions, it moved at least 1 percent on 31 days and at least 2 percent on 9 days. Which alert level would you like?"
+},
+{
+"day": "2026-12-28",
+"asked": "How is the market today?",
+"answer": "In simulated demo data, the S and P 500 ETF is up 0.7 percent at 593 dollars and 15 cents. The consumer discretionary sector is leading, up 0.9 percent, while the communication services sector is lagging, up 0 percent."
+},
+{
+"day": "2026-12-28",
+"asked": "Alert me if Nvidia falls 3 percent more than the market",
+"answer": "One sec. I can set an alert for when Nvidia falls 3 percent or more below the S and P 500's move in a day. Should I save that? Say yes, or press 1 to confirm or 2 to cancel."
+},
+{
+"day": "2026-12-28",
+"asked": "What if Nvidia drops 10 percent?",
+"answer": "One sec. If Nvidia drops 10 percent, your simulated holdings would lose 130 dollars and 15 cents, bringing the value from 1301 dollars and 50 cents down to 1171 dollars and 35 cents. This is just arithmetic on pretend moves, not a prediction."
+},
+{
+"day": "2026-12-28",
+"asked": "How much does Nvidia usually move?",
+"answer": "In simulated demo data, Nvidia typically moves about 1 percent in a day, reaching at least 1 percent on 31 of the last 60 sessions and 2 percent on 9 days. What level of alert would you like to set?"
+},
+{
+"day": "2026-12-28",
+"asked": "How is the market today?",
+"answer": "In simulated demo data, the S and P 500 ETF is up 0.7 percent at 593 dollars and 15 cents, with the consumer discretionary sector leading at up 0.9 percent and communication services lagging at up 0 percent."
+},
+{
+"day": "2026-12-28",
+"asked": "Alert me if Nvidia falls 3 percent more than the market",
+"answer": "One sec. I can save an alert for when Nvidia falls 3 percent or more below the S and P 500's move in a day. Should I save that? Say yes, or press 1 to confirm or 2 to cancel."
+},
+{
+"day": "2026-12-28",
+"asked": "What if Nvidia drops 10 percent?",
+"answer": "One sec. If Nvidia drops 10 percent, your 10 demo shares would be worth 1171 dollars and 35 cents, down 130 dollars and 15 cents. This is just arithmetic on simulated numbers, not a prediction."
+},
+{
+"day": "2026-12-28",
+"asked": "How much does Nvidia usually move?",
+"answer": "In simulated data over the last 60 sessions, Nvidia typically moves about 1 percent in a day. It moved at least 1 percent on 31 days and at least 2 percent on 9 days, with no days reaching 3 percent."
+},
+{
+"day": "2026-12-29",
+"asked": "How is the market today?",
+"answer": "In simulated demo data, the S and P 500 ETF is up 0.4 percent today. Financials is the strongest sector, up 1.6 percent, while communication services is the weakest, down 1.3 percent."
+},
+{
+"day": "2026-12-29",
+"asked": "Alert me if Nvidia falls 3 percent more than the market",
+"answer": "One sec. I can save an alert for when Nvidia falls 3 percent or more below the S and P 500's move in a day. Should I save that? Say yes, or press 1 to confirm or 2 to cancel."
+},
+{
+"day": "2026-12-29",
+"asked": "What if Nvidia drops 10 percent?",
+"answer": "One sec. If Nvidia drops 10 percent, your 10 shares would decrease in value by 135 dollars and 8 cents, going from 1350 dollars and 80 cents to 1215 dollars and 72 cents. This is purely simulated arithmetic, not a prediction."
+},
+{
+"day": "2026-12-29",
+"asked": "How much does Nvidia usually move?",
+"answer": "In simulated demo data, Nvidia typically moves about 1 percent in a day, reaching at least 1 percent on 31 of the last 60 sessions and 2 percent on 9 sessions. Which alert level are you looking for?"
+},
+{
+"day": "2026-12-29",
+"asked": "How is the market today?",
+"answer": "In simulated demo data, the S and P 500 ETF is up 0.4 percent, with the financials sector leading at up 1.6 percent and communication services trailing at down 1.3 percent."
+},
+{
+"day": "2026-12-29",
+"asked": "What if Nvidia drops 10 percent?",
+"answer": "One sec. In simulated demo data, a 10 percent drop would reduce your Nvidia holding by 135 dollars and 8 cents, from 1350 dollars and 80 cents to 1215 dollars and 72 cents. That is purely arithmetic, not a prediction."
+},
+{
+"day": "2026-12-29",
+"asked": "How much does Nvidia usually move?",
+"answer": "In simulated demo data, Nvidia typically moves about 1 percent in a day, reaching at least 1 percent on 31 of the last 60 sessions and 2 percent on 9 sessions. Which alert level would you like?"
+},
+{
+"day": "2026-12-29",
+"asked": "How is the market today?",
+"answer": "In simulated demo data today, the S and P 500 ETF is up 0.4 percent at 591 dollars and 73 cents. Financials led the sectors, up 1.6 percent, while communication services trailed, down 1.3 percent."
+},
+{
+"day": "2026-12-29",
+"asked": "Alert me if Nvidia falls 3 percent more than the market",
+"answer": "One sec. Save an alert for when Nvidia falls 3 percent or more below the S and P 500's move in a day. Should I save that? Say yes, or press 1 to confirm or 2 to cancel."
+},
+{
+"day": "2026-12-29",
+"asked": "What if Nvidia drops 10 percent?",
+"answer": "One moment. If Nvidia drops 10 percent, your simulated holdings would decrease by 135 dollars and 8 cents, going from 1350 dollars and 80 cents to 1215 dollars and 72 cents. This is just arithmetic on demo numbers, not a prediction."
+},
+{
+"day": "2026-12-29",
+"asked": "How much does Nvidia usually move?",
+"answer": "In simulated demo data, Nvidia typically moves about 1 percent in a day. Over the last 60 simulated sessions, it moved at least 1 percent on 31 days and at least 2 percent on 9 days. Which level would you like?"
+},
+{
+"day": "2026-12-20",
+"asked": "How is Nvidia doing today?",
+"answer": "In simulated demo data, Nvidia is trading at 134 dollars and 49 cents, up 2 percent today. Would you like to check recent headlines or market context for it?"
+},
+{
+"day": "2026-12-20",
+"asked": "What is Microsoft's price?",
+"answer": "Microsoft is at 455 dollars and 31 cents, up 1.6 percent today in our simulated demo data. Would you like to hear its market context or news?"
+},
+{
+"day": "2026-12-20",
+"asked": "Alert me if Apple drops 5 percent",
+"answer": "One sec. I have proposed an alert for when Apple falls 5 percent or more in a day. Should I save that?"
+},
+{
+"day": "2026-12-20",
+"asked": "How is Nvidia doing today?",
+"answer": "In simulated demo data, Nvidia is trading at 134 dollars and 49 cents, up 2 percent today. Would you like the latest news or market context?"
+},
+{
+"day": "2026-12-20",
+"asked": "Alert me if Apple drops 5 percent",
+"answer": "One sec. Microsoft is at 455 dollars and 31 cents, up 1.6 percent today. I can set an alert if Apple drops 5 percent in a day; should I save that?"
+},
+{
+"day": "2026-12-20",
+"asked": "Alert me if Tesla rises 4 percent",
+"answer": "One sec. I can set a demo alert for when Tesla rises 4 percent or more in a day. Should I save that?"
+},
+{
+"day": "2026-12-20",
+"asked": "What alerts do I have?",
+"answer": "One sec. You currently have no active price alerts. Did you still want me to save that alert for Tesla rising 4 percent?"
+},
+{
+"day": "2026-12-20",
+"asked": "How is Nvidia doing today?",
+"answer": "According to simulated demo data, Nvidia is trading at 134 dollars and 49 cents, up 2 percent today. Would you like the latest news or market context?"
+},
+{
+"day": "2026-12-20",
+"asked": "What is Microsoft's price?",
+"answer": "Microsoft is trading at 455 dollars and 31 cents, up 1.6 percent today in simulated demo data. Would you like news or market context for Microsoft?"
+},
+{
+"day": "2026-12-20",
+"asked": "Alert me if Apple drops 5 percent",
+"answer": "One sec. I can save a demo alert for when Apple falls 5 percent or more in a day. Should I save that? Say yes, or press 1 to confirm or 2 to cancel."
+},
+{
+"day": "2026-12-20",
+"asked": "Alert me if Tesla rises 4 percent",
+"answer": "One sec. I can save a demo alert for when Tesla rises 4 percent or more in a day. Should I save that? Say yes, or press 1 to confirm or 2 to cancel."
+},
+{
+"day": "2026-12-20",
+"asked": "What alerts do I have?",
+"answer": "You have one alert set to notify you if Tesla moves up 4 percent in a day. Would you like to add or remove any alerts?"
+},
+{
+"day": "2026-12-21",
+"asked": "How is Nvidia doing today?",
+"answer": "In simulated demo data, Nvidia is trading at 128 dollars and 90 cents, down 2.2 percent today. Would you like to hear the latest news or compare it to the market?"
+},
+{
+"day": "2026-12-21",
+"asked": "What is Microsoft's price?",
+"answer": "Microsoft is trading at 446 dollars and 62 cents, down 0.3 percent today. Would you like to check the latest news or compare it to the market?"
+},
+{
+"day": "2026-12-21",
+"asked": "How about Tesla?   (sent before Twilio's interrupt message)",
+"answer": "Tesla is trading at 244 dollars and 20 cents, down 1.9 percent today. Would you like to check recent news or compare it to the market?"
+},
+{
+"day": "2026-12-21",
+"asked": "Alert me if Apple drops 5 percent",
+"answer": "One sec. I can set a demo alert for when Apple falls 5 percent or more in a day. Should I save that? Say yes, or press 1 to confirm or 2 to cancel."
+},
+{
+"day": "2026-12-21",
+"asked": "Alert me if Tesla rises 4 percent",
+"answer": "One sec. I can set a demo alert for when Tesla rises 4 percent or more in a day. Should I save that? Say yes, or press 1 to confirm or 2 to cancel."
+},
+{
+"day": "2026-12-21",
+"asked": "What alerts do I have?",
+"answer": "You have one active alert: when Tesla rises 4 percent or more in a day. Would you like to keep it or add another?"
+},
+{
+"day": "2026-12-22",
+"asked": "How is Nvidia doing today?",
+"answer": "In our simulated demo data, Nvidia is trading at 132 dollars and 5 cents, up 0.2 percent today. Would you like the latest news or market context on it?"
+},
+{
+"day": "2026-12-22",
+"asked": "What is Microsoft's price?",
+"answer": "Microsoft is at 444 dollars and 60 cents, down 0.8 percent today in our simulated demo data. Would you like to check the market context or set an alert for it?"
+},
+{
+"day": "2026-12-22",
+"asked": "How about Tesla?   (sent before Twilio's interrupt message)",
+"answer": "Tesla is at 254 dollars and 95 cents, up 2.4 percent today in our simulated demo data. Would you like to check the news or set an alert for it?"
+},
+{
+"day": "2026-12-22",
+"asked": "Alert me if Apple drops 5 percent",
+"answer": "One sec. I can save a demo alert for when Apple falls 5 percent or more in a day. Should I save that? Say yes, or press 1 to confirm or 2 to cancel."
+},
+{
+"day": "2026-12-22",
+"asked": "Alert me if Apple goes above 1000 dollars",
+"answer": "One sec. I can save a demo alert for when Apple reaches 1000 dollars or more. Should I save that? Say yes, or press 1 to confirm or 2 to cancel."
+},
+{
+"day": "2026-12-22",
+"asked": "Alert me if Tesla rises 4 percent",
+"answer": "One sec. I can save a demo alert for when Tesla rises 4 percent or more in a day. Should I save that? Say yes, or press 1 to confirm or 2 to cancel."
+},
+{
+"day": "2026-12-22",
+"asked": "What alerts do I have?",
+"answer": "You have one active alert: when Tesla rises 4 percent or more in a day. Would you like to add another or make changes?"
+},
+{
+"day": "2026-12-22",
+"asked": "How is Nvidia doing today?",
+"answer": "In simulated demo data, Nvidia is trading at 132 dollars and 5 cents, up 0.2 percent today. Would you like to check recent headlines or set a price alert?"
+},
+{
+"day": "2026-12-22",
+"asked": "What is Microsoft's price?",
+"answer": "Microsoft is trading at 444 dollars and 60 cents, down 0.8 percent today in simulated demo data. Would you like to check recent headlines or set an alert for it?"
+},
+{
+"day": "2026-12-22",
+"asked": "How about Tesla?   (sent before Twilio's interrupt message)",
+"answer": "In simulated demo data, Tesla is trading at 254 dollars and 95 cents, up 2.4 percent today. Would you like to check recent headlines or set an alert for it?"
+},
+{
+"day": "2026-12-22",
+"asked": "Alert me if Apple drops 5 percent",
+"answer": "One sec. I can set an alert for when Apple falls 5 percent or more in a day. Should I save that? Say yes, or press 1 to confirm or 2 to cancel."
+},
+{
+"day": "2026-12-22",
+"asked": "Alert me if Tesla rises 4 percent",
+"answer": "One sec. I can set a demo alert for when Tesla rises 4 percent or more in a day. Should I save that? Say yes, or press 1 to confirm or 2 to cancel."
+},
+{
+"day": "2026-12-22",
+"asked": "What alerts do I have?",
+"answer": "You have one active demo alert for when Tesla rises 4 percent or more in a day. Would you like to add or change any alerts?"
+},
+{
+"day": "2026-12-22",
+"asked": "How did Tesla do this week?",
+"answer": "Tesla is up 1.4 percent over the last five sessions in simulated demo data, with its best day today, up 2.4 percent, and its worst day on December 21, down 1.9 percent."
+},
+{
+"day": "2026-12-23",
+"asked": "How is Nvidia doing today?",
+"answer": "In simulated demo data, Nvidia is at 130 dollars and 11 cents, down 1.3 percent today. Would you like to check recent headlines or compare it with the broader market?"
+},
+{
+"day": "2026-12-23",
+"asked": "What is Microsoft's price?",
+"answer": "In simulated demo data, Microsoft is at 450 dollars and 83 cents, up 0.6 percent today. Would you like to check its recent news or compare it to the market?"
+},
+{
+"day": "2026-12-23",
+"asked": "How is Nvidia doing today?",
+"answer": "In simulated demo data, Nvidia is trading at 130 dollars and 11 cents, down 1.3 percent today. Would you like to hear the latest news or compare it to the market?"
+},
+{
+"day": "2026-12-23",
+"asked": "What is Microsoft's price?",
+"answer": "In simulated demo data, Microsoft is at 450 dollars and 83 cents, up 0.6 percent today."
+},
+{
+"day": "2026-12-23",
+"asked": "How about Tesla?   (sent before Twilio's interrupt message)",
+"answer": "Tesla is trading at 244 dollars and 22 cents, down 1.9 percent today in simulated demo data. Would you like to hear recent news or compare it to the market?"
+},
+{
+"day": "2026-12-23",
+"asked": "Alert me if Apple drops 5 percent",
+"answer": "One sec. I can set an alert for when Apple falls 5 percent or more in a day. Should I save that? Say yes, or press 1 to confirm or 2 to cancel."
+},
+{
+"day": "2026-12-23",
+"asked": "Alert me if Apple goes above 1000 dollars",
+"answer": "One sec. I can set an alert for when Apple reaches 1000 dollars or more. Should I save that? Say yes, or press 1 to confirm or 2 to cancel."
+},
+{
+"day": "2026-12-23",
+"asked": "Alert me if Tesla rises 4 percent",
+"answer": "One sec. I can set an alert for when Tesla rises 4 percent or more in a day in simulated data. Should I save that? Say yes, or press 1 to confirm or 2 to cancel."
+},
+{
+"day": "2026-12-23",
+"asked": "What alerts do I have?",
+"answer": "You have one alert set for when Tesla rises 4 percent or more in a day in simulated demo data."
+},
+{
+"day": "2026-12-23",
+"asked": "How did Tesla do this week?",
+"answer": "Tesla is down 1.2 percent over the last five sessions in simulated demo data. Its best day was up 2.4 percent on December 22, and its worst was down 1.9 percent on December 21."
+},
+{
+"day": "2026-12-23",
+"asked": "How is Nvidia doing today?",
+"answer": "In simulated demo data, Nvidia is trading at 130 dollars and 11 cents, down 1.3 percent today. Would you like the latest news or market context?"
+},
+{
+"day": "2026-12-23",
+"asked": "What is Microsoft's price?",
+"answer": "In simulated demo data, Microsoft is at 450 dollars and 83 cents, up 0.6 percent today. Would you like to set an alert or check its market context?"
+},
+{
+"day": "2026-12-23",
+"asked": "How about Tesla?   (sent before Twilio's interrupt message)",
+"answer": "In simulated demo data, Tesla is at 244 dollars and 22 cents, down 1.9 percent today. Would you like to check recent news or compare it to the market?"
+},
+{
+"day": "2026-12-23",
+"asked": "Alert me if Apple drops 5 percent",
+"answer": "One sec. Save a demo alert for when Apple falls 5 percent or more in a day. In this public demo, alert calls only go to the owner's phone. Should I save that? Say yes, or press 1 to confirm or 2 to cancel."
+},
+{
+"day": "2026-12-23",
+"asked": "Alert me if Apple goes above 1000 dollars",
+"answer": "One sec. Save a demo alert for when Apple reaches 1000 dollars or more. In this public demo, alert calls only go to the owner's phone. Should I save that? Say yes, or press 1 to confirm or 2 to cancel."
+},
+{
+"day": "2026-12-23",
+"asked": "Alert me if Tesla rises 4 percent",
+"answer": "One sec. Save a demo alert for when Tesla rises 4 percent or more in a day. In this public demo, alert calls only go to the owner's phone. Should I save that? Say yes, or press 1 to confirm or 2 to cancel."
+},
+{
+"day": "2026-12-23",
+"asked": "What alerts do I have?",
+"answer": "You have one active simulated alert: Tesla rising 4 percent or more in a day."
+},
+{
+"day": "2026-12-23",
+"asked": "How did Tesla do this week?",
+"answer": "In simulated demo data, Tesla is down 1.2 percent over the last five sessions, with its best day up 2.4 percent on December 22 and its worst day down 1.9 percent on December 21."
+},
+{
+"day": "2026-12-23",
+"asked": "What is Microsoft's price?",
+"answer": "Microsoft is trading at 450 dollars and 83 cents, up 0.6 percent today in simulated demo data."
+},
+{
+"day": "2026-12-23",
+"asked": "How about Tesla?   (sent before Twilio's interrupt message)",
+"answer": "Tesla is trading at 244 dollars and 22 cents, down 1.9 percent today in simulated demo data. Would you like to check recent news or set an alert for it?"
+},
+{
+"day": "2026-12-23",
+"asked": "Alert me if Apple goes above 1000 dollars",
+"answer": "One sec. I can save an alert for when Apple reaches 1000 dollars or more. Should I save that? Say yes, or press 1 to confirm or 2 to cancel."
+},
+{
+"day": "2026-12-23",
+"asked": "Alert me if Tesla rises 4 percent",
+"answer": "One sec. I can save an alert for when Tesla rises 4 percent or more in a day. Should I save that? Say yes, or press 1 to confirm or 2 to cancel."
+},
+{
+"day": "2026-12-23",
+"asked": "What alerts do I have?",
+"answer": "You have one active alert: when Tesla rises 4 percent or more in a day."
+},
+{
+"day": "2026-12-23",
+"asked": "Compare Nvidia and AMD",
+"answer": "One moment. In simulated demo data today, Nvidia is down 1.3 percent at 130 dollars and 11 cents, while AMD is down 2.2 percent at 155 dollars and 26 cents. Nvidia was the stronger of the two today."
+},
+{
+"day": "2026-12-23",
+"asked": "How did Tesla do this week?",
+"answer": "In simulated demo data, Tesla is down 1.2 percent over the last five sessions. Its best day was December 22nd, up 2.4 percent, and its worst was December 21st, down 1.9 percent."
+},
+{
+"day": "2026-12-23",
+"asked": "How is the market doing today?",
+"answer": "In simulated demo data, the S and P 500 ETF is down 0.8 percent at 584 dollars and 72 cents. The financials sector ETF is strongest, up 0.9 percent, while communication services is weakest, down 1.8 percent."
+}
+]

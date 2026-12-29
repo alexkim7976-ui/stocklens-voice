@@ -34,7 +34,7 @@ class LLM:
                 yield f"nvidia{i} "
                 await asyncio.sleep(0.005)
         else:
-            yield "Apple is at 209 dollars."
+            yield "Apple is doing fine."
 
 
 async def _session():
@@ -62,11 +62,11 @@ def test_interrupt_after_the_new_prompt_does_not_cancel_the_new_reply():
         return s, sock, mark
 
     s, sock, mark = asyncio.run(go())
-    assert _spoken(sock, mark).strip() == "Apple is at 209 dollars."
+    assert _spoken(sock, mark).strip() == "Apple is doing fine."
     assert s.interrupts == 1
     roles = [(t.role, t.text) for t in s.history]
     assert roles[1] == ("assistant", "nvidia0 nvidia1 nvidia2 (interrupted by caller)")   # what was heard
-    assert roles[2] == ("user", "How about Apple?") and roles[3] == ("assistant", "Apple is at 209 dollars.")
+    assert roles[2] == ("user", "How about Apple?") and roles[3] == ("assistant", "Apple is doing fine.")
 
 
 def test_late_interrupt_while_the_old_reply_is_still_generating():
@@ -85,7 +85,7 @@ def test_late_interrupt_while_the_old_reply_is_still_generating():
 
     s, sock, mark = asyncio.run(go())
     spoken = _spoken(sock, mark)
-    assert "Apple is at 209 dollars." in spoken and "nvidia39" not in spoken
+    assert "Apple is doing fine." in spoken and "nvidia39" not in spoken
 
 
 def test_interrupt_first_then_prompt_still_works():
@@ -102,7 +102,7 @@ def test_interrupt_first_then_prompt_still_works():
         return s, sock, mark
 
     s, sock, mark = asyncio.run(go())
-    assert _spoken(sock, mark).strip() == "Apple is at 209 dollars."
+    assert _spoken(sock, mark).strip() == "Apple is doing fine."
 
 
 def test_interrupt_during_the_new_reply_still_cuts_it_off():

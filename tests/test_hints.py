@@ -21,7 +21,7 @@ from tests.test_verified_guests import Call
 @pytest.fixture
 def h(monkeypatch, on, app):  # noqa: F811
     monkeypatch.setattr(get_settings(), "dynamic_hints", True)
-    app.state.llm = FakeLLM(["Tesla is up 2.5% today. Want the headlines?"])
+    app.state.llm = FakeLLM(["Tesla is moving up today. Want the headlines?"])
     return Call(on)
 
 
@@ -111,7 +111,7 @@ def test_a_refusal_ends_the_trying_and_nothing_else(h, words):
     sent(h, "How is Tesla?")
     refuse(h, words)
     said, got = sent(h, "How is Apple?")
-    assert got == [] and said.startswith("Tesla is up") and not SESSIONS[h.sid].ending
+    assert got == [] and said.startswith("Tesla is moving up") and not SESSIONS[h.sid].ending
 
 
 def test_a_refused_list_is_not_taken_for_a_refused_voice(h):

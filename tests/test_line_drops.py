@@ -113,14 +113,14 @@ def test_the_call_goes_on_where_it_was(client, app, code):
 
 
 def test_nothing_is_said_twice_and_nothing_is_lost(client, app):
-    app.state.llm = FakeLLM(["One ", "two ", "three."], delay=0.25)
+    app.state.llm = FakeLLM(["First ", "second ", "third."], delay=0.25)
     c = Line(client)
     c.send(type="prompt", voicePrompt="Count", last=True)
     first = c.ws.receive_json()["token"]
     c.drop()
     time.sleep(1.0)                                   # the answer goes on while nobody is connected
     c.back()
-    assert (first + c.reply()).split() == ["One", "two", "three."]
+    assert (first + c.reply()).split() == ["First", "second", "third."]
 
 
 def test_an_open_question_is_still_open(client, app):

@@ -24,7 +24,7 @@ def tidy(client):
         c.end()
 
 
-def start(web, app, chunks=("Nvidia is ", "up 1.2% today.")):  # noqa: F811
+def start(web, app, chunks=("Nvidia is ", "growing.")):  # noqa: F811
     app.state.llm = FakeLLM(list(chunks))
     t = token(web)
     c = Call(web, frm="client:" + identity(t))
@@ -49,7 +49,7 @@ def test_one_question_shows_the_lookup_and_the_speed_in_order(web, app):  # noqa
     assert who[i:] == ["caller", "tech", "tech", "agent"], got
     assert re.fullmatch(r"Looked up the price, the market and the headlines in \d+ ms", got[i + 1]["text"]), got[i + 1]
     assert got[i + 2]["text"].startswith("The answer started ")
-    assert got[i + 3]["text"].strip() == "Nvidia is up 1.2 percent today."          # still one line
+    assert got[i + 3]["text"].strip() == "Nvidia is growing."          # still one line
     c.end()
 
 

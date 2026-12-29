@@ -208,6 +208,10 @@ def _words_only(text: str | None) -> str:
     return re.sub(r"\s+", " ", re.sub(r"[^a-z' ]", " ", (text or "").lower().replace("’", "'"))).strip()
 
 
+def _words_only_and_numbers(text: str | None) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9' ]", " ", (text or "").lower().replace("’", "'"))).strip()
+
+
 def classify_hold(text: str | None) -> bool:
     """"Hold on a second", and nothing else: "hold on, how is Tesla?" is a question."""
     t = _words_only(text)
@@ -317,6 +321,44 @@ def classify_safe_words(text: str | None) -> str | None:
     """"What are my safe words?" / "How do I know it's really you?" -> "ask"; "change my safe words" -> "change"."""
     t = re.sub(r"\s+", " ", re.sub(r"[^a-z' ]", " ", (text or "").lower())).strip()
     return "change" if _SAFE_CHANGE.search(t) else "ask" if _SAFE_ASK.search(t) else None
+
+
+_POLITE = r"(?:(?:sorry|um|uh|oh|hey|hi|hello|okay|ok|so|yes|please|and|well|can you tell me|could you tell me|i want to know|quick question) )*"
+_WHEN_CALLED = (r"(?: (?:just|now|just now|today|earlier|again|before|recently|yesterday|this morning|tonight|please|real|really|"
+                r"(?:a|one|two|five|ten|\d{1,2}|a few|a couple of) (?:second|minute|moment|hour|while)s? ago|"
+                r"(?:or )?(?:was|is) (?:it|that|this)(?: really)?(?: (?:a |an )?(?:you|real|scam|scammer|fake|fraud|stocklens))?))*")
+_CALLED_ME = re.compile(
+    _POLITE + r"(?:did (?:you|stocklens|this number|you guys|somebody|someone) (?:just |really |actually |ever |try to )*(?:call|ring|phone|dial) "
+    r"(?:me|us|my (?:phone|number|cell)|this (?:phone|number))|"
+    r"(?:was|is) (?:that|it|this) (?:just |really |actually )?(?:you|stocklens)(?: who)?(?: just)?(?: (?:called|calling|rang|phoned)(?: me)?)?(?<!is this you)(?<!is it you)(?<!is that you)|"
+    r"(?:is|was) this the number that (?:just )?called me|(?:why did you|who|why are you|who just) call(?:ed|ing)? me|"
+    r"(?:was|is) (?:that|the|this) (?:phone )?call(?: (?:i|that i) (?:just )?(?:got|had|received|missed))? (?:from (?:you|stocklens)|real|a scam|fake|really you)|"
+    r"(?:i|we)(?: have| have just| just|'ve just|'ve)? (?:got|gotten|had|received|missed) (?:a|this|your|another) (?:strange |weird |suspicious |odd )?(?:phone )?call"
+    r"(?: from (?:you|stocklens|this number|(?:someone|somebody)(?: (?:claiming to be|saying (?:they|he|she) (?:was|were|is|are)|pretending to be) stocklens(?: voice)?)?))?|"
+    r"did i miss a (?:phone )?call(?: from (?:you|stocklens|this number))?|"
+    r"(?:someone|somebody) (?:just )?called me (?:and said|saying|claiming) (?:they|he|she|it|to be)? ?(?:was |were |is |are |be )?stocklens(?: voice)?"
+    r")" + _WHEN_CALLED)
+
+
+def classify_called_me(text: str | None) -> bool:
+    """"Did you just call me?": was a call they got really ours? The whole utterance."""
+    return bool(_CALLED_ME.fullmatch(_words_only_and_numbers(text)))
+
+
+_HELP_MORE = r"what else(?: (?:can|could|should) (?:you|i) (?:do|say|ask|try)| is there| do you do)?|(?:anything|something) else(?: (?:i|you) can (?:try|say|ask|do))|" \
+             r"what(?:'s| is)? (?:next|now)|(?:some |a few )?(?:more|other) (?:examples|ideas|suggestions|options)|(?:tell|give) me more (?:examples|ideas|options)"
+_HELP = re.compile(
+    _POLITE + rf"(?:(?P<more>{_HELP_MORE})|what (?:can|could|should|do) (?:you|i|it|this) (?:do|say|ask|try)(?: you)?|"
+    r"(?:i need )?help(?: me)?|(?:give me|tell me|do you have|any|show me) (?:some |a few |an )?(?:examples?|ideas?|suggestions?|options)|"
+    r"how (?:does|do) (?:this|it|i use (?:this|you|it))(?: work)?|(?:what is|what's) (?:this|stocklens|stocklens voice)(?: for| about)?|who (?:are|is) (?:you|this)|what are you|"
+    r"(?:i (?:don't|do not) know|i'm not sure) what to (?:say|ask|do|try)|what are (?:my|the) options)"
+    r"(?: (?:please|now|here|then|thanks|exactly|on this call|with this|for me|about))*")
+
+
+def classify_help(text: str | None) -> str | None:
+    """"What can you do?" -> "ask"; "what else?" -> "more"."""
+    m = _HELP.fullmatch(_words_only(text))
+    return None if m is None else "more" if m["more"] else "ask"
 
 
 _CATCH_UP = re.compile(

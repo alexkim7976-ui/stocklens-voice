@@ -26,6 +26,7 @@ from app.agent.glossary import asked_term, lookup
 from app.agent.llm import FILLER, LLM, ON_BACKUP, Turn
 from app.agent.prompt import build_system_prompt
 from app.agent.i18n import line
+from app.agent.numbers import Facts, NumberGuard
 from app.agent.speech import SpeechFilter, clean
 from app import behind, db, fiction, judges, live, safewords
 from app.agent import confirm
@@ -37,7 +38,7 @@ from app.agent.tools import (DEMO_EVENT_S, MAX_ALERTS, MAX_HOLDINGS, MAX_WATCHLI
 from app.config import get_settings
 from app.logutil import log_event
 from app.privacy import CallerWords, PhoneNumber
-from app.voice import hints
+from app.voice import guide, hints
 from app.voice.draft import Draft, same_words
 from app.voice.twiml import stt_hints
 from app.worker.alert_watcher import alert_greeting, missed_summary, quiet_for_phone
@@ -186,6 +187,15 @@ def _alert_words(a: dict) -> str:
                             "versus": "market" if a["kind"] == "relative" else None})
 
 
+def _how_long_ago(seconds: float) -> str:
+    if seconds < 90:
+        return "about a minute ago"
+    if seconds < 55 * 60:
+        return f"about {round(seconds / 60)} minutes ago"
+    hours = max(1, round(seconds / 3600))
+    return "about an hour ago" if hours == 1 else f"about {hours} hours ago"
+
+
 def speech_seconds(text: str) -> float:
     """Roughly how long the text takes to say, for when Twilio's speaker events don't arrive."""
     return len(text.split()) / 2.5
@@ -232,6 +242,7 @@ class CallSession:
         self.end_reason = "caller_hangup"
         self.last_user_text = CallerWords("")
         self.interrupted_turns: set[int] = set()
+        self.facts = Facts(lambda: self.tool_ctx.scenario if self.tool_ctx else {})      # what the model's numbers are checked against
         self.proposal: tuple[int, str] | None = None               # the turn that proposed a change, and the change in words
         self.answered: tuple[str, float, int, int] | None = None   # the last yes or no: when, in which turn, answered by which reply
         self.closed_turn = 0                                       # the last turn that saved or dropped a change
@@ -262,6 +273,8 @@ class CallSession:
         self.drafts, self.turn_drafts = 0, 0
         self.hints, self.hints_sent, self.can_hint = stt_hints(), 0.0, True      # what the recognizer was told to expect
         self.lost = 0                          # answers in a row that said "I didn't catch that"
+        self.guided, self.tried, self.offered = False, set(), set()      # "what can you do?": what they tried, what was suggested
+        self.new_step, self.tip, self.tips = False, "", 0
         self.repeats = 0                       # times in a row the caller asked to hear it again
         self.menu: dict[str, str | tuple] = {}     # what each key stands for, for the very next answer
         self.menu_text = ""
@@ -283,8 +296,12 @@ class CallSession:
         self.speaking_since: float | None = None
         self.quiet_since = time.monotonic() + speech_seconds(self.last_reply)   # may be in the future
         self.tool_ctx = (ToolContext(user_id=user_id, call_sid=call_sid, current_turn=lambda: self.turns,
-                                     can_call=can_call, is_owner=is_owner, phone_blocker=self._phone_blocker, current_text=lambda: self.last_user_text.text)
+                                     can_call=can_call, is_owner=is_owner, phone_blocker=self._phone_blocker, current_text=lambda: self.last_user_text.text,
+                                     facts=self.facts)
                          if user_id is not None else None)
+        self.facts.heard(said)
+        for a in self.alerts:
+            self.facts.alert(a)
 
     async def _guarded_tool(self, ctx: ToolContext, gen: int, name: str, args: dict) -> dict:
         """A reply cancelled by an interrupt or a newer prompt may still reach a tool call if
@@ -413,7 +430,11 @@ class CallSession:
         if await self._same_answer_again(text):
             return
         live.caller(self.call_sid, self._without_private(text, "(hidden)"))
+        tip, self.tip = self.tip, ""
+        if tip and confirm.classify(text) == "yes":            # "Next, try: ...": then do that
+            text = tip
         text = fiction.from_fiction(text)
+        self._note_step(text)
         menu, self.menu = self.menu, {}
         if menu and (confirm.classify_hold(text) or confirm.classify_repeat(text) or confirm.classify_speed(text)):
             self.menu, by_key = menu, True                     # the same menu is read out again, so its keys still count
@@ -454,6 +475,12 @@ class CallSession:
         if self.alerts and (minutes := confirm.classify_call_later(text)) is not None:
             await self._call_later(minutes)
             return
+        if confirm.classify_called_me(text):
+            await self._called_me()
+            return
+        if (more := confirm.classify_help(text)) is not None:
+            await self._guide(more == "more")
+            return
         if (wish := confirm.classify_safe_words(text)) is not None and self.user_id is not None:
             await self._safe_words(wish)
             return
@@ -490,6 +517,7 @@ class CallSession:
             return
         self._add("user", text)
         self.last_user_text = CallerWords(text)
+        self.facts.caller(text)
         self.event("caller_spoke", words=len(text.split()), turn=self.turns)
         gen = self.generation
         self.answered = (answer, time.monotonic(), self.turns, gen) if (answer := confirm.classify(text)) else None
@@ -800,6 +828,70 @@ class CallSession:
         await self._interrupt_with(line("safe_words_new" if wish == "change" else "safe_words_proof").format(words=words),
                                    remember=SAFE_WORDS_SAID)
 
+    async def _close_question(self) -> str:
+        """Before an answer to something else: a yes after it must not mean the change that was waiting."""
+        if self.user_id is None or await db.pending_operation(self.user_id, self.call_sid) is None:
+            return ""
+        await db.cancel_open_operations(self.call_sid)
+        return line("keys_unsaved")
+
+    async def _called_me(self) -> None:
+        """"Did you just call me?" The truth goes only to a number that can't be faked. Everybody else gets the same words
+        whether we called or not, or a stranger could find out who gets our calls."""
+        lead = await self._close_question()
+        if self.mode in (*OPENINGS, "outbound_test"):
+            await self._interrupt_with(lead + line("called_this"))
+            return
+        told = self.caller.identifies_one_caller and (self.attested or self.verified_owner or self.verified_guest)
+        self.event("called_me", told=told)
+        if not told:
+            await self._interrupt_with(lead + line("called_unknown"))
+            return
+        at = await db.last_placed(self.caller.rate_key("placed"), DAY)
+        await self._interrupt_with(lead + (line("called_no") if at is None else line("called_yes").format(when=_how_long_ago(time.time() - at))))
+
+    def _note_step(self, text: str) -> None:
+        step = guide.step_of(text)
+        self.new_step = step is not None and step not in self.tried
+        if step is not None:
+            self.tried.add(step)
+
+    async def _steps(self) -> list[str]:
+        """What makes sense to suggest on this call."""
+        if self.mode in ("alert", "guest_alert") and self.alerts:
+            return list(guide.ON_AN_ALERT)
+        if self.tool_ctx is not None and self.tool_ctx.is_owner:
+            return list(guide.OWNER)
+        no = set() if self._can_show() and not self.verified_guest else {"show"}
+        if self.verified_guest or await self._phone_blocker() is not None:
+            no.add("phone")
+        return [s for s in guide.VISITOR if s not in no]
+
+    async def _guide(self, more: bool) -> None:
+        """"What can you do?" Three things to say, in words that work."""
+        lead, stock = await self._close_question(), self._topic()
+        keys = guide.choose(await self._steps(), self.tried, self.offered)
+        self.offered |= set(keys)
+        self.event("guide", more=more)
+        intro = "" if more or self.guided else line("guide_intro")
+        self.guided = True
+        await self._interrupt_with(lead + intro + guide.suggestions(keys, stock))
+
+    def _topic(self) -> str | None:
+        return next((s for s in self.recent_symbols if s in STOCKS), None)
+
+    async def _next_try(self, reply: str, turn: int) -> str:
+        """After they tried a suggestion: one more, if the answer leaves room for it. Not part of the answer."""
+        if (not (self.guided and self.new_step) or self.tips >= guide.TIPS_PER_CALL or self.uses_keys or self.code_entry or self.menu
+                or not reply.rstrip().endswith((".", "!")) or (self.proposal is not None and self.proposal[0] == turn)):
+            return ""
+        (key,) = guide.choose(await self._steps(), self.tried, set(), 1)
+        if key in self.tried:
+            return ""
+        self.new_step, self.tips, self.tip = False, self.tips + 1, guide.phrase(key, self._topic())
+        self.offered.add(key)
+        return f" Next, try: {self.tip}"
+
     async def _interrupt_with(self, text: str, remember: str | None = None) -> None:
         """A fixed line that replaces whatever is being said."""
         self.generation += 1
@@ -972,7 +1064,7 @@ class CallSession:
     def _become_owner(self, user_id: int) -> None:
         self.user_id = user_id
         self.tool_ctx = ToolContext(user_id=user_id, call_sid=self.call_sid, current_turn=lambda: self.turns,
-                                    can_call=True, is_owner=True, current_text=lambda: self.last_user_text.text)
+                                    can_call=True, is_owner=True, current_text=lambda: self.last_user_text.text, facts=self.facts)
         self.system += ("\nThe caller typed the owner's PIN: this is the owner. Their alerts are real and "
                         "will place calls to their phone.")
 
@@ -983,6 +1075,7 @@ class CallSession:
         self._emit(gen, spoken, False)
         self._emit(gen, self._keys_hint(spoken) if hint else "", True)
         self._add("assistant", remember or spoken)
+        self.facts.heard(spoken)
         self._spoke(spoken)
 
     # ---------------- a person, or voicemail? ----------------
@@ -1126,7 +1219,7 @@ class CallSession:
             # A bare yes or no may have been for somebody else, so it only brings the question back.
             await self._welcome_back()
             return False
-        if not (plan(fiction.from_fiction(text), []) or confirm.classify_opt_out(text)):
+        if not (plan(fiction.from_fiction(text), []) or confirm.classify_opt_out(text) or confirm.classify_called_me(text)):
             return False                                       # said in the room: not answered, shown or kept
         self._end_hold()
         return True
@@ -1358,7 +1451,7 @@ class CallSession:
                 or any(is_it(text) for is_it in (
                     confirm.classify_goodbye, confirm.classify_opt_out, confirm.classify_repeat, confirm.classify_judge,
                     confirm.classify_since_when, confirm.classify_show_me, confirm.classify_hold, confirm.classify_menu, confirm.classify_catch_up,
-                    confirm.classify_safe_words, confirm.classify_speed, confirm.classify_plain_words,
+                    confirm.classify_safe_words, confirm.classify_called_me, confirm.classify_help, confirm.classify_speed, confirm.classify_plain_words,
                     confirm.classify_call_later)))
 
     async def _start_draft(self, text: str, words: str) -> None:
@@ -1610,11 +1703,12 @@ class CallSession:
             self.streamed[gen] = "".join(sent)
             self._emit(gen, text, False)
 
-        def finish(spoken: str) -> None:
+        def finish(spoken: str, more: str = "") -> None:
             """A whole reply that the server already has."""
             emit(spoken)
-            self._emit(gen, self._keys_hint(spoken), True)
+            self._emit(gen, self._keys_hint(spoken) + more, True)
             self.reply_turn[gen] = self._add("assistant", spoken)
+            self.facts.heard(spoken)
             self._spoke(spoken)
 
         def apologize() -> None:
@@ -1632,9 +1726,11 @@ class CallSession:
                 or await self._since_when(text) \
                 or await self._catch_up(text)
             if direct is not None:
+                spoken = clean(direct)
+                more = await self._next_try(spoken, turn)
                 if gen != self.generation:
                     return
-                finish(clean(direct))
+                finish(spoken, more)
                 return
             system, facts = self._system_now(), None
             if self.tool_ctx is not None:
@@ -1728,13 +1824,22 @@ class CallSession:
                     async for chunk in self.llm.stream(fiction.to_fiction(asked), window, tools):
                         yield chunk
                 live.step(self.call_sid, "model")
-                async for chunk in answer():
+                guard, words = NumberGuard(self.facts, turn, self.recent_symbols), answer()
+                async for chunk in words:
                     if gen != self.generation:
                         return
                     if nudged and chunk == FILLER and not sent:
                         continue                      # "One moment. One sec." is one too many
-                    emit(filt.feed(chunk))
-                emit(filt.flush())
+                    emit(guard.feed(filt.feed(chunk)))
+                    if guard.stopped:                 # a wrong number: what else it says is built on that
+                        await words.aclose()
+                        break
+                emit(guard.feed(filt.flush()))
+                emit(guard.flush())
+                if guard.stopped and self.proposal is not None and self.proposal[0] == turn:
+                    emit(guard.joint() + clean(line("in_full").format(summary=self.proposal[1])))
+                if guard.checked or guard.fixed:
+                    self.event("numbers", checked=guard.checked, fixed=guard.fixed, turn=turn)
             failed = nothing_said()
             if failed:
                 apologize()
@@ -1746,7 +1851,10 @@ class CallSession:
                     emit(" " + offer)
             else:
                 self.lost = 0
-            self._emit(gen, self._keys_hint("".join(sent)), True)
+            more = "" if failed else await self._next_try("".join(sent), turn)
+            if gen != self.generation:
+                return
+            self._emit(gen, self._keys_hint("".join(sent)) + more, True)
             self.reply_turn[gen] = self._add("assistant", "".join(sent).strip())
             self._spoke("".join(sent).strip())
             if failed:

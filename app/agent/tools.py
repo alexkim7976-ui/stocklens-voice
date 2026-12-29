@@ -23,6 +23,7 @@ from pydantic import BaseModel, Field, ValidationError, field_validator, model_v
 from app import db
 from app.agent import glossary
 from app.agent.confirm import has_consent
+from app.agent.numbers import Facts
 from app.config import get_settings
 from app.fiction import to_fiction
 from app.market.day import story
@@ -252,6 +253,7 @@ class ToolContext:
     phone_blocker: Callable[[], Awaitable[dict | None]] | None = None   # why this caller can't verify a phone
     current_text: Callable[[], str] | None = None   # the caller's latest words; None = unknown = no consent
     scenario: dict[str, float] = field(default_factory=dict)
+    facts: Facts | None = None    # what the model may say: every result is noted here (app/agent/numbers.py)
 
 
 # ---------------- handlers ----------------
@@ -428,6 +430,8 @@ async def list_alerts(ctx: ToolContext, a: NoArgs):
 async def _propose(ctx: ToolContext, kind: str, payload: dict, summary: str):
     op_id = "op_" + secrets.token_urlsafe(9)
     await db.create_operation(op_id, ctx.user_id, ctx.call_sid, kind, json.dumps(payload), ctx.current_turn())
+    if ctx.facts is not None:
+        ctx.facts.propose(ctx.current_turn(), kind, payload, summary)
     return {"status": "awaiting_caller_confirmation", "summary": summary,
             "instruction": "Read the summary to the caller and ask for a clear yes. "
                            "Call confirm_pending only after they agree in their next reply."}
@@ -794,7 +798,10 @@ async def run_tool(ctx: ToolContext, name: str, args: dict) -> dict:
     model, fn, _, _ = TOOLS[name]
     try:
         parsed = model(**(args or {}))
-        return await asyncio.wait_for(fn(ctx, parsed), TOOL_TIMEOUT_S)
+        result = await asyncio.wait_for(fn(ctx, parsed), TOOL_TIMEOUT_S)
+        if ctx.facts is not None:
+            ctx.facts.saw(ctx.current_turn(), name, parsed.model_dump(), result)
+        return result
     except ValidationError as e:
         msg = "; ".join(err.get("msg", "") for err in e.errors())[:200]
         return {"error": "invalid_input", "message": msg}

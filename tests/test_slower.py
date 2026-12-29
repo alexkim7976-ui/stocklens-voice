@@ -59,7 +59,7 @@ def ask(c, text):
 
 
 def test_the_voice_changes_first_and_the_answer_is_said_again(on, app):  # noqa: F811
-    app.state.llm = FakeLLM(["Nvidia is down 1.2% today."])
+    app.state.llm = FakeLLM(["Nvidia is quiet today."])
     c = Call(on)
     first, _ = ask(c, "How is Nvidia?")
     text, other = ask(c, "Can you speak slower?")
@@ -227,7 +227,7 @@ def test_normal_mode_ends_both_too(on, app):  # noqa: F811
 
 def test_said_in_the_middle_of_an_answer_the_question_is_answered_again_slowly(on, app):  # noqa: F811
     """People say it exactly when it is too fast: while the answer is still coming."""
-    app.state.llm = FakeLLM(["Nvidia is ", "down ", "1.2% ", "today."], delay=0.2)
+    app.state.llm = FakeLLM(["Nvidia is ", "quite ", "calm ", "today."], delay=0.2)
     c = Call(on)
     c.ws.send_text(json.dumps({"type": "prompt", "voicePrompt": "How is Nvidia?", "last": True}))
     assert c.ws.receive_json()["token"].startswith("Nvidia")
@@ -235,7 +235,7 @@ def test_said_in_the_middle_of_an_answer_the_question_is_answered_again_slowly(o
     c.ws.send_text(json.dumps({"type": "prompt", "voicePrompt": "You're talking too fast", "last": True}))
     text, other = read(c.ws)
     assert [m["type"] for _, m in other] == ["config"]
-    assert text.endswith("Okay, slower. Nvidia is down 1.2 percent today."), text
+    assert text.endswith("Okay, slower. Nvidia is quite calm today."), text
     c.end()
 
 

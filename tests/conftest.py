@@ -42,6 +42,14 @@ from app.worker.alert_watcher import OWNER_ON_LINE, USERS_ON_LINE  # noqa: E402
 ACCOUNT = os.environ["TWILIO_ACCOUNT_SID"]
 
 
+def todays(symbol: str) -> tuple[str, str]:
+    """Today's simulated move, as a model writes it and as it is said: a made-up number would be corrected."""
+    from app.market.mock import MockMarket
+    pct = MockMarket().quote(symbol).change_pct
+    way, n = "up" if pct > 0 else "down", f"{abs(pct):.1f}"
+    return f"{way} {n}%", f"{way} {float(n):g} percent"
+
+
 class FakeLLM:
     """Yields scripted chunks with an optional delay between them."""
 
