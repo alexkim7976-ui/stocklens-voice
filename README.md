@@ -159,7 +159,7 @@ Anyone can also just say **"Show me"**: the same call then plays an alert, with 
 - **The keypad alone.** 0 opens a spoken menu: prices, the market, and an alert from choosing the stock to saving it, without a word. An alert
   made with keys is read back and saved only after pressing 1, like a spoken one.
 - **A screen for the video.** `/stage` shows large captions and which part is working: phone, Twilio, server, model. It needs the
-  admin token, shows the owner's own calls only, and hides numbers and safe words.
+  admin token, shows the owner's own calls only, and hides safe words, phone numbers and codes, whoever says them.
 - **"When did it start falling?"** The day as a short story: *"Nvidia was quiet until about 10:15 AM New York time. Then it fell 4 percent in
   about 20 minutes."* Worked out from the stock and the date (`app/market/day.py`), so it fits the quoted move and is the same when asked
   again. A demo drop is told from when it was really set off. It says when, never why, and the model isn't needed.
@@ -315,7 +315,7 @@ repository secrets).
 | `scripts/e2e_fake_phone.py` | Starts the real server and plays Twilio's part end to end: signed webhooks, the WebSocket, barge-in, consent, an alert call placed by the background watcher, lost-reply handling. No keys or network needed |
 | `scripts/ws_simulator.py` | Acts like Twilio ConversationRelay, so you can test conversations without a phone |
 | `scripts/gemini_smoke.py` | Checks your Gemini key and model, and prints the time to first token |
-| `scripts/attack_local.py` | Used by `./test.sh attack`. Starts a private copy with a pretend Twilio and attacks it 47 ways, including a language model under an attacker's control; lists what got through |
+| `scripts/attack_local.py` | Used by `./test.sh attack`. Starts a private copy with a pretend Twilio and attacks it 55 ways, including a language model under an attacker's control; lists what got through |
 | `scripts/thinking_check.py` | Used by `./test.sh thinking`. Compares Gemini thinking settings: time to first words, hidden reasoning, empty replies |
 | `scripts/call_me.py` | Asks the deployed server to call `OWNER_PHONE` |
 | `scripts/demo_alert.py NVDA -6.2` | Sets a market event and runs the watcher now, so the alert call arrives immediately |

@@ -6,6 +6,7 @@ call ends. A guest's words never reach the dashboard, and phone calls from guest
 here at all, so nobody can listen in on a caller.
 """
 import hmac
+import re
 import time
 from collections import OrderedDict, deque
 
@@ -44,8 +45,20 @@ def for_page(key: str) -> dict:
     return {"live": False, "lines": []}
 
 
+_DIGIT = r"(?:\d|\b(?:zero|oh|one|two|three|four|five|six|seven|eight|nine)\b)"
+_NUMBER = re.compile(rf"\+?\(?{_DIGIT}(?:[ ().,\-]{{0,3}}{_DIGIT}){{5,}}", re.I)
+_PRICE = re.compile(r"\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+\.\d{1,2}")
+
+
+def without_numbers(text: str) -> str:
+    """A phone number or a code that somebody said has no place on a screen that is filmed. Prices stay."""
+    return _NUMBER.sub(lambda m: m[0] if _PRICE.fullmatch(m[0]) else "(number)", text)
+
+
 def _lines(c: dict) -> list[dict]:
-    return [{k: line[k] for k in ("who", "text", "cut")} for line in c["lines"]]
+    """A visitor's page shows their own words as they are; the owner's screens never show a number or a code."""
+    seen = without_numbers if c["key"] is None else str
+    return [{"who": line["who"], "text": seen(line["text"]), "cut": line["cut"]} for line in c["lines"]]
 
 
 def start(call_sid: str, mode: str, greeting: str, key: str | None = None) -> None:

@@ -45,7 +45,7 @@ async def lifespan(app: FastAPI):
 
 
 def create_app() -> FastAPI:
-    app = FastAPI(title="StockLens Voice", docs_url=None, redoc_url=None, openapi_url=None,
+    app = FastAPI(title="StockLens Voice", docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False,
                   lifespan=lifespan)
     app.include_router(sounds.router)
     app.include_router(voice_routes.router)

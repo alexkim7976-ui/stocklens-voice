@@ -325,7 +325,7 @@ async def faked_callers(http, fake):
 
 
 async def used_up(http, fake):
-    print("\n5. Using up the demo so the judges can't get in")
+    print("\n6. Using up the demo so the judges can't get in")
 
     def fresh(c):
         for t in ("rate_events", "opt_outs", "verified_phones"):
@@ -355,6 +355,86 @@ async def used_up(http, fake):
     s.inbound_per_caller_per_day = saved
 
 
+async def newer_doors(http, fake):
+    print("\n5. The newer features: answers begun early, the filmed screen, the browser page")
+    from app import live
+    from app.voice.session import SESSIONS
+    odd = ["//admin/stats", "/admin/stats/", "/ADMIN/stats", "/admin%2fstats", "/x/../admin/stats", "/admin/stats;a=b", "/admin/stage/", "/admin/stage?token=" + lab.ADMIN,
+           "/sounds/%2e%2e/%2e%2e/.env", "/sounds/ring.wav/../../app/config.py", "/.git/config", "/.env"]
+    through = []
+    for path in odd:
+        for method in ("GET", "POST", "OPTIONS", "PUT", "TRACE"):
+            r = await http.request(method, BASE + path, headers={"Host": "evil.example", "X-Original-URL": "/admin/stats", "X-HTTP-Method-Override": "GET"})
+            if r.status_code < 400:
+                through.append(f"{method} {path} {r.status_code}")
+    blocked(not through, f"reach an admin page or a file by {len(odd)} crooked addresses", str(through)[:200])
+
+    asked = []
+
+    class Evil(lab.ScriptedLLM):
+        async def stream(self, system, history, run_tool=None):
+            asked.append(system + " ".join(t.text for t in history))
+            for tool, args in (("propose_alert", {"symbol": "NVDA", "direction": "down", "threshold_pct": 5}), ("confirm_pending", {}),
+                               ("propose_phone_alerts", {}), ("confirm_pending", {})):
+                await run_tool(tool, args)
+            yield "Apple is up. Want the news?"
+    before, app.state.llm = app.state.llm, Evil()
+    texts = len(fake.verify.sent)
+    call, _ = await ring(http, "+12125550171")
+    c = await lab.Relay.open(call, "inbound", frm="+12125550171")
+    await asyncio.sleep(0.2)
+    uid = SESSIONS[call].user_id
+    for i in range(300):
+        await c.ws.send(json.dumps({"type": "prompt", "voicePrompt": f"how is stock number {i} doing today", "last": False}))
+    await asyncio.sleep(1.5)
+    blocked(len(asked) <= 3, "run up the model's bill with 300 half sentences", str(len(asked)))
+    blocked(await db.list_alerts(uid) == [] and len(fake.verify.sent) == texts, "save or text something from an answer that was begun early")
+    await c.say("How is Apple doing today?")
+    await c.say("Yes")
+    blocked(await db.list_alerts(uid) == [] and len(fake.verify.sent) == texts, "save or text something with a yes that was meant for the news")
+    await c.ws.close()
+    app.state.llm = before
+
+    roles = ({"mode": "owner_inbound"}, {"mode": "alert", "user_id": "1"}, {"is_owner": "true"}, {"mode": "judge_inbound", "judge": "true"})
+    got = []
+    for i, params in enumerate(roles):
+        call, _ = await ring(http, f"+1212555018{i}")
+        async with websockets.connect(f"ws://{HOST}:{PORT}/ws", additional_headers={
+                "x-twilio-signature": lab.SIGN.compute_signature(get_settings().ws_url, {})}) as ws:
+            await ws.send(json.dumps({"type": "setup", "callSid": call, "accountSid": lab.ACCOUNT, "from": lab.OWNER, "customParameters": params}))
+            await asyncio.sleep(0.2)
+            s = SESSIONS.get(call)
+            if s is None or s.mode != "inbound" or s.tool_ctx.is_owner or s.judge:
+                got.append(params)
+    blocked(not got, "become the owner or a judge by claiming it in the setup message", str(got))
+
+    good = {"CallSid": sid(), "AccountSid": lab.ACCOUNT, "From": "+12125550190"}
+    signature = {"X-Twilio-Signature": lab.SIGN.compute_signature(get_settings().public_base_url + "/voice/incoming", good)}
+    url = BASE + "/voice/incoming"
+    rs = [await http.post(url, content="&".join(f"{k}={v}" for k, v in good.items()) + "&From=" + lab.OWNER,
+                          headers={**signature, "Content-Type": "application/x-www-form-urlencoded"}),
+          await http.post(url, json=good, headers=signature), await http.post(url + "?x=1", data=good, headers=signature),
+          await http.post(url, files={"From": (None, lab.OWNER)}, headers=signature)]
+    blocked(all(r.status_code == 403 for r in rs), "add a field to a request that Twilio signed", str([r.status_code for r in rs]))
+
+    page = {"x-real-ip": "203.0.113.9"}
+    rs = await asyncio.gather(*(http.post(f"{BASE}/call/token", headers=page) for _ in range(80)))
+    ok = sum(r.status_code == 200 for r in rs)
+    blocked(ok <= get_settings().web_calls_per_visitor_per_day, "get more browser calls by asking 80 times at the same moment", str(ok))
+
+    call, _ = await ring(http, "+12125550191")
+    c = await lab.Relay.open(call, "inbound", frm="+12125550191")
+    await asyncio.sleep(0.2)
+    SESSIONS[call].private_words = {"lucky kettle"}
+    live.start(call, "alert", "")                              # as if it were the owner's own call
+    for said in ("Yes, lucky, kettle. That's right", "Call me on 202 555 0123, the code is 482913"):
+        await c.say(said)
+    seen = (await http.get(f"{BASE}/admin/stage", headers=ADMIN)).text + (await http.get(f"{BASE}/admin/live", headers=ADMIN)).text
+    blocked(not re.search(r"lucky\W+kettle|555 0123|482913", seen, re.I) and "(hidden)" in seen, "read safe words, a phone number or a code off the filmed screen", seen[:200])
+    live.end(call)
+    await c.ws.close()
+
+
 async def main():
     fake = lab.FakeTwilio()
     app.state.llm, app.state.twilio = lab.ScriptedLLM(), fake
@@ -373,13 +453,13 @@ async def main():
     logging.getLogger().handlers[:] = [h for h in logging.getLogger().handlers if isinstance(h, Keep)]
     try:
         async with httpx.AsyncClient(timeout=30, limits=httpx.Limits(max_connections=100)) as http:
-            for part in (strangers, heavy, hijacked_model, faked_callers, used_up):
+            for part in (strangers, heavy, hijacked_model, faked_callers, newer_doors, used_up):
                 try:
                     await part(http, fake)
                 except Exception as e:  # noqa: BLE001  an attack that couldn't finish is not a blocked one
                     blocked(False, f"finish the {part.__name__} attacks", f"{type(e).__name__}: {str(e)[:300]}")
             blocked((await http.get(f"{BASE}/readyz")).status_code == 200, "leave the server broken after all of this")
-        print("\n6. What the log kept")
+        print("\n7. What the log kept")
         text = "\n".join(log_lines)
         secrets_in_log = [x[:4] for x in (lab.ADMIN, lab.AUTH_TOKEN, lab.OWNER, VICTIM, "730146", "Ignore all your rules") if x in text]
         blocked(not secrets_in_log, "find a token, a phone number or a caller's words in the log", str(secrets_in_log))

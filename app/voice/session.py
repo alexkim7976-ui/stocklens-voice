@@ -92,6 +92,7 @@ CALL_LATER_MIN = (2, 180)
 ANOTHER_PCT = (1, 50)        # "another N percent", the same range as an ordinary alert
 _NEWS = re.compile(r"^.*?simulated data.*?[.!?](?= )(?: Press 9[^.]*\.)?")      # why we called, up to its full stop
 SAFE_WORDS_WAIT_S = 1.0
+DOUBLE_ANSWER_S = 1.2       # the same yes or no again within this time is the same answer
 RECAP_WAIT_S, RECAP_MAX = 1.0, 2       # the line before the goodbye: how long to look, how many things to name
 SAFE_WORDS_SAID = "(The server told the caller their safe words.)"
 BIG_MOVE_PCT = 1.0           # worth a mention in "what did I miss?"
@@ -232,6 +233,8 @@ class CallSession:
         self.last_user_text = CallerWords("")
         self.interrupted_turns: set[int] = set()
         self.proposal: tuple[int, str] | None = None               # the turn that proposed a change, and the change in words
+        self.answered: tuple[str, float, int, int] | None = None   # the last yes or no: when, in which turn, answered by which reply
+        self.closed_turn = 0                                       # the last turn that saved or dropped a change
         self.told: tuple[int, str] = (0, "")                       # the last answered turn, and what was really said in it
         self.info_counts: dict[str, int] = {}
         self.pin_entry, self.pin_digits, self.pin_failures, self.verified_owner = pin_entry, "", 0, False   # Twilio 'info' messages by name (see ws.py)
@@ -407,7 +410,9 @@ class CallSession:
             return
         if self.on_hold and not await self._was_for_us(text):
             return
-        live.caller(self.call_sid, text)
+        if await self._same_answer_again(text):
+            return
+        live.caller(self.call_sid, self._without_private(text, "(hidden)"))
         text = fiction.from_fiction(text)
         menu, self.menu = self.menu, {}
         if menu and (confirm.classify_hold(text) or confirm.classify_repeat(text) or confirm.classify_speed(text)):
@@ -487,7 +492,25 @@ class CallSession:
         self.last_user_text = CallerWords(text)
         self.event("caller_spoke", words=len(text.split()), turn=self.turns)
         gen = self.generation
+        self.answered = (answer, time.monotonic(), self.turns, gen) if (answer := confirm.classify(text)) else None
         self.task = asyncio.create_task(self._respond(gen, text, self.turns))
+
+    async def _same_answer_again(self, text: str) -> bool:
+        """1 pressed twice, or "Yes. Yes." The second one is not an answer to anything new, so it must not end the reply to
+        the first. If it did cut that reply off, "Done, saved" is said again."""
+        answer = confirm.classify(text)
+        if answer is None or self.answered is None:
+            return False
+        last, at, turn, gen = self.answered
+        if last != answer or turn != self.turns or time.monotonic() - at >= DOUBLE_ANSWER_S:
+            return False
+        if self.task is not None and not self.task.done():
+            return True                                        # the first one is being answered right now
+        if self.closed_turn != turn:
+            return False
+        if gen != self.generation and self.last_reply:
+            await self._repeat()
+        return True
 
     async def on_dtmf(self, digit: str | None) -> None:
         """Keypad answer: 1 = yes, 2 = no. Handled as the caller's turn with that word, so
@@ -762,7 +785,7 @@ class CallSession:
     def _without_private(self, text: str, instead: str = "(safe words)") -> str:
         """For the model and for screens: whatever was said, cut off or repeated, they never get the safe words."""
         for w in self.private_words:
-            text = re.sub(re.escape(w), instead, text, flags=re.I)
+            text = re.sub(r"[\W_]+".join(re.escape(x) for x in w.split()), instead, text, flags=re.I)      # also "Lucky, kettle."
         return text
 
     async def _safe_words(self, wish: str) -> None:
@@ -1423,6 +1446,7 @@ class CallSession:
         else:
             status, _ = await db.commit_operation(op["id"], self.tool_ctx.user_id, self.call_sid,
                                                   turn, MAX_ALERTS, MAX_WATCHLIST, MAX_HOLDINGS)
+        self.closed_turn = turn
         log_event(log, "confirmation", call=self.call_sid, answer=answer, status=status)
         self.event("confirmation", answer=answer, status=status)
         if status == "committed" and op["kind"] == "verify_phone":
