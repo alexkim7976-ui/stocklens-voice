@@ -249,6 +249,48 @@ def test_the_callers_own_number_may_be_repeated():
     assert speak("Okay, I'll make it 9 percent.", f)[1].fixed == 1
 
 
+@pytest.mark.parametrize("asked,answer", [
+    ("What if Nvidia drops 10 percent?", "With Nvidia down 10 percent, you'd have {then}."),
+    ("What if Nvidia drops 10 percent?", "After Nvidia fell 10 percent, your shares would be worth {then}."),
+    ("What if Nvidia drops 10 percent?", "You'd have {then} if Nvidia were down 10 percent."),
+    ("Alert me if it gets to 150 dollars", "Sure. Nvidia at 150 dollars or more?"), ("Alert me if it gets to 150 dollars", "Do you mean Nvidia reaching 150 dollars?"),
+    ("Alert me if it gets to 150 dollars", "Nvidia at 150 dollars, is that right?"), ("Alert me if it gets to 150 dollars", "Nvidia hitting $150 would be a big move."),
+    ("Is a 3 percent drop a lot?", "A 3 percent drop is larger than most days for Nvidia."), ("Is a 3 percent drop a lot?", "Yes, 3 percent is a big move for one day."),
+    ("Is a 3 percent drop a lot?", "For Nvidia, moving 3 percent in a day is unusual."), ("Is a 3 percent drop a lot?", "A drop of 3 percent would be rare."),
+    ("How is Nvidia?", "It's a calm day. A 5 percent move is rare for a big company."),
+])
+def test_what_if_and_in_general(asked, answer):
+    """Found by trying more ways to say it: nobody claims that this happened today."""
+    f = facts_for(asked, propose=False)
+    answer = clean(answer.format(then=f"${next((x.value for x in f.items if x.kind == 'usd' and x.value < 1300), 0):.2f}"))
+    for size in (4, 1000):
+        assert speak(answer, f, size)[0] == answer
+
+
+@pytest.mark.parametrize("asked,answer", [
+    ("What if Nvidia drops 10 percent?", "Nvidia is down 10 percent today."), ("What if Nvidia drops 10 percent?", "With Nvidia down 19 percent, you'd have less."),
+    ("What if Nvidia drops 10 percent?", "With Nvidia up 10 percent, you'd have more."),
+    ("Is Nvidia at 150 dollars?", "Yes, Nvidia is at 150 dollars. Want an alert?"), ("Is Nvidia at 150 dollars?", "Nvidia is trading at $150, want an alert?"),
+    ("Is Nvidia down 50 percent?", "Yes, a 50 percent drop today."), ("Is Nvidia down 50 percent?", "Yes, it had a 50 percent drop."),
+    ("How is Nvidia?", "A 50 percent drop today is rare."),
+    ("Is Nvidia down 50 percent?", "Nvidia is down 50 percent, which is a big move."), ("Is Nvidia down 50 percent?", "Is it a lot? Nvidia fell 50 percent, and that is rare."),
+])
+def test_but_not_as_a_fact(asked, answer):
+    for size in (4, 1000):
+        said, g = speak(answer, facts_for(asked, propose=False), size)
+        assert g.fixed == 1 and not re.search(r"10 percent|19|150|50 percent", said), said
+
+
+@pytest.mark.parametrize("answer,ok", [
+    ("It's 1.2 points beyond your 5 percent alert.", True), ("That's 1.2 percent past your level.", True), ("It's 3.2 points beyond your 5 percent alert.", False),
+    ("Nvidia is 1.2 percent away from 5 percent.", True), ("Nvidia is down 1.2 percent today, past your alert.", False)])
+def test_how_far_past_the_alert(answer, ok):
+    f = facts_for("Why did it move?", scenario={"NVDA": -6.2}, propose=False)
+    f.alert({"symbol": "NVDA", "threshold_pct": 5.0, "change_pct": -6.2, "direction": "down"})
+    said, g = speak(answer, f)
+    assert (said == answer) is ok and g.fixed == (not ok), said
+
+
 def test_an_alerts_level_is_not_todays_move():
     f = facts_for("What alerts do I have?", alerts=alerts_then(""))
     said, g = speak("Tesla is up 4 percent today.", f)

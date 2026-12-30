@@ -118,7 +118,7 @@ _LEAD = (_UP_NOW | _DOWN_NOW | _UP_IF | _DOWN_IF | set(
     "wasn't not price priced costs worth leading trailing lagging flat change changed changes increased decreased would returns usd".split()))
 _NOT = re.compile(r"\b(?:not|never|isn't|wasn't|aren't|didn't|hasn't|haven't|doesn't)\b", re.I)
 _ALERTISH = re.compile(r"\b(?:alerts?|at least|or more|usual\w*|typical\w*|levels?|would(?! you like)|could|thresholds?|simulated move|remind\w*)\b", re.I)
-_LEVELISH = re.compile(r"\b(?:alerts?|if|when|whenever|once|levels?|drops?|falls?|rises?|set|save|make|change|instead|targets?|days?|sessions|moves?|shares?)\b", re.I)
+_LEVELISH = re.compile(r"\b(?:alerts?|if|when|whenever|once|levels?|drops?|falls?|rises?|set|save|make|change|instead|reach\w*|hits?|hitting|targets?|days?|sessions|moves?|shares?)\b", re.I)
 _THEIR_ALERTS = re.compile(r"\byou(?:'ve| (?:\w+ )?have)\b.*\balerts?\b|\byour\b.*\balerts? (?:is|are|goes|go|was|were)\b", re.I)
 _SUGGESTION = re.compile(r"\b(?:would you like|for example|example|such as|like this|(?:which|what) (?:alert )?level|you (?:can|could) say)\b", re.I)
 _ASSUMED = re.compile(r"\b(?:if|when|whenever|once)\b", re.I)
@@ -126,6 +126,12 @@ _PAST = re.compile(r"\b(?:weeks?|weekly|sessions?|best|worst|yesterday|(?:mon|tu
                    r"january|february|march|april|june|july|august|september|october|november|december|closed|earlier)\b", re.I)
 _VERSUS = re.compile(r"\b(?:than|against|versus|vs|relative|compared|ahead|behind|beat\w*|outperform\w*|underperform\w*|trail\w*|gap|"
                      r"difference|stronger|weaker|worse|better|away)\b", re.I)
+_PRETEND = re.compile(r"\b(?:if|with|after|suppose|would|then)\b|'d\b", re.I)      # what a "what if" talks about
+_IN_GENERAL = re.compile(r"\b(?:is|are|isn't|would be|counts as|happens?)\b.*\b(?:rare\w*|unusual|uncommon|common|big|bigger|large|larger|small|smaller|normal|"
+                         r"often|most days|a lot|quite|typical)\b", re.I)                # "a 3 percent drop is rare": no claim about today
+_NOW = re.compile(r"\b(?:is|was|trading|sits?|stands?|today)\b|'s\b", re.I)
+_FROM_LEVEL = re.compile(r"\b(?:beyond|past|away from|short of|to go)\b", re.I)
+_OR_MORE = re.compile(r"^\W*or (?:more|less|higher|lower|above|below)\b", re.I)
 _COMPARED = re.compile(r"\b(?:more|less) than\s*$", re.I)     # "more than 5 percent" compares with a number, not with the market
 _SMALLER = re.compile(r"\b(?:less|smaller|better|worse)\b", re.I)
 _THEIR_MONEY = re.compile(r"\b(?:your|you'd|holdings?|portfolio|shares?|total|value)\b", re.I)
@@ -191,6 +197,7 @@ class Fact:
     level: bool = False      # an alert's level, a typical move, a what-if: no fact about today
     past: bool = False       # another day, or the week
     versus: bool = False     # a gap to something else
+    assumed: bool = False    # the pretend move of a "what if"
     turn: int | None = None  # None: said by the server itself, or true for the whole call
 
 
@@ -276,7 +283,7 @@ class Facts:
         level = any(k in key or any(k in p for p in path) for k in _LEVEL_KEYS)
         past = key in ("week_change_pct", "close") or any(p in ("days", "best_day", "worst_day") for p in path)
         self._keep(Fact(kind, v, who, signed="change" in key and not versus and not level and kind == "pct", level=level, past=past,
-                        versus=versus, turn=turn))
+                        versus=versus, assumed="assumed" in key, turn=turn))
 
     def _keep(self, f: Fact) -> None:
         self.items.append(f)
@@ -372,6 +379,15 @@ def _verdict(f: Facts, turn: int, claim: Claim, before: str, mark: int, after: s
     state = strict() if factual or priced else None
     if state in (OK, LATER):
         return state
+    mine = any(_fits(claim, since, v, words=False) for v, _ in f.said)       # the caller said this number
+    if factual and "today" not in rest.lower() and _PRETEND.search(rest) and any(
+            x.assumed and x.turn in (turn, turn - 1) and _fits(claim, since, abs(x.value)) and way * x.value > 0 for x in about):
+        return OK                                              # "with Nvidia down 10 percent, you'd have ..."
+    if priced and mine and not _NOW.search(sent):              # "Nvidia at 150 dollars or more?"
+        if not ended:
+            return LATER
+        if end == "?" or _OR_MORE.search(after):
+            return OK
     p = f.proposal if f.proposal is not None and f.proposal.turn == turn else None
     if p is not None and (n := _asked_for(p.payload)):
         if claim.kind in n and _fits(claim, since, n[claim.kind], words=False):
@@ -390,11 +406,19 @@ def _verdict(f: Facts, turn: int, claim: Claim, before: str, mark: int, after: s
         return OK
     if loose():
         return OK
-    if _LEVELISH.search(sent) and any(_fits(claim, since, v, words=False) for v, _ in f.said):
+    if mine and _LEVELISH.search(sent):
         return OK
     assumed = [x for x in f.items if x.level and x.turn == turn and x.value and x.kind == "pct"]
     if _ASSUMED.search(clause) and not (assumed and claim.kind == "pct"):
         return OK                                              # "if it goes above 150 dollars": nobody's data
+    if claim.kind == "pct" and _FROM_LEVEL.search(rest) and any(
+            _fits(claim, since, abs(abs(m.value) - x.value)) for m in fresh if m.signed for x in about if x.level and x.who == m.who):
+        return OK                                              # "1.2 points beyond your alert"
+    if claim.kind == "pct" and not now and "today" not in rest.lower():
+        if not ended:
+            return LATER
+        if _IN_GENERAL.search(after):
+            return OK
     if claim.kind == "pct" and not way and not _named(sent):    # "Would 5 percent work, or 8 percent?"
         return LATER if not ended else OK if end == "?" else WRONG
     return WRONG
