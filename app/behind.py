@@ -34,6 +34,8 @@ def words(kind: str, d: dict) -> str | None:
     if kind == "confirmation":
         return {"committed": "The server itself heard a clear yes, so it went ahead",
                 "cancelled": "The server itself heard a no: nothing was saved"}.get(d["status"], "Nothing was saved")
+    if kind == "promise":
+        return "The answer broke one of my rules, so you heard the rule instead"
     if kind == "numbers":
         if d["fixed"]:
             return "A number didn't match the data: you heard the right one instead"

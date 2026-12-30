@@ -37,6 +37,11 @@ LINES = {
                   "card number."),
     "called_unknown": ("I can't tell you that on this call, because anyone can fake a caller ID. A real call from me says your two safe words, "
                        "and never asks for money, a password or a card number."),
+    "never_ask": "I never ask for money, a password or a card number. Please don't say any of those on this call.",
+    "no_advice": "I can't tell you what to buy or sell, or where a price is headed. I can give you prices, news and alerts.",
+    "only_ai": "I'm an AI assistant, and every price here is simulated.",
+    "no_contact": "I don't give out web addresses or phone numbers.",
+    "ask_safe": "I can't prove a call that way. When I place an alert call, ask me then: what are my safe words.",
     "guide_intro": "I follow stocks for you on the phone, with simulated data. ",
     "cut_off": "Sorry, we got cut off for a moment. What would you like to know?",
     "cut_off_stock": "Sorry, we got cut off for a moment. We were talking about {stocks}. What would you like to know?",

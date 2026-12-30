@@ -87,6 +87,11 @@ Anyone can also just say **"Show me"**: the same call then plays an alert, with 
   instead, and a change that was read back wrongly is said again in full before a yes can count. Only the words that lead up to a
   number wait for it, so answers start as fast as before. All 112 answers with numbers that the real model gave on test calls pass
   word for word, and changing any single number in them is caught ([design](docs/design-checked-numbers.md), `app/agent/numbers.py`).
+- **What the voice promises is enforced, not requested.** It says it never asks for money, a password or a card number, gives no advice,
+  and is an AI with simulated prices. A prompt can be talked around, so `app/agent/promises.py` reads the model's words before they are
+  sent. Words that would break a promise are not sent, and the promise is said instead. All 220 answers we have from the real model pass
+  word for word, and at most a few words of an answer wait for the check. It is a list of rules by topic, so a new way to say something
+  forbidden can slip through: of 30 sentences written without looking at the rules, 22 were caught before those 30 were added too.
 - **"Did you just call me?"** Safe words prove a call that we place. This is the other direction: someone who got a suspicious call
   dials the number they know and asks. The true answer is told only if the caller ID can't be faked (STIR/SHAKEN level A, or a code or
   PIN typed on this call). Everyone else hears the same words whether we called or not, so nobody can find out who gets our calls.
@@ -281,6 +286,7 @@ stateDiagram-v2
 | Writing one number in several ways to get several shares of a limit | Every number is reduced to one spelling before it is counted, compared or dialed. Found by `tests/test_fuzz_calls.py`, which plays random callers and a hostile model against the call logic and checks after every step that no secret is said, nobody unverified is texted or called, and the owner's alerts don't change |
 | A scammer who pretends to be this agent | Safe words that only our own calls know. Someone who calls in, even with your number as a faked caller ID, is told only that they are never given out this way |
 | The model says a wrong number, or reads back another change than the one it prepared | `app/agent/numbers.py` compares every price and percent with the data before it is sent, and a read-back with what would really be saved. A mismatch is replaced, never spoken |
+| The model is talked into asking for card numbers, giving advice, or posing as a person | `app/agent/promises.py` stops those words before they are sent and says the promise instead. A change prepared in the same answer is not saved |
 | Finding out who uses StockLens by asking "did you call me?" with a faked number | Without proof of the number the answer is always the same text. The proven answer says only when, never why |
 | Guessing the admin token, the judge code or the owner's PIN | A few tries, counted atomically so that guesses sent at the same moment all count: 20 tokens per address in 15 minutes, 5 judge codes per phone per day, 5 PINs per day |
 | A web page that adds its own fields to a browser call | Twilio signs those fields too, so a call from the browser page never has a phone number or a vouched-for caller ID, whatever it says, and a repeated field is refused |
@@ -329,7 +335,7 @@ repository secrets).
 | `scripts/e2e_fake_phone.py` | Starts the real server and plays Twilio's part end to end: signed webhooks, the WebSocket, barge-in, consent, an alert call placed by the background watcher, lost-reply handling. No keys or network needed |
 | `scripts/ws_simulator.py` | Acts like Twilio ConversationRelay, so you can test conversations without a phone |
 | `scripts/gemini_smoke.py` | Checks your Gemini key and model, and prints the time to first token |
-| `scripts/attack_local.py` | Used by `./test.sh attack`. Starts a private copy with a pretend Twilio and attacks it 58 ways, including a language model under an attacker's control; lists what got through |
+| `scripts/attack_local.py` | Used by `./test.sh attack`. Starts a private copy with a pretend Twilio and attacks it 64 ways, including a language model under an attacker's control; lists what got through |
 | `scripts/thinking_check.py` | Used by `./test.sh thinking`. Compares Gemini thinking settings: time to first words, hidden reasoning, empty replies |
 | `scripts/call_me.py` | Asks the deployed server to call `OWNER_PHONE` |
 | `scripts/demo_alert.py NVDA -6.2` | Sets a market event and runs the watcher now, so the alert call arrives immediately |

@@ -27,14 +27,25 @@ _NUMBER_WORDS = {*_ONES, *_TENS, *_BIG}
 _W = "(?:" + "|".join(_NUMBER_WORDS) + ")"
 _NUM = rf"(?:\d[\d,]*(?:\.\d+)?|(?:a )?{_W}(?:[ -](?:and )?(?:a )?(?:{_W}|point|half)\b)*|half an?)"
 _UNIT = r"percent(?:age points?)?|per cent|pct|basis points?|points?|(?:us )?dollars?|usd|bucks?|cents?"
+_MANY = {                                                      # moves said without a number, and how big the move would have to be
+    r"doubled|tripled|quadrupled|\w+fold|(?:two|three|four|five|ten) times (?:its|the) (?:value|price)": 90,
+    r"halved|half (?:of )?its value|by half|to half": -45,
+    r"by (?:a|one|two|three) (?:third|quarter|fifth|tenth)s?|(?:a|one|two|three) (?:third|quarter|fifth|tenth)s? of (?:its|their) value": -9,
+    r"to zero(?! ?%| percent| dollars| point)|bankrupt|worthless|wiped out|delisted": -95,
+    r"triple digits": 100, r"double digits": 10,
+    r"crashed|collapsed|plummeted|cratered|imploded|tanked": -5, r"skyrocketed|exploded|mooned": 5}
+_MULTI = "|".join(_MANY)
 _CLAIM = re.compile(
-    rf"(?<![\w.,:$/])(?P<n>{_NUM})(?:(?P<scale> (?:million|billion|trillion))?(?: ?%|[ -]?(?P<unit>{_UNIT})\b)"
+    rf"(?<![\w.,:$/])(?P<n>{_NUM})(?:(?: (?:whole|full|entire|solid|massive|huge|big|single|something|or so)(?= p))?(?P<scale> (?:million|billion|trillion))?(?: ?%|[ -]?(?P<unit>{_UNIT})\b)"
     rf"(?P<cents> and (?P<c>{_NUM}) cents?\b)?|(?P<bare>(?![\d/]|[.,:]\d|\w|-\w| ?%)))"
-    rf"|(?P<multi>\b(?:doubled|tripled|quadrupled|halved|half (?:of )?its value)\b)"
+    rf"|(?P<multi>\b(?:{_MULTI})\b)|(?P<frac>(?<![\w/])\d+/\d+(?![\w/]))"
     rf"|(?<!\S)(?P<odd>[^\s%]{{0,20}}\d[^\s%]{{0,20}})(?: ?%| (?:{_UNIT})\b)", re.I)
+_LONE_PERCENT = re.compile(r"\b(?:percent|per cent|pct)\b", re.I)
+_BEFORE_PERCENT = set("a an what which how many much in the by of or and per few that your any this as some small big large tiny certain same higher lower "
+                      "fixed set each one another different exact right half whole full daily weekly simulated total other bigger smaller say use pick choose".split())
 _AT_A_PRICE = re.compile(r"\b(?:(?:is|now|currently|still|trading|sitting|priced|closed|opened|price is|stands) (?:now |currently )?(?:at|around|about|near)|usd|"
-                         r"price (?:today |now )?is(?: now)?) $", re.I)
-_NOT_A_PRICE = re.compile(r"\s*(?:a\.?m|p\.?m|o'clock|times?|days?|weeks?|months?|minutes?|hours?|sessions?|shares?|stocks?|alerts?|or|to|and|st|nd|rd|th)\b", re.I)
+                         r"price (?:today |now )?is(?: now)?|(?:is|was|'s|are|now|currently) (?:up|down)(?: by| about| around)?|fell|rose|gained|lost|dropped) $", re.I)
+_NOT_A_PRICE = re.compile(r"\s*(?:a\.?m|p\.?m|o'clock|times?|days?|weeks?|months?|minutes?|hours?|sessions?|shares?|stocks?|alerts?|places?|points?|straight|of|out|or|to|and|in|consecutive|times|st|nd|rd|th)\b", re.I)
 _AT_THE_END = re.compile(r"[.!?](?=\s|$)")
 
 
@@ -78,12 +89,17 @@ def claim_in(text: str, pos: int = 0) -> Claim | None:
     """The next money amount, percent or bare decimal."""
     while (m := _CLAIM.search(text, pos)) is not None:
         if m["multi"]:
-            return Claim(m.start(), m.end(), "multi", -50.0 if "hal" in m["multi"].lower() else 100.0, 0)
+            return Claim(m.start(), m.end(), "multi", float(next(v for k, v in _MANY.items() if re.match(k, m["multi"], re.I))), 0)
+        if m["frac"]:
+            if _AT_A_PRICE.search(text[max(0, m.start() - 40):m.start()]):
+                return Claim(m.start(), m.end(), "bare", float("nan"), 0)
+            pos = m.end()
+            continue
         if m["odd"]:                                           # "1e2 percent": not a number anybody can check
             return Claim(m.start(), m.end(), "pct", float("nan"), 0)
         got = value_of(m["n"])
         if got is None or m["bare"] is not None and "." not in m["n"] and not (
-                _AT_A_PRICE.search(text[:m.start()]) and not _NOT_A_PRICE.match(text[m.end():])):
+                _AT_A_PRICE.search(text[max(0, m.start() - 40):m.start()]) and not _NOT_A_PRICE.match(text[m.end():])):
             pos = max(m.end(), m.start() + 1)
             continue
         value, decimals = got
@@ -343,10 +359,10 @@ def _verdict(f: Facts, turn: int, claim: Claim, before: str, mark: int, after: s
     if (claim.kind == "pct" and claim.value == 100 and not way) or _NOT.search(" ".join(clause.split()[-6:])):
         return OK
     if claim.kind == "multi":
-        if not who or not _named(sent) and not since.split() or _ALERTISH.search(sent) or _ASSUMED.search(clause) or end == "?":
+        if not who or not (_named(sent) or re.search(r"\b(?:it|it's|its|they|shares)\b", sent, re.I)) or _ALERTISH.search(sent) or _ASSUMED.search(clause) or end == "?":
             return OK
         moved = f.market.quote(who[-1], f.scenario()).change_pct
-        return OK if (moved > 90 if claim.value > 0 else moved < -45) else WRONG
+        return OK if (abs(moved) >= claim.value if claim.value in (10, 100) else moved >= claim.value if claim.value > 0 else moved <= claim.value) else WRONG
     kinds = ("pct", "usd") if claim.kind == "bare" else (claim.kind,)
     fresh = [x for s in who for x in f.today(s)]
     about = [x for x in (*fresh, *f.items) if x.kind in kinds]
@@ -516,7 +532,7 @@ class NumberGuard:
 
     def _run(self, final: bool) -> str:
         out = ""
-        while (c := claim_in(self.buf)) is not None:
+        while (c := self._next_claim()) is not None:
             rest = self.buf[c.end:]
             start = self._lead(c.start)
             if not final and not self._complete(c, rest):
@@ -542,6 +558,15 @@ class NumberGuard:
                 out += extra
             return out
         return out + self._release(len(self.buf) if final else self._held())
+
+    def _next_claim(self) -> Claim | None:
+        c = claim_in(self.buf)
+        m = _LONE_PERCENT.search(self.buf[:c.start] if c else self.buf)
+        if m is not None:                                      # "down XCIX percent": a percent of what?
+            before = (self.said + self.buf[:m.start()]).split()
+            if before and before[-1].lower() not in _BEFORE_PERCENT and before[-1][-1].isalnum() and value_of_word(before[-1]) is None:
+                return Claim(m.start(), m.end(), "pct", float("nan"), 0)
+        return c
 
     @staticmethod
     def _complete(c: Claim, rest: str) -> bool:
@@ -575,7 +600,9 @@ class NumberGuard:
             w = tokens[i - 1][0].strip().lower()
             inside = w in ("and", "point", "half", "dollars", "dollar", "percentage", "per", "basis", "us", "million", "billion", "trillion")
             if not (w in _LEAD or w == "half" or value_of_word(w) is not None or re.fullmatch(r"[^a-z]*\d.*[^.,;:!?]", w) or (
-                    w in ("of", "its") and i >= 2 and tokens[i - 2][0].strip().lower() in ("half", "of")) or inside and i >= 2 and (
+                    w in ("of", "its", "their", "value") and i >= 2 and re.match(r"half|of|its|their|third|quarter|fifth|tenth", tokens[i - 2][0].lower())) or (
+                    re.fullmatch(r"(?:third|quarter|fifth|tenth)s?|times", w) and i >= 2 and value_of_word(tokens[i - 2][0].strip()) is not None
+                    or re.fullmatch(r"third|quarter|fifth|tenth", w) and i >= 2 and tokens[i - 2][0].strip().lower() == "a") or w in ("double", "triple", "wiped") or inside and i >= 2 and (
                     value_of_word(tokens[i - 2][0].strip()) is not None or tokens[i - 2][0].strip().lower() in ("dollars", "dollar", "point"))):
                 break
             i -= 1

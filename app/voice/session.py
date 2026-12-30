@@ -27,6 +27,7 @@ from app.agent.llm import FILLER, LLM, ON_BACKUP, Turn
 from app.agent.prompt import build_system_prompt
 from app.agent.i18n import line
 from app.agent.numbers import Facts, NumberGuard
+from app.agent.promises import PromiseGuard
 from app.agent.speech import SpeechFilter, clean
 from app import behind, db, fiction, judges, live, safewords
 from app.agent import confirm
@@ -107,6 +108,7 @@ HOLD_MAX_S = 120.0           # "hold on": how long it waits quietly before it as
 CATCH_UP_DAYS = 7            # how far back, at most
 SLOW_NOTE = """
 The caller asked you to speak slowly. One short sentence with one fact, two sentences at most."""
+MAX_ANSWER_CHARS = 3_000          # about three minutes of talking
 SPEED_ERROR_S = 10.0         # Twilio's refusal of a new voice comes within this time, or it was accepted
 _VOICE_ONLY = re.compile(r"voice|tts", re.I)
 _HINT_ERROR = re.compile(r"hint|transcription|speech ?model|stt", re.I)
@@ -1824,18 +1826,26 @@ class CallSession:
                     async for chunk in self.llm.stream(fiction.to_fiction(asked), window, tools):
                         yield chunk
                 live.step(self.call_sid, "model")
-                guard, words = NumberGuard(self.facts, turn, self.recent_symbols), answer()
+                guard, promises, words, received = NumberGuard(self.facts, turn, self.recent_symbols), PromiseGuard(), answer(), 0
                 async for chunk in words:
                     if gen != self.generation:
                         return
                     if nudged and chunk == FILLER and not sent:
                         continue                      # "One moment. One sec." is one too many
-                    emit(guard.feed(filt.feed(chunk)))
-                    if guard.stopped:                 # a wrong number: what else it says is built on that
+                    received += len(chunk)
+                    emit(guard.feed(promises.feed(filt.feed(chunk))))
+                    if received > MAX_ANSWER_CHARS:   # an answer that never ends: what was said so far is enough
+                        await words.aclose()
+                        filt = SpeechFilter()
+                        break
+                    if guard.stopped or promises.stopped:                 # a wrong number: what else it says is built on that
                         await words.aclose()
                         break
-                emit(guard.feed(filt.flush()))
+                emit(guard.feed(promises.feed(filt.flush()) + promises.flush()))
                 emit(guard.flush())
+                if promises.stopped and not guard.stopped:
+                    emit(guard.joint() + line(promises.broke))
+                    self.event("promise", kept=promises.broke, turn=turn)
                 if guard.stopped and self.proposal is not None and self.proposal[0] == turn:
                     emit(guard.joint() + clean(line("in_full").format(summary=self.proposal[1])))
                 if guard.checked or guard.fixed:

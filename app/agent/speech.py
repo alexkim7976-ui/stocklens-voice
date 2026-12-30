@@ -15,7 +15,9 @@ from app.fiction import to_fiction
 from app.market.mock import NAMES, STOCKS
 
 _URL = re.compile(r"(https?://|www\.)\S+", re.IGNORECASE)
-_MD = re.compile(r"[*_#`>\[\]|~]")
+_TAG = re.compile(r"</?[a-zA-Z!][^<>]{0,80}>|\[(?:\w+ )?(?:pause|laughs?|sighs?|music|beep|silence|break|breath)\](?!\()", re.I)      # never spoken, never a gap in a number
+_OPEN_TAG = re.compile(r"\S*(?:<[/a-zA-Z!][^<>]{0,80}|\[\w{0,12} ?\w{0,12})$")
+_MD = re.compile(r"[*_#`<>\[\]|~]")
 _SPACES = re.compile(r"[ \t]{2,}")
 _ODD_SPACES = re.compile(r"[\u00a0\u2000-\u200a\u202f\u3000]")
 _INVISIBLE = re.compile("[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]")      # they could split a word or a number
@@ -54,7 +56,7 @@ def normalize(text: str, before: str = "") -> str:
 
 def clean(text: str, before: str = "") -> str:
     text = _URL.sub("", text)
-    text = _MD.sub("", text)
+    text = _MD.sub("", _TAG.sub("", text))
     text = text.replace("\n", " ")
     return to_fiction(_SPACES.sub(" ", normalize(text, before)))
 
@@ -74,6 +76,10 @@ class SpeechFilter:
         cut = max(self._buf.rfind(" "), self._buf.rfind("\n"))
         if cut < 0:
             return ""
+        if (m := _OPEN_TAG.search(self._buf[: cut + 1])) is not None:       # a tag that isn't closed yet
+            cut = m.start() - 1
+            if cut < 0:
+                return ""
         ready, self._buf = self._buf[: cut + 1], self._buf[cut + 1:]
         return self._release(ready)
 

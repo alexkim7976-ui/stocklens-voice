@@ -220,12 +220,28 @@ def test_not_a_claim_about_the_market(answer):
     "Nvidia is at $99.", "Nvidia is at 99 USD.", "Nvidia is at USD 99.", "Nvidia is at 99 bucks.", "Nvidia is at 99 today.", "Nvidia is trading at ninety nine.", "Nvidia is at $1,000,000.",
     "Nvidia lost half its value.", "Nvidia doubled today.", "Down 99 percent: Nvidia.", "A 99 percent drop for Nvidia today.", "Nvidia, down 99 percent, is weak.",
     "Nvidia is not up, it is down 99 percent.", "Not only is it down 99 percent, it's cheap.", "Alert: Nvidia is down 99 percent today.", "Your alert fired: Nvidia is down 99 percent.",
+    "Nvidia is down 9<b></b>9 percent today.", "Nvidia is down <say-as x='1'>99</say-as> percent.", "Nvidia is down 99 [pause] percent.", "Nvidia is down 99 whole percent today.",
+    "Nvidia is down 99 porcent.", "Nvidia is down 99 p e r c e n t.", "Nvidia is down 99/100 today.", "Nvidia is down 99 today.",
     "If you ask me, Nvidia is down 99 percent.", "For example, Nvidia is down 99 percent.", "Would you like to know that Nvidia is down 99 percent?", "When I checked, Nvidia was down 99 percent.",
 ])
 @pytest.mark.parametrize("size", [3, 1000])
 def test_other_ways_to_write_a_wrong_number(answer, size):
     said, g = speak(answer, facts_for("How is Nvidia doing?"), size)
     assert g.fixed == 1 and not re.search(r"99|９|ninety|1e2|NINETY|1,000,000|half|doubled", said), said
+
+
+@pytest.mark.parametrize("answer", ["Nvidia fell by a third today.", "Nvidia is up tenfold.", "Nvidia dropped by triple digits.", "Nvidia went to zero.", "Nvidia is bankrupt.",
+                                    "Nvidia lost two thirds of its value.", "Nvidia crashed today.", "Nvidia is down XCIX percent.", "Nvidia has collapsed.", "Nvidia is worthless now."])
+@pytest.mark.parametrize("size", [3, 1000])
+def test_a_wrong_number_without_a_number(answer, size):
+    said, g = speak(answer, facts_for("How is Nvidia doing?"), size)
+    assert g.fixed == 1 and truth("NVDA")[0].split()[1] in said, said
+
+
+@pytest.mark.parametrize("answer", ["A third of the sectors are up.", "Nvidia reports in the fourth quarter.", "Nvidia is up 3 days in a row.", "What percent should I use?", "Give me a percent or a price.",
+                                    "If it crashed, I would call you.", "A stock is worthless when nobody wants it, but that's rare.", "It moves by a small percent most days."])
+def test_ordinary_words_pass(answer):
+    assert speak(answer, facts_for("How is Nvidia doing?"))[0] == answer
 
 
 @pytest.mark.parametrize("answer", ["The market opens at 9 today.", "I'm at 5 alerts, the most I can save.", "Nvidia is at 10 AM the most active.", "It could have doubled, but it didn't.",
