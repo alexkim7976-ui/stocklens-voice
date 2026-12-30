@@ -17,6 +17,13 @@ def _ms(d: dict) -> str:
     return f"in {max(1, int(d['ms']))} ms"
 
 
+def short(kind: str, d: dict) -> str | None:
+    """The same for the filmed screen, in a few words: only what a check stopped."""
+    if kind == "numbers" and d["fixed"]:
+        return "stopped a wrong number"
+    return "stopped a broken rule" if kind == "promise" else None
+
+
 def words(kind: str, d: dict) -> str | None:
     if kind == "lookup":
         what = list(dict.fromkeys(LOOKUPS[t] for t in d["tools"] if t in LOOKUPS))
@@ -41,6 +48,8 @@ def words(kind: str, d: dict) -> str | None:
             return "A number didn't match the data: you heard the right one instead"
         return "Checked 1 number against the data before saying it" if d["checked"] == 1 else \
             f"Checked {d['checked']} numbers against the data before saying them"
+    if kind == "practice":
+        return "Practice: what you say now is not kept, not shown and not sent to the model"
     if kind == "slower":
         return "The voice itself is slower now" if d["on"] else "The voice is back to its normal speed"
     if kind == "plain_words":

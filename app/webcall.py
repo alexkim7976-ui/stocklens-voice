@@ -64,7 +64,7 @@ async def sdk():
 async def page():
     nonce = secrets.token_urlsafe(16)
     twilio = "https://eventgw.twilio.com https://media.twiliocdn.com https://sdk.twilio.com"
-    body = to_fiction(PAGE).replace("__NONCE__", nonce).replace("__MODEL__", MODEL).replace("__ENABLED__", "yes" if get_settings().web_call_enabled else "no")
+    body = to_fiction(PAGE).replace("__NONCE__", nonce).replace("__MODEL__", MODEL).replace("__DAYS__", str(get_settings().data_retention_days)).replace("__ENABLED__", "yes" if get_settings().web_call_enabled else "no")
     return HTMLResponse(body, headers={
         "Content-Security-Policy": (
             f"default-src 'none'; script-src 'self' 'nonce-{nonce}'; style-src 'nonce-{nonce}'; "

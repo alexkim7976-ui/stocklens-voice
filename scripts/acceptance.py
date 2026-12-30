@@ -352,6 +352,16 @@ async def after_the_call(r: Results, p: Phone, cfg: dict, env: dict, sid: str, f
     a, b = await c.say("What can you do?"), await c.say("What else?")
     r.add("C22", "'What can you do?' gives three things to say, and 'What else?' gives others",
           a.count("Or: ") == 2 and b.count("Or: ") == 2 and "Alert me if Tesla drops 5 percent" in a and a.split("Or: ")[1] not in b, a)
+    intro, scam = await c.say("Practice a scam call"), await c.reply()
+    a = await c.say("Who is this?")
+    r.add("C25", "'Practice a scam call' plays a scammer, and then tells what gave it away",
+          intro.startswith("This is practice") and "security team" in scam and "You gave nothing away" in a and "Three signs" in a, a)
+    a = await c.say("Make a mistake")
+    r.add("C26", "'Make a mistake': a wrong number is caught by the same check, and the right one is said",
+          "made up" in a and "40 percent" in a and "40 percent" not in a.partition("After the check")[2] and "didn't stop it" not in a, a)
+    a = await c.say("Give me my receipt")
+    r.add("C27", "'Give me my receipt' tells what the server did on this call",
+          bool(re.search(r"I checked \d+ numbers? .*corrected 1\.", a)) and "Nothing was saved" in a and "no recording and no transcript" in a, a)
     for keys in ("0", "3", "3", "2"):
         await _keys(c, keys)
     saved = await _keys(c, "1")

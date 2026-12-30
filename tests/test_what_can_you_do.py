@@ -6,8 +6,8 @@ import re
 import pytest
 
 from app import db, fiction
-from app.agent.confirm import (classify_another, classify_call_later, classify_called_me, classify_catch_up, classify_help, classify_safe_words,
-                               classify_show_me, classify_since_when, classify_speed)
+from app.agent.confirm import (classify_another, classify_call_later, classify_called_me, classify_catch_up, classify_help, classify_mistake,
+                               classify_practice, classify_receipt, classify_safe_words, classify_show_me, classify_since_when, classify_speed)
 from app.agent.glossary import asked_term
 from app.agent.router import plan
 from app.config import get_settings
@@ -42,7 +42,7 @@ def phrases(text):
 def works(phrase):
     p = fiction.from_fiction(phrase)
     return bool(plan(p, ["NVDA"]) or classify_show_me(p) or classify_called_me(p) or classify_since_when(p) or asked_term(p) or classify_speed(p)
-                or classify_call_later(p) or classify_another(p) or classify_catch_up(p) or classify_safe_words(p)
+                or classify_practice(p) or classify_mistake(p) or classify_receipt(p) or classify_call_later(p) or classify_another(p) or classify_catch_up(p) or classify_safe_words(p)
                 or re.match(r"(Call my phone|Alert me if \w+(?: \w+)? drops 5 percent|Call me tomorrow at 10|Run the \w+(?: \w+)? demo)", p))
 
 

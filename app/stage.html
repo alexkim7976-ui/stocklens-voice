@@ -89,6 +89,11 @@
   }
   steps.seen = new Set();
 
+  // A check stopped something the model wrote: said on the server's box, until the next question.
+  function checked(t) {
+    if (t.check && !steps.seen.has("check")) { steps.seen.add("check"); queue.push(() => node("server", true, t.check)); }
+  }
+
   function lines(all) {
     const last = all.slice(-3), now = JSON.stringify(last);
     if (now === drawn) return;
@@ -131,7 +136,7 @@
         return;                                                  // the last words stay until the next call
       }
       $("about").textContent = d.about + ". Simulated market data";
-      lines(d.lines); steps(d.turn, d.hearing);
+      lines(d.lines); steps(d.turn, d.hearing); checked(d.turn);
     } catch (e) { if (++failed > 20) $("about").textContent = "No connection to the server"; }
     finally { busy = false; }
   }

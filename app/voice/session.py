@@ -27,6 +27,7 @@ from app.agent.llm import FILLER, LLM, ON_BACKUP, Turn
 from app.agent.prompt import build_system_prompt
 from app.agent.i18n import line
 from app.agent.numbers import Facts, NumberGuard
+from app.receipt import Receipt, spoken as receipt_spoken
 from app.agent.promises import PromiseGuard
 from app.agent.speech import SpeechFilter, clean
 from app import behind, db, fiction, judges, live, safewords
@@ -39,7 +40,7 @@ from app.agent.tools import (DEMO_EVENT_S, MAX_ALERTS, MAX_HOLDINGS, MAX_WATCHLI
 from app.config import get_settings
 from app.logutil import log_event
 from app.privacy import CallerWords, PhoneNumber
-from app.voice import guide, hints
+from app.voice import guide, hints, practice
 from app.voice.draft import Draft, same_words
 from app.voice.twiml import stt_hints
 from app.worker.alert_watcher import alert_greeting, missed_summary, quiet_for_phone
@@ -108,6 +109,7 @@ HOLD_MAX_S = 120.0           # "hold on": how long it waits quietly before it as
 CATCH_UP_DAYS = 7            # how far back, at most
 SLOW_NOTE = """
 The caller asked you to speak slowly. One short sentence with one fact, two sentences at most."""
+MISTAKES = ("mistake_number", "mistake_advice", "mistake_card")
 MAX_ANSWER_CHARS = 3_000          # about three minutes of talking
 SPEED_ERROR_S = 10.0         # Twilio's refusal of a new voice comes within this time, or it was accepted
 _VOICE_ONLY = re.compile(r"voice|tts", re.I)
@@ -254,6 +256,7 @@ class CallSession:
         self.recent_symbols: list[str] = list(recent_symbols or [])   # alert calls start with the alerted stocks
         self.saved_symbols = list(self.recent_symbols)
         self.discussed: list[str] = list(self.recent_symbols)            # for the call summary email
+        self.receipt = Receipt()                               # what the server did on this call, as counts
         self.events: list[dict] = []
         self.early: dict[str, tuple[float, asyncio.Task]] = {}
         self.prefetch_hits = 0
@@ -275,6 +278,9 @@ class CallSession:
         self.drafts, self.turn_drafts = 0, 0
         self.hints, self.hints_sent, self.can_hint = stt_hints(), 0.0, True      # what the recognizer was told to expect
         self.lost = 0                          # answers in a row that said "I didn't catch that"
+        self.practice: list | None = None                      # [script, pushed once]: what the caller says now goes nowhere
+        self.practices, self.mistakes, self.keys_off_until = 0, 0, 0.0
+        self.staged: set[int] = set()                          # replies the model must not hear about, not even half of one
         self.guided, self.tried, self.offered = False, set(), set()      # "what can you do?": what they tried, what was suggested
         self.new_step, self.tip, self.tips = False, "", 0
         self.repeats = 0                       # times in a row the caller asked to hear it again
@@ -340,6 +346,10 @@ class CallSession:
                                 "detail": detail})
         if (note := behind.words(kind, {**detail, **(page_only or {})})) is not None:
             live.tech(self.call_sid, note)                     # only on the visitor's own page
+        if (note := behind.short(kind, detail)) is not None:
+            live.check(self.call_sid, note)
+        self.receipt.note(kind, {**detail, **(page_only or {})})
+        live.receipt(self.call_sid, self.receipt.counts())
 
     # ---------------- writer ----------------
 
@@ -418,6 +428,10 @@ class CallSession:
                 return
             self.held = None
             await db.end_screening(self.call_sid)
+        if self.practice is not None:
+            live.caller(self.call_sid, practice.NOT_SHOWN)
+            await self._practice_answer(practice.judge(text))
+            return
         if self.code_entry and (m := _SPOKEN_CODE.fullmatch(text)):
             await self._check_code(re.sub(r"\D", "", m[1]))     # never kept, logged or shown to the model
             return
@@ -443,6 +457,15 @@ class CallSession:
         if not by_key:
             self.uses_keys, self.keyed = False, None
         self.repeats = self.repeats + 1 if confirm.classify_repeat(text) else 0
+        if confirm.classify_practice(text):
+            await self._practice()
+            return
+        if confirm.classify_mistake(text):
+            await self._mistake()
+            return
+        if confirm.classify_receipt(text):
+            await self._interrupt_with(receipt_spoken(self.receipt.counts()))
+            return
         if confirm.classify_judge(text) and self._can_start_tour():
             await self._start_tour()
             return
@@ -548,6 +571,13 @@ class CallSession:
         cut off, nothing waiting = nothing saved). Other keys are ignored and do not use up
         the turn, so a slip of the finger doesn't make an open question go stale."""
         self._heard_caller()
+        if self.practice is not None and not self.ending:
+            self.keys_off_until = time.monotonic() + practice.KEYS_OFF_S
+            await self._practice_answer("gave")
+            return
+        if time.monotonic() < self.keys_off_until:             # the rest of a made-up code
+            self.keys_off_until = time.monotonic() + practice.KEYS_OFF_S
+            return
         self.pressed, waiting = True, self.on_hold
         if waiting:
             self._end_hold()
@@ -863,7 +893,7 @@ class CallSession:
         if self.mode in ("alert", "guest_alert") and self.alerts:
             return list(guide.ON_AN_ALERT)
         if self.tool_ctx is not None and self.tool_ctx.is_owner:
-            return list(guide.OWNER)
+            return [s for s in guide.OWNER if s != "practice" or self.mode not in (*OPENINGS, "outbound_test")]
         no = set() if self._can_show() and not self.verified_guest else {"show"}
         if self.verified_guest or await self._phone_blocker() is not None:
             no.add("phone")
@@ -894,11 +924,83 @@ class CallSession:
         self.offered.add(key)
         return f" Next, try: {self.tip}"
 
-    async def _interrupt_with(self, text: str, remember: str | None = None) -> None:
+    async def _interrupt_with(self, text: str, remember: str | None = None, staged: bool = False) -> None:
         """A fixed line that replaces whatever is being said."""
         self.generation += 1
         await self._stop_current()
-        await self._say(text, remember)
+        await self._say(text, remember, staged=staged)
+
+    # ---------------- practice a scam call ----------------
+
+    async def _practice(self) -> None:
+        """We play a scam caller, with fixed words. Until it ends, on_prompt, on_partial and on_dtmf send everything here."""
+        if self.mode in (*OPENINGS, "outbound_test"):
+            await self._interrupt_with(line("practice_not_here"))
+            return
+        lead, self.judge_offer = await self._close_question(), False
+        script = practice.SCRIPTS[self.practices % len(practice.SCRIPTS)]
+        self.practices, self.practice = self.practices + 1, [script, False, False]
+        self.event("practice")
+        note = "(You and the caller practiced spotting a scam call. It is over.)"
+        await self._interrupt_with(lead + line("practice_intro"), note, staged=True)
+        self._play_scammer(script.opening, after=lead + line("practice_intro"))
+
+    def _play_scammer(self, words: str, after: str = "") -> None:
+        if after:
+            self._play("ring.wav", interruptible=True)
+        self.staged.add(self.generation)
+        self._emit(self.generation, words, True)
+        self._spoke(words)
+        self.quiet_since += speech_seconds(after)              # the silence begins after both
+
+    async def _practice_answer(self, how: str) -> None:
+        """How they did, without a word of what they said, and without keeping it."""
+        script, pushed, unheard = self.practice
+        if unheard and how != "stop" or how == "unclear" and not pushed:
+            self.practice[1:] = [pushed or not unheard, False]
+            self.generation += 1
+            await self._stop_current()
+            self._play_scammer(script.opening if unheard else script.push)
+            return
+        self.practice = None
+        self.silence_asked = False
+        if how == "stop":
+            await self._interrupt_with(line("practice_stopped"), "(The practice is over.)")
+            return
+        first = {"spotted": "practice_spotted", "safe words": "practice_safe_words", "gave": "practice_gave"}.get(how, "practice_unclear")
+        signs = f"{script.signs[0]}, {script.signs[1]}, and {script.signs[2]}"
+        await self._interrupt_with(f"{line(first)} {line('practice_lesson').format(signs=signs)}", "(The practice is over.)", staged=True)
+
+    # ---------------- "make a mistake" ----------------
+
+    async def _mistake(self) -> None:
+        """A wrong sentence, on purpose, through the same checks as the model's words. What comes out is what is said."""
+        lead = await self._close_question()
+        self.facts.proposal = None
+        kind, stock = MISTAKES[self.mistakes % len(MISTAKES)], self._topic() or "NVDA"
+        self.mistakes += 1
+        if self.tool_ctx is not None:
+            self.tool_ctx.scenario = await db.active_overrides(self.tool_ctx.user_id)
+        name, wrong = NAMES[stock], ""
+        if kind == "mistake_number":
+            moved = MockMarket().quote(stock, self.facts.scenario()).change_pct
+            wrong = f"{name} is {'down' if moved > 0 else 'up'} 40 percent today."
+        elif kind == "mistake_advice":
+            wrong = f"You should buy {name} now."
+        else:
+            wrong = "Credit card number, please."
+        promises, guard = PromiseGuard(), NumberGuard(self.facts, self.turns, [stock])
+        right = guard.feed(promises.feed(clean(wrong + " "))) + guard.feed(promises.flush()) + guard.flush()
+        if promises.stopped:
+            right = right + guard.joint() + line(promises.broke)
+            self.event("promise", kept=promises.broke, turn=self.turns)
+        if guard.checked:
+            self.event("numbers", checked=guard.checked, fixed=guard.fixed, turn=self.turns)
+        if not (promises.stopped or guard.stopped):
+            await self._interrupt_with(lead + line("mistake_missed"))
+            return
+        await self._interrupt_with(lead + line(kind).format(lie=wrong, right=right), f"(You showed the caller how a wrong sentence is stopped.) {right}", staged=True)
+        self.last_reply = clean(right)                         # "say that again": only the right one
 
     async def _send_code(self) -> str:
         """The caller said yes. Checks again (the proposal may be minutes old), then texts the code."""
@@ -1070,14 +1172,17 @@ class CallSession:
         self.system += ("\nThe caller typed the owner's PIN: this is the owner. Their alerts are real and "
                         "will place calls to their phone.")
 
-    async def _say(self, text: str, remember: str | None = None, hint: bool = False) -> None:
+    async def _say(self, text: str, remember: str | None = None, hint: bool = False, staged: bool = False) -> None:
         """A fixed line from the server (not the model). `remember`: what the model is told instead of the
-        exact words, for things it has no need to know."""
+        exact words, for things it has no need to know. `staged`: a part we play, so nothing in it is a fact."""
         gen, spoken = self.generation, clean(text)
         self._emit(gen, spoken, False)
         self._emit(gen, self._keys_hint(spoken) if hint else "", True)
         self._add("assistant", remember or spoken)
-        self.facts.heard(spoken)
+        if staged:
+            self.staged.add(gen)
+        else:
+            self.facts.heard(spoken)
         self._spoke(spoken)
 
     # ---------------- a person, or voicemail? ----------------
@@ -1180,6 +1285,9 @@ class CallSession:
             if self.task is not None and not self.task.done():
                 continue                                       # a reply is being prepared
             if now - self.quiet_since < self.silence_s:
+                continue
+            if self.practice is not None:
+                await self._practice_answer("unclear")
                 continue
             if self.silence_asked:
                 await self.end("silence")
@@ -1331,7 +1439,12 @@ class CallSession:
 
     async def on_interrupt(self, heard: str) -> None:
         heard = (heard or "").strip()
-        if self._late_interrupt():
+        late = self._late_interrupt()
+        if self.practice is not None and practice.before_the_scammer(heard, line("practice_intro")):
+            self.practice[2] = True                            # they talked over the introduction: that was no answer
+        if self.generation - late in self.staged:
+            heard = ""                                         # a scam script or a made-up number is not for the model
+        if late:
             await self._interrupt_previous_reply(heard)
             return
         self._heard_caller()
@@ -1396,7 +1509,7 @@ class CallSession:
         never a turn, never an interrupt, never a write."""
         if (text or "").strip():
             self._heard_caller()
-        if self.ending or self.tool_ctx is None or self.on_hold:
+        if self.ending or self.tool_ctx is None or self.on_hold or self.practice is not None:
             return
         calls = [(n, a) for n, a in plan(fiction.from_fiction(text or ""), self.recent_symbols) if n in EARLY_TOOLS]
         live.hearing(self.call_sid)
@@ -1453,7 +1566,8 @@ class CallSession:
                 or any(is_it(text) for is_it in (
                     confirm.classify_goodbye, confirm.classify_opt_out, confirm.classify_repeat, confirm.classify_judge,
                     confirm.classify_since_when, confirm.classify_show_me, confirm.classify_hold, confirm.classify_menu, confirm.classify_catch_up,
-                    confirm.classify_safe_words, confirm.classify_called_me, confirm.classify_help, confirm.classify_speed, confirm.classify_plain_words,
+                    confirm.classify_safe_words, confirm.classify_practice, confirm.classify_mistake, confirm.classify_receipt, confirm.classify_called_me,
+                    confirm.classify_help, confirm.classify_speed, confirm.classify_plain_words,
                     confirm.classify_call_later)))
 
     async def _start_draft(self, text: str, words: str) -> None:
@@ -1907,8 +2021,9 @@ class CallSession:
         self.end_reason = reason
         self.generation += 1
         await self._stop_current()
+        over, self.practice = line("practice_over") if self.practice is not None else "", None
         recap = await self._recap() if reason in ("caller_goodbye", "time_limit", "turn_limit") else ""
-        self._emit(None, recap + (words or line({"caller_goodbye": "goodbye_caller", "silence": "goodbye_silence",
+        self._emit(None, over + recap + (words or line({"caller_goodbye": "goodbye_caller", "silence": "goodbye_silence",
                                "voicemail": "goodbye_voicemail"}.get(reason, "goodbye"))), True)
         self.out.put_nowait((None, {"type": "end", "handoffData": json.dumps({"reason": reason})}))
 

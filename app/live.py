@@ -41,7 +41,7 @@ def for_page(key: str) -> dict:
     """The visitor's own call: what was said so far, or nothing."""
     for c in CALLS.values():
         if c["key"] and hmac.compare_digest(c["key"].encode(), key.encode()):
-            return {"live": True, "lines": _lines(c)}
+            return {"live": True, "lines": _lines(c), "receipt": c["receipt"]}
     return {"live": False, "lines": []}
 
 
@@ -63,7 +63,7 @@ def _lines(c: dict) -> list[dict]:
 
 def start(call_sid: str, mode: str, greeting: str, key: str | None = None) -> None:
     CALLS[call_sid] = {"mode": mode, "started_at": time.time(), "lines": deque(maxlen=MAX_LINES), "key": key,
-                       "hearing": False, "turn": 0, "turn_at": 0.0, "steps": {}}
+                       "hearing": False, "turn": 0, "turn_at": 0.0, "steps": {}, "check": None, "receipt": {}}
     if greeting:
         agent(call_sid, None, greeting)
         close_line(call_sid)
@@ -72,7 +72,7 @@ def start(call_sid: str, mode: str, greeting: str, key: str | None = None) -> No
 def caller(call_sid: str, text: str) -> None:
     if (c := CALLS.get(call_sid)) is not None:
         c["lines"].append({"who": "caller", "text": text, "cut": False})
-        c.update(hearing=False, turn=c["turn"] + 1, turn_at=time.monotonic(), steps={"server": 0})
+        c.update(hearing=False, turn=c["turn"] + 1, turn_at=time.monotonic(), steps={"server": 0}, check=None)
 
 
 def hearing(call_sid: str) -> None:
@@ -117,6 +117,18 @@ def tech(call_sid: str, text: str) -> None:
         c["lines"].append({"who": "tech", "text": text, "cut": False})
 
 
+def check(call_sid: str, text: str) -> None:
+    """A check stopped something in this turn: for the filmed screen (/stage)."""
+    if (c := CALLS.get(call_sid)) is not None:
+        c["check"] = text
+
+
+def receipt(call_sid: str, counts: dict) -> None:
+    """What the server has done on this call so far (app/receipt.py): for the visitor's own page only."""
+    if (c := CALLS.get(call_sid)) is not None:
+        c["receipt"] = counts
+
+
 def cut(call_sid: str) -> None:
     """The caller talked over the agent."""
     c = CALLS.get(call_sid)
@@ -147,4 +159,4 @@ def stage() -> dict:
         return {"live": False}
     c = max(mine, key=lambda c: c["started_at"])
     return {"live": True, "about": ABOUT.get(c["mode"], "Call"), "lines": _lines(c)[-STAGE_LINES:], "hearing": c["hearing"],
-            "turn": {"n": c["turn"], "steps": c["steps"]}}
+            "turn": {"n": c["turn"], "steps": c["steps"], "check": c["check"]}}

@@ -17,6 +17,7 @@ async def privacy():
         ("You are talking to an AI", "StockLens Voice is a computer program. All market data is simulated, and nothing it says is investment advice."),
         ("Your voice and words", "Twilio carries the call and turns speech into text. That text goes to Google's Gemini model, which writes the answer, sometimes while you are still talking. "
                                  "After \"hold on\", Twilio still hears the line, but this app sends nothing to Gemini until you are back. "
+                                 "When you practice a scam call, your answers are not sent to Gemini, shown or kept, and neither is how you did. "
                                  "Both companies handle it under their own terms. This app keeps no recording and no transcript. If you call from the browser page, it shows you your own call as text while the call lasts, and nobody else can see it. Please don't share private information."),
         ("Your phone number", "Twilio sees it, as with any call. This app uses it to count calls per day, stored as a one-way code instead of the number. "
                               "When we call a phone, the time is kept for two days under the same kind of code, so that \"did you just call me?\" has a true answer. "

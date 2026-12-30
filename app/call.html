@@ -36,6 +36,10 @@
   .switch { display:flex; gap:10px; align-items:center; min-height:44px; cursor:pointer; }
   .switch input { width:20px; height:20px; margin:0; accent-color:var(--go); }
   .switch input:focus-visible { outline:3px solid #257de0; outline-offset:2px; }
+  #receipt h2 { margin-top:0; } #receipt dl { margin:0; }
+  #receipt dl div { display:flex; justify-content:space-between; gap:16px; padding:6px 0; border-bottom:1px solid var(--line); }
+  #receipt dt { color:var(--muted); } #receipt dd { margin:0; font-weight:600; text-align:right; font-variant-numeric:tabular-nums; }
+  #receipt p { margin:12px 0 0; }
   ul { margin:0; padding-left:20px; } li { margin:4px 0; }
   [hidden] { display:none !important; }
 </style>
@@ -49,6 +53,12 @@
     <p id="state" role="status" class="muted">Your browser will ask to use the microphone.</p>
     <button type="button" id="mute" aria-pressed="false" hidden>Mute</button>
   </div>
+  <section id="receipt" class="card" hidden aria-labelledby="rh">
+    <h2 id="rh">Your call receipt</h2>
+    <dl id="items"></dl>
+    <p class="muted">Kept: no words. No recording and no transcript. The call's time, its length, counts, and any alert you saved are
+      kept for __DAYS__ days, without your number. The server counted all this; the AI model has no say in it.</p>
+  </section>
   <section id="captions" hidden aria-labelledby="ch">
     <h2 id="ch">Captions</h2>
     <div id="log" class="card" role="log" aria-live="polite" tabindex="0"></div>
@@ -78,7 +88,7 @@
   <h2>Things to say</h2>
   <ul>
     <li>How is Nvidia doing?</li><li>Compare Nvidia and AMD.</li><li>What is an ETF?</li>
-    <li>Alert me if Tesla drops 5 percent.</li><li>When did it start moving?</li><li>Show me.</li><li>Hold on.</li><li>Speak slower.</li><li>Say that again. Or just talk over it.</li>
+    <li>Alert me if Tesla drops 5 percent.</li><li>When did it start moving?</li><li>Show me.</li><li>Practice a scam call.</li><li>Make a mistake.</li><li>Give me my receipt.</li><li>Hold on.</li><li>Speak slower.</li><li>Say that again. Or just talk over it.</li>
   </ul>
   <p class="muted">You are talking to an AI. Twilio turns your speech into text and
     __MODEL__ writes the answers; this app keeps no recording or transcript. All prices are simulated.
@@ -98,7 +108,7 @@
     return;
   }
   // Captions: this page's own call, read with a key that only this page was given. Text only, never HTML.
-  let shown = "", said = [], began = null;
+  let shown = "", said = [], began = null, counts = null, look = null;
   function draw(lines) {
     const now = JSON.stringify(lines);
     if (now === shown) return;
@@ -118,17 +128,40 @@
   }
   $("behind").addEventListener("change", (e) => $("log").classList.toggle("plain", !e.target.checked));
   function watch(key) {
-    $("log").replaceChildren(); shown = ""; said = []; began = new Date();
+    $("log").replaceChildren(); shown = ""; said = []; counts = null; began = new Date(); $("receipt").hidden = true;
     $("captions").hidden = false; $("save").hidden = $("saved").hidden = true;
-    const ask = async () => {
+    look = async () => {
       try {
         const r = await fetch("/call/captions", { headers: { "X-Captions-Key": key }, cache: "no-store", credentials: "omit" });
         const d = r.ok ? await r.json() : { live: false };
-        if (d.live) draw(d.lines);
+        if (d.live) { draw(d.lines); counts = d.receipt; }
       } catch (e) { /* the call itself goes on */ }
-      if (call) timer = setTimeout(ask, 600);
     };
+    const ask = async () => { await look(); if (call) timer = setTimeout(ask, 600); };
     ask();
+  }
+  // What the server did on this call, as counts. It is asked for while the call lasts, and the server keeps no copy.
+  function receiptLines() {
+    const c = counts || {}, out = [];
+    if (c.checked) out.push(["Numbers checked against the data", String(c.checked)]);
+    if (c.fixed) out.push(["Wrong numbers corrected", String(c.fixed)]);
+    if (c.promises) out.push(["Rules kept: answers stopped", String(c.promises)]);
+    if (c.lookups) out.push(["Looked up", c.lookups + (c.lookups === 1 ? " time" : " times")]);
+    out.push(["Saved", c.saved ? c.saved + (c.saved === 1 ? " change" : " changes") : "nothing"]);
+    if (c.declined) out.push(["Turned down", String(c.declined)]);
+    if (c.practices) out.push(["Scam calls practiced", String(c.practices)]);
+    if (c.cut_in) out.push(["Times you cut in", String(c.cut_in)]);
+    if (c.first_words_ms !== undefined) out.push(["First word of an answer, usually", c.first_words_ms < 100 ? "at once" : "after " + (c.first_words_ms / 1000).toFixed(1) + " s"]);
+    return out;
+  }
+  function showReceipt() {
+    if (!counts) return;
+    $("items").replaceChildren(...receiptLines().map(([what, n]) => {
+      const row = document.createElement("div"), dt = document.createElement("dt"), dd = document.createElement("dd");
+      dt.textContent = what; dd.textContent = n; row.append(dt, dd);
+      return row;
+    }));
+    $("receipt").hidden = false;
   }
   // The visitor's own copy: made here in the page from what is on the screen. Nothing is sent anywhere.
   const two = (n) => String(n).padStart(2, "0");
@@ -138,7 +171,8 @@
     const body = said.filter((x) => notes || x.who !== "tech").map((x) => x.who === "tech" ? "  [" + x.text + "]"
       : (x.who === "caller" ? "You: " : "StockLens Voice: ") + x.text.trim() + (x.cut ? " (you cut in)" : ""));
     return ["StockLens Voice, " + day(began) + " " + two(began.getHours()) + ":" + two(began.getMinutes()),
-      "Simulated market data. Information, not investment advice.", "", ...body, ""].join("\r\n");
+      "Simulated market data. Information, not investment advice.", "", ...body,
+      ...(counts && !call ? ["", "Call receipt", ...receiptLines().map(([what, n]) => "  " + what + ": " + n), "  No recording and no transcript is kept."] : []), ""].join("\r\n");
   }
   $("save").addEventListener("click", () => {
     const a = document.createElement("a"), url = URL.createObjectURL(new Blob([transcript()], { type: "text/plain;charset=utf-8" }));
@@ -149,7 +183,7 @@
   });
   function idle(text) {
     $("save").hidden = !said.length;
-    call = null; busy = false; clearTimeout(timer);
+    call = null; busy = false; clearTimeout(timer); showReceipt();
     if (device) { device.destroy(); device = null; }
     $("go").textContent = "Start call"; $("go").classList.remove("live"); $("go").disabled = false;
     $("keys").hidden = $("mute").hidden = true; $("mute").setAttribute("aria-pressed", "false"); $("mute").textContent = "Mute";
@@ -182,7 +216,12 @@
       return "The microphone is blocked. Allow it in your browser's settings for this page, then start again.";
     return "The call could not connect. Check your connection and start again.";
   }
-  $("go").addEventListener("click", () => { if (call) call.disconnect(); else start(); });
+  $("go").addEventListener("click", () => {
+    if (!call) return start();
+    const c = call, soon = new Promise((done) => setTimeout(done, 400));     // one last look, so the receipt has the last half second too
+    $("go").disabled = true;
+    Promise.race([look ? look() : null, soon]).finally(() => c.disconnect());
+  });
   $("keys").addEventListener("click", (e) => { const b = e.target.closest("[data-k]"), k = b && b.dataset.k; if (k && call) call.sendDigits(k); });
   $("mute").addEventListener("click", () => {
     if (!call) return;

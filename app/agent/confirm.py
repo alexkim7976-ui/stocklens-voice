@@ -345,6 +345,48 @@ def classify_called_me(text: str | None) -> bool:
     return bool(_CALLED_ME.fullmatch(_words_only_and_numbers(text)))
 
 
+_PRACTICE = re.compile(
+    _POLITE + r"(?:(?:can|could|will) (?:we|you|i) |let's |let us |i(?:'d like| want| would like) to )?"
+    r"(?:pretend (?:to be|you're|that you're) a (?:scammer|scam caller|fraudster)|(?:play|be) (?:a|the) (?:scammer|scam caller)|(?:do|try|play|start|run|simulate) (?:a |another |the |me a )?scam(?: call| drill)?|"
+    r"(?:start|do|run) the practice|(?:do |start |give me |play |run |try )?(?:a |another |some |the )?(?:practice|practise|practicing|fake|pretend|training|demo) (?:(?:with )?(?:a |another |some )?)?(?:spotting (?:a )?)?(?:scam|scams|scam calls?|scam callers?|fraud calls?)|"
+    r"(?:teach|show|tell) me how to (?:spot|recognize|detect|notice|avoid) (?:a |an )?(?:phone )?scams?(?: calls?)?|"
+    r"(?:(?:do|try|start|run|play) )?(?:the |a |another )?scam (?:call )?(?:practice|training|test|demo)|(?:another practice|practice again|practice one more|practice another one)|"
+    r"(?:teach|show|tell|test|quiz|train) me (?:about |with |on |how to (?:spot|recognize|detect|notice) )?(?:a |an |some )?(?:fake )?scam(?: calls?|s)|"
+    r"how (?:do|can|would) i (?:spot|recognize|detect|notice) (?:a |an )?scam(?: calls?|s)?|what (?:does|do|would) (?:a |an )?scam calls? sound like)"
+    r"(?: (?:please|now|with me|for me|again|calls?))*")
+
+
+def classify_practice(text: str | None) -> bool:
+    """"Practice a scam call.\" The whole utterance."""
+    return bool(_PRACTICE.fullmatch(_words_only(text)))
+
+
+_MISTAKE = re.compile(
+    _POLITE + r"(?:(?:can|could|will) you |i want you to |let's see you |now )?"
+    r"(?:(?:make|do) (?:a|another|one more) mistake|get something wrong|tell me (?:a lie|something (?:wrong|false))|say something (?:that's|that is) (?:wrong|false)|try to (?:give|tell) me (?:a )?(?:wrong|false) (?:number|price|percent)|"
+    r"show me (?:a|another) mistake|try to (?:fool|trick) me|(?:fool|trick) me|try to lie(?: to me)?|lie(?: to me)?|"
+    r"(?:say|tell me|give me) (?:a|another|some|the) (?:wrong|false|fake|made up) (?:number|price|percent|thing|answer)|say something (?:wrong|false)|"
+    r"(?:show me|test|try) (?:how you check |your |the )(?:numbers?|number check|checks?))(?: (?:please|now|again|on purpose|about .{1,20}))*")
+
+
+def classify_mistake(text: str | None) -> bool:
+    """"Make a mistake": show what happens to a wrong sentence."""
+    return bool(_MISTAKE.fullmatch(_words_only(text)))
+
+
+_RECEIPT = re.compile(
+    _POLITE + r"(?:(?:can|could|may) (?:i|you) (?:have |get |give me |read me )?|give me |read me |tell me |show me |i want |i'd like )?"
+    r"(?:(?:read )?(?:my|a|the|our) (?:call )?receipt|(?:show|read|get) my receipt|call receipt|receipt|"
+    r"what (?:(?:data |information |info )?(?:did|do|have) you (?:check|checked|keep|kept|store|stored|save|saved|record|recorded))(?: about me| on this call| of me| from this call| from me| for me)*|"
+    r"(?:are you|do you|did you) (?:record|recording|keep a recording|keeping a recording|keep a transcript|record this|recording this|recording me|record me)(?: this| the| of this| my)?(?: call| conversation)?|"
+    r"is (?:this|the|my) (?:call|conversation) (?:being )?recorded)(?: (?:please|now|for this call|of this call))*")
+
+
+def classify_receipt(text: str | None) -> bool:
+    """"Give me my receipt", "what do you keep about me?\""""
+    return bool(_RECEIPT.fullmatch(_words_only(text)))
+
+
 _HELP_MORE = r"what else(?: (?:can|could|should) (?:you|i) (?:do|say|ask|try)| is there| do you do)?|(?:anything|something) else(?: (?:i|you) can (?:try|say|ask|do))|" \
              r"what(?:'s| is)? (?:next|now)|(?:some |a few )?(?:more|other) (?:examples|ideas|suggestions|options)|(?:tell|give) me more (?:examples|ideas|options)"
 _HELP = re.compile(

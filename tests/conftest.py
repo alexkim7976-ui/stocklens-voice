@@ -93,6 +93,7 @@ def client(app):
         # pytest switches its own hang guard off once a test has failed, and a failed test may have left a socket open.
         faulthandler.dump_traceback_later(60, exit=True, file=sys.__stderr__)
     faulthandler.cancel_dump_traceback_later()
+    asyncio.run(db.run(lambda conn: conn.execute("DELETE FROM market_overrides")))      # a demo's move lasts half an hour, a test doesn't
 
 
 def sign(url: str, params: dict) -> str:

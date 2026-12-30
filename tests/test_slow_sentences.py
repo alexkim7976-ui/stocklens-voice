@@ -8,7 +8,7 @@ import pytest
 
 from app.agent import confirm, glossary, numbers, router, speech
 from app.live import without_numbers
-from app.voice import draft, guide, hints
+from app.voice import draft, guide, hints, practice
 from app.voice.ws import MAX_PROMPT_CHARS
 
 
@@ -25,14 +25,15 @@ RULES = {n: f for n, f in inspect.getmembers(confirm, inspect.isfunction) if n.s
 RULES |= {"find_symbols": router.find_symbols, "asked": hints.asked, "clean": speech.clean, "asked_term": glossary.asked_term, "same_words": draft.same_words,
           "without_numbers": without_numbers, "was_read_out": lambda t: confirm.was_read_out(ALERT, t),
           "heard_enough": lambda t: confirm.heard_enough(READ, t) or confirm.heard_enough(t, t[:900])}
-RULES |= {"numbers": check_numbers, "step_of": guide.step_of}
+RULES |= {"numbers": check_numbers, "step_of": guide.step_of, "judge": practice.judge, "before_the_scammer": lambda t: practice.before_the_scammer(t, t)}
 WORDS = ("when did it the a my stock start falling fall um so okay please hold on i'm back show me alert what is and s&p market walk through "
-         "another percent call later in minutes yes no slower one two six safe words was that you who help what can say dollars 5 6.2").split()
+         "another percent call later in minutes yes no slower one two six safe words was that you who help what can say dollars 5 6.2 "
+         "practice scam call make mistake receipt record keep about wrong stop this the ask my how do i pay").split()
 
 
 def sentences():
     r = random.Random(1)
-    pieces = [*WORDS, "a", "'", "&", " ", ".", "?", "-", "1", "\u202e", "so um ", "when did the ", "it it ", "let me ", "1,", "1.1", "J.", "A M ", "a. ", "a? ", "(", "one ", "one and ", "5 percent ", "$5.", "5,", "i got a call ", "or was it ", "one hundred ", "is up "]
+    pieces = [*WORDS, "a", "'", "&", " ", ".", "?", "-", "1", "\u202e", "so um ", "when did the ", "it it ", "let me ", "1,", "1.1", "J.", "A M ", "a. ", "a? ", "(", "one ", "one and ", "5 percent ", "$5.", "5,", "i got a call ", "or was it ", "one hundred ", "is up ", "stop ", "stop the ", "practice a ", "scam ", "do the ", "about me ", "this call ", "how do i ", "please ", "i want to "]
     for p in pieces:
         for gap in ("", " "):
             s = (p + gap) * (MAX_PROMPT_CHARS // len(p + gap) + 1)

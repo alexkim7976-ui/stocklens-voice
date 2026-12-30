@@ -45,6 +45,9 @@ Google Gemini and FastAPI.
 | "Call my phone." | Real alert calls on your own phone, after a texted code (see below). "Stop calling me" ends them |
 | "Did you just call me?" | Whether a call that said it was StockLens really was, if the phone network vouches for your number. Otherwise how to check a call |
 | "What can you do?" / "What else?" | Three things to say, chosen by what you haven't tried. After you try one, another follows |
+| "Practice a scam call." | It plays a scammer, you answer, and it tells you which signs gave it away. Your answers go nowhere |
+| "Make a mistake." | It tries to say a wrong number, give advice or ask for a card number, and you hear its own checks stop it |
+| "Give me my receipt." / "Do you record this call?" | What was checked, corrected, saved and kept on this call, counted by the server |
 | "Goodbye." | The server says goodbye and ends the call |
 | (owner) "Call me tomorrow at 10." | One briefing call at that hour, in the `QUIET_TZ` time zone, which it says out loud |
 | (owner) "Keep my answers short." / "Make Tesla my default." | Remembered on the owner's next calls |
@@ -95,6 +98,14 @@ Anyone can also just say **"Show me"**: the same call then plays an alert, with 
 - **"Did you just call me?"** Safe words prove a call that we place. This is the other direction: someone who got a suspicious call
   dials the number they know and asks. The true answer is told only if the caller ID can't be faked (STIR/SHAKEN level A, or a code or
   PIN typed on this call). Everyone else hears the same words whether we called or not, so nobody can find out who gets our calls.
+- **"Practice a scam call."** Safe words help people who know what to look for. This teaches it: a made-up scammer with one of three
+  tricks (a code, a gift card, a sure profit) calls, the caller answers, and hears the three signs that gave it away. It is announced
+  as practice, "stop" ends it, and it never runs on a call that we placed. The words are fixed and the model takes no part. What the
+  caller says is not sent to the model, shown, logged or kept, and neither is how they did.
+- **"Make a mistake."** Checks that work are invisible, so this makes them audible: a wrong number, advice to buy or a request for a card
+  number goes through the same two checks as the model's words, and what comes out is what you hear. If a check failed, it would say so.
+- **The call receipt.** After a browser call the page shows what the server did: numbers checked and corrected, answers stopped, changes
+  saved and turned down, time to the first word. "Give me my receipt" says it on any call. Only counts, and no copy stays on the server.
 - **"What can you do?"** Three exact phrases that work, chosen by what this caller hasn't tried. A test runs every suggestion.
 - **Keypad answers.** After "Should I save that?", pressing 1 means yes and 2 means no. A key press is
   handled as that turn's answer, so the same consent rules apply as for a spoken yes. Useful in a noisy
@@ -335,7 +346,8 @@ repository secrets).
 | `scripts/e2e_fake_phone.py` | Starts the real server and plays Twilio's part end to end: signed webhooks, the WebSocket, barge-in, consent, an alert call placed by the background watcher, lost-reply handling. No keys or network needed |
 | `scripts/ws_simulator.py` | Acts like Twilio ConversationRelay, so you can test conversations without a phone |
 | `scripts/gemini_smoke.py` | Checks your Gemini key and model, and prints the time to first token |
-| `scripts/attack_local.py` | Used by `./test.sh attack`. Starts a private copy with a pretend Twilio and attacks it 64 ways, including a language model under an attacker's control; lists what got through |
+| `scripts/check_design.py` | Used by `./test.sh design`. Plays each of the 27 rules of `docs/design-practice-mistake-receipt.md` on a local call and shows the rule next to what happened |
+| `scripts/attack_local.py` | Used by `./test.sh attack`. Starts a private copy with a pretend Twilio and attacks it 71 ways, including a language model under an attacker's control; lists what got through |
 | `scripts/thinking_check.py` | Used by `./test.sh thinking`. Compares Gemini thinking settings: time to first words, hidden reasoning, empty replies |
 | `scripts/call_me.py` | Asks the deployed server to call `OWNER_PHONE` |
 | `scripts/demo_alert.py NVDA -6.2` | Sets a market event and runs the watcher now, so the alert call arrives immediately |

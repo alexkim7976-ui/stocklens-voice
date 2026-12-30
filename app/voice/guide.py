@@ -2,8 +2,8 @@
 (tests/test_what_can_you_do.py checks that every one of them is understood) and, where it helps, why to try it."""
 import re
 
-from app.agent.confirm import (classify_another, classify_call_later, classify_called_me, classify_catch_up, classify_safe_words, classify_show_me,
-                               classify_since_when, classify_speed)
+from app.agent.confirm import (classify_another, classify_call_later, classify_called_me, classify_catch_up, classify_mistake, classify_practice,
+                               classify_receipt, classify_safe_words, classify_show_me, classify_since_when, classify_speed)
 from app.agent.glossary import asked_term
 from app.agent.router import find_symbols
 from app.agent.speech import clean
@@ -13,6 +13,9 @@ SAY = {
     "stock": ("How is {stock} doing?", ""),
     "alert": ("Alert me if {alert} drops 5 percent.", ""),
     "show": ("Show me.", "That plays what an alert call is like."),
+    "practice": ("Practice a scam call.", "I'll play the scammer, and tell you what gave it away."),
+    "mistake": ("Make a mistake.", "You'll hear how a wrong number gets caught."),
+    "receipt": ("Give me my receipt.", "That's what I checked and saved on this call."),
     "why": ("Why did {stock} move?", ""),
     "called": ("Did you just call me?", "That checks whether a call was really mine."),
     "phone": ("Call my phone.", "Then alerts ring you for real."),
@@ -27,9 +30,9 @@ SAY = {
     "demo": ("Run the {stock} demo.", "Then hang up, and I'll call you."),
     "briefing": ("Call me tomorrow at 10.", ""),
 }
-VISITOR = ("stock", "alert", "show", "why", "called", "phone", "when", "compare", "term", "slow")
-ON_AN_ALERT = ("why", "later", "another", "when", "missed", "safe", "called", "compare", "slow")
-OWNER = ("stock", "alert", "demo", "why", "missed", "briefing", "when", "compare", "called", "slow")
+VISITOR = ("stock", "alert", "show", "practice", "mistake", "why", "called", "phone", "receipt", "when", "compare", "term", "slow")
+ON_AN_ALERT = ("why", "later", "another", "when", "missed", "safe", "called", "mistake", "compare", "receipt", "slow")
+OWNER = ("stock", "alert", "demo", "why", "missed", "briefing", "practice", "mistake", "when", "compare", "called", "receipt", "slow")
 AT_ONCE, TIPS_PER_CALL = 3, 2
 
 
@@ -42,7 +45,8 @@ def phrase(key: str, stock: str | None = None) -> str:
 def step_of(text: str) -> str | None:
     """Which of these the caller has just tried."""
     low = text.lower()
-    for key, said in (("show", classify_show_me(text)), ("called", classify_called_me(text)), ("later", classify_call_later(text) is not None),
+    for key, said in (("practice", classify_practice(text)), ("mistake", classify_mistake(text)), ("receipt", classify_receipt(text)),
+                      ("show", classify_show_me(text)), ("called", classify_called_me(text)), ("later", classify_call_later(text) is not None),
                       ("another", classify_another(text)), ("when", classify_since_when(text)), ("missed", classify_catch_up(text)),
                       ("safe", classify_safe_words(text)), ("slow", classify_speed(text)), ("term", asked_term(text)),
                       ("phone", "call my phone" in low), ("demo", re.search(r"\brun the\b.*\bdemo\b", low)),
