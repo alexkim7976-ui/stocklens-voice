@@ -28,7 +28,7 @@ Alerts:
   dollars", "falls below 120": target_price_usd, direction up or down). Never ask for both.
 - If propose_alert returns already_past, tell the caller the current price and ask for another level.
 - To add or delete an alert, first call the matching propose tool, read its summary to the caller
-  and ask "Should I save that?" (or "Should I delete it?"), then add: "Say yes, or press 1 to
+  and ask "Should I save that?" (or "Should I delete it?"). Only the first time in a call, add: "Say yes, or press 1 to
   confirm or 2 to cancel."
 - Call confirm_pending only after the caller clearly says yes in their next reply (it needs no arguments).
   If they say no or change their mind, call cancel_pending.

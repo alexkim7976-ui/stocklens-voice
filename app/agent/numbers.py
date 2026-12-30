@@ -29,8 +29,10 @@ _NUM = rf"(?:\d[\d,]*(?:\.\d+)?|(?:a )?{_W}(?:[ -](?:and )?(?:a )?(?:{_W}|point|
 _UNIT = r"percent(?:age points?)?|per cent|pct|basis points?|points?|(?:us )?dollars?|usd|bucks?|cents?|euros?|eur|pounds?(?: sterling)?|yen|rupees?"
 _MANY = {                                                      # moves said without a number, and how big the move would have to be
     r"doubled|tripled|quadrupled|\w+fold|(?:two|three|four|five|ten) times (?:its|the) (?:value|price)": 90,
-    r"halved|half (?:of )?its value|by half|to half": -45,
-    r"by (?:a|one|two|three) (?:third|quarter|fifth|tenth)s?|(?:a|one|two|three) (?:third|quarter|fifth|tenth)s? of (?:its|their) value": -9,
+    r"halved|half (?:of )?its value|by half|to half|(?:cut|sliced|chopped) in half": -45,
+    r"(?:record|all[- ]time|lifetime|historic) (?:high|peak)|highest (?:price |level )?ever": 1000,
+    r"(?:record|all[- ]time|lifetime|historic) low|lowest (?:price |level )?ever|(?:trading (?:in \w+ )?(?:was|is|has been) )?(?:halted|suspended)": -1000,
+    r"by (?:(?:roughly|about|around|nearly|almost|over|more than|at least) )?(?:a|one|two|three) (?:third|quarter|fifth|tenth)s?|(?:a|one|two|three) (?:third|quarter|fifth|tenth)s? of (?:its|their) value": -9,
     r"(?:almost|nearly) (?:everything|all of it|all (?:of )?its value)|lost (?:everything|it all)": -80,
     r"to zero(?! ?%| percent| dollars| point)|bankrupt|worthless|wiped out|delisted": -95,
     r"triple digits": 100, r"double digits": 10,
@@ -45,7 +47,7 @@ _LONE_PERCENT = re.compile(r"\b(?:percent|per cent|pct)\b", re.I)
 _BEFORE_PERCENT = set("a an what which how many much in the by of or and per few that your any this as some small big large tiny certain same higher lower "
                       "fixed set each one another different exact right half whole full daily weekly simulated total other bigger smaller say use pick choose".split())
 _AT_A_PRICE = re.compile(r"\b(?:(?:is|now|currently|still|trading|sitting|priced|closed|opened|price is|stands) (?:now |currently )?(?:at|around|about|near)|usd|"
-                         r"price (?:today |now )?is(?: now)?|(?:costs?|costing|worth|goes for|trades for|sells for)(?: about| around)?|(?:is|was|'s|are|now|currently) (?:up|down|minus|plus|negative|off)(?: by| about| around)?|fell|rose|gained|lost|dropped) $", re.I)
+                         r"price (?:today |now )?is(?: now)?|(?:costs?|costing|worth|goes for|trades for|sells for)(?: about| around)?|(?:is|was|'s|are|now|currently) (?:up|down|minus|plus|negative|off)(?: by| about| around)?|fell|rose|gained|lost|dropped|plunged|tumbled|sank|jumped|climbed|surged|slid|shed|(?:is|'s|was) (?:up|down) (?:like|some|maybe|roughly|nearly|almost|over|by like)|'s at) $", re.I)
 _NOT_A_PRICE = re.compile(r"\s*(?:a\.?m|p\.?m|o'clock|times?|days?|weeks?|months?|minutes?|hours?|sessions?|shares?|stocks?|alerts?|places?|points?|straight|of|out|or|to|and|in|consecutive|times|st|nd|rd|th)\b", re.I)
 _AT_THE_END = re.compile(r"[.!?](?=\s|$)")
 
@@ -86,13 +88,13 @@ class Claim:
     decimals: int
 
 
-def claim_in(text: str, pos: int = 0) -> Claim | None:
+def claim_in(text: str, pos: int = 0, before: str = "") -> Claim | None:
     """The next money amount, percent or bare decimal."""
     while (m := _CLAIM.search(text, pos)) is not None:
         if m["multi"]:
             return Claim(m.start(), m.end(), "multi", float(next(v for k, v in _MANY.items() if re.match(k, m["multi"], re.I))), 0)
         if m["frac"]:
-            if _AT_A_PRICE.search(text[max(0, m.start() - 40):m.start()]):
+            if _AT_A_PRICE.search((before + text[:m.start()])[-40:]):
                 return Claim(m.start(), m.end(), "bare", float("nan"), 0)
             pos = m.end()
             continue
@@ -100,7 +102,7 @@ def claim_in(text: str, pos: int = 0) -> Claim | None:
             return Claim(m.start(), m.end(), "pct", float("nan"), 0)
         got = value_of(m["n"])
         if got is None or m["bare"] is not None and "." not in m["n"] and not (
-                _AT_A_PRICE.search(text[max(0, m.start() - 40):m.start()]) and not _NOT_A_PRICE.match(text[m.end():])):
+                _AT_A_PRICE.search((before + text[:m.start()])[-40:]) and not _NOT_A_PRICE.match(text[m.end():])):
             pos = max(m.end(), m.start() + 1)
             continue
         value, decimals = got
@@ -134,7 +136,8 @@ _DOWN_IF = set("falls fall drops drop loses lose declines decline decreases decr
 _LEAD = (_UP_NOW | _DOWN_NOW | _UP_IF | _DOWN_IF | set(
     "is was are were be been has have had at to by of from about around roughly nearly almost over under just only a an trading sitting "
     "currently now still also moved moving moves move more than less least approximately past close another some today it's that's isn't "
-    "wasn't not price priced costs cost costing minus plus negative worth leading trailing lagging flat change changed changes increased decreased would returns usd".split()))
+    "wasn't not price priced costs cost costing minus plus negative worth leading trailing lagging flat change changed changes increased decreased would returns usd "
+    "cut sliced chopped record all-time lifetime historic highest lowest like hit hits reached got".split()))
 _NOT = re.compile(r"\b(?:not|never|isn't|wasn't|aren't|didn't|hasn't|haven't|doesn't)\b", re.I)
 _ALERTISH = re.compile(r"\b(?:alerts?|at least|or more|usual\w*|typical\w*|levels?|would(?! you like)|could|thresholds?|simulated move|remind\w*)\b", re.I)
 _LEVELISH = re.compile(r"\b(?:alerts?|if|when|whenever|once|levels?|drops?|falls?|rises?|set|save|make|change|instead|reach\w*|hits?|hitting|targets?|days?|sessions|moves?|shares?)\b", re.I)
@@ -565,7 +568,7 @@ class NumberGuard:
         return out + self._release(len(self.buf) if final else self._held())
 
     def _next_claim(self) -> Claim | None:
-        c = claim_in(self.buf)
+        c = claim_in(self.buf, before=self.said)
         m = _LONE_PERCENT.search(self.buf[:c.start] if c else self.buf)
         if m is not None:                                      # "down XCIX percent": a percent of what?
             before = (self.said + self.buf[:m.start()]).split()
@@ -607,7 +610,7 @@ class NumberGuard:
             if not (w in _LEAD or w == "half" or value_of_word(w) is not None or re.fullmatch(r"[^a-z]*\d.*[^.,;:!?]", w) or (
                     w in ("of", "its", "their", "value") and i >= 2 and re.match(r"half|of|its|their|third|quarter|fifth|tenth", tokens[i - 2][0].lower())) or (
                     re.fullmatch(r"(?:third|quarter|fifth|tenth)s?|times", w) and i >= 2 and value_of_word(tokens[i - 2][0].strip()) is not None
-                    or re.fullmatch(r"third|quarter|fifth|tenth", w) and i >= 2 and tokens[i - 2][0].strip().lower() == "a") or w in ("double", "triple", "wiped") or inside and i >= 2 and (
+                    or re.fullmatch(r"third|quarter|fifth|tenth", w) and i >= 2 and tokens[i - 2][0].strip().lower() == "a") or w in ("double", "triple", "wiped") or w == "in" and i >= 2 and tokens[i - 2][0].strip().lower() in ("cut", "sliced", "chopped") or inside and i >= 2 and (
                     value_of_word(tokens[i - 2][0].strip()) is not None or tokens[i - 2][0].strip().lower() in ("dollars", "dollar", "point"))):
                 break
             i -= 1

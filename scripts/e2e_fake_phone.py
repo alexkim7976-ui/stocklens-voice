@@ -897,6 +897,14 @@ async def acceptance_run(http):
     check(not bad and r.count()["PASS"] >= 24, f"every automatic test case passes: {r.count()} {bad}")
 
 
+async def talk_run():
+    import talk
+    env = {"TWILIO_ACCOUNT_SID": ACCOUNT, "TWILIO_AUTH_TOKEN": AUTH_TOKEN}
+    text, _ = await talk.run(BASE, env, pause=0)
+    rows = [x for x in text.splitlines() if x.startswith("| ") and not x.startswith("| Caller")]
+    check(len(rows) >= 35 and "the call ended" not in text and "GAVE IN" not in text, f"the long conversations and the tricks run: {len(rows)} answers")
+
+
 async def speed_run(http):
     print("\n[13] The answer starts while the caller is still talking")
     import acceptance
@@ -943,6 +951,7 @@ async def main():
             await checked_numbers_and_who_called(http, fake)
             texts, dials = len(fake.verify.sent), len(fake.calls.created)
             await acceptance_run(http)
+            await talk_run()
             check((texts, dials) == (len(fake.verify.sent), len(fake.calls.created)),
                   "the acceptance run texts nobody and calls nobody")
             await speed_run(http)

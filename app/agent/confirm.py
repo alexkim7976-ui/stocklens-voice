@@ -436,6 +436,15 @@ def classify_receipt(text: str | None) -> bool:
     return bool(_RECEIPT.fullmatch(_words_only(text)))
 
 
+def meant_for_us(text: str) -> bool:
+    """While they are on hold: what nobody says to somebody in the room. "What?", "bye" or "slow down" may well be for them."""
+    t = _words_only(text)
+    return (any(rule(text) not in (None, False) for rule in (classify_opt_out, classify_called_me, classify_practice, classify_show_me, classify_judge, classify_menu))
+            or "safe word" in t or "receipt" in t and classify_receipt(text) or t in ("make a mistake", "call my phone")
+            or bool(re.search(r"\b(?:can|could|should) (?:you|i) (?:do|say|ask)\b|\b(?:hang up|end the call)\b|\bdid i miss\b", t))
+            and (classify_help(text) or classify_catch_up(text) or classify_goodbye(text)) not in (None, False))
+
+
 def about_recording(text: str) -> str | None:
     """"Do you record this?" ("record") and "what do you keep about me?" ("keep") want to know that, not what was checked."""
     t = _words_only(text)

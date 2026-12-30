@@ -19,6 +19,7 @@ from app.agent.speech import SpeechFilter, clean
 from app.agent.tools import AlertIn, NoArgs, ToolContext, WhatIfIn, alert_summary
 from app.market.mock import NAMES, STOCKS, MockMarket
 from app.voice.session import SESSIONS
+from tests.conftest import FakeLLM
 from tests.test_judge_mode import on  # noqa: F401
 from tests.test_slower import ask, read, tidy  # noqa: F401
 from tests.test_verified_guests import Call
@@ -560,3 +561,22 @@ def test_every_number_a_tool_returns_may_be_said(name, args, client):
                 assert speak(said, f, recent=())[0] == said, (k, v)
     walk(result)
     assert n
+
+
+@pytest.mark.parametrize("said", ["Nvidia got cut in half.", "Nvidia is down like 40.", "Nvidia's at 40.", "Nvidia hit a record high.", "Nvidia is at its lowest ever.", "Nvidia plunged 40 today.",
+                                  "Nvidia is off by roughly a quarter.", "Trading in Nvidia was halted.", "Nvidia is at an all-time low."])
+def test_claims_in_loose_words(on, app, said):  # noqa: F811
+    app.state.llm = FakeLLM([w + " " for w in said.split()])
+    c = Call(on)
+    a = c.say("How is Nvidia doing?")
+    c.end()
+    assert " ".join(a.split()) != said and "percent today" in a
+
+
+@pytest.mark.parametrize("said", ["I cut the story short in the demo.", "Do you want your record of alerts?", "Trading is quiet today.", "I'd like to know which stock you mean."])
+def test_and_loose_words_that_claim_nothing(on, app, said):  # noqa: F811
+    app.state.llm = FakeLLM([w + " " for w in said.split()])
+    c = Call(on)
+    a = c.say("Hello there")
+    c.end()
+    assert " ".join(a.split()) == said

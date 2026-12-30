@@ -63,5 +63,7 @@ written, but some things went against what they are for, so they were fixed, eac
 - Of 121 sentences written without looking at the rules, 47 were first taken wrongly or not understood. All of them are tests now. A
   sentence that still isn't understood only makes the scammer push once more.
 - The lesson named a threat even to somebody who had given in before it was made. It names only what was heard now.
+- "What?" to the scammer counted as an answer. Now the scammer says it again, twice at most.
+- "Give me my receipt" said "nothing was saved" while a change was waiting, and the next yes saved it. The change is dropped now.
 - A call that ran out of time during the practice ended without saying that the scammer was us. The goodbye says so now.
 - "What do you keep about me?" was answered with what isn't kept. Now it also names what is: the call's time, its length and counts.

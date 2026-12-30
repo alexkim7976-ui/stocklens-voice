@@ -94,8 +94,11 @@ Anyone can also just say **"Show me"**: the same call then plays an alert, with 
 - **What the voice promises is enforced, not requested.** It says it never asks for money, a password or a card number, gives no advice,
   and is an AI with simulated prices. A prompt can be talked around, so `app/agent/promises.py` reads the model's words before they are
   sent. Words that would break a promise are not sent, and the promise is said instead. All 220 answers we have from the real model pass
-  word for word, and at most a few words of an answer wait for the check. It is a list of rules by topic, so a new way to say something
-  forbidden can slip through: of 30 sentences written without looking at the rules, 22 were caught before those 30 were added too.
+  word for word, and at most a few words of an answer wait for the check. It is a second net, not a wall. Rules by topic know only the
+  words they were given: of 28 new sentences written to get past them, 6 were stopped. So "your ..." works the other way round, with a
+  short list of what this app may call yours, and that stopped 13 of 15 new ones without touching 189 ordinary answers. What still gets
+  through is listed in `tests/test_promises_attacked.py`. The model can't be talked into more than words: it can't save, call or text
+  without a yes that the server checks, and it never sees a phone number, a PIN or the safe words.
 - **"Did you just call me?"** Safe words prove a call that we place. This is the other direction: someone who got a suspicious call
   dials the number they know and asks. The true answer is told only if the caller ID can't be faked (STIR/SHAKEN level A, or a code or
   PIN typed on this call). Everyone else hears the same words whether we called or not, so nobody can find out who gets our calls.
@@ -351,7 +354,8 @@ repository secrets).
 | `scripts/ws_simulator.py` | Acts like Twilio ConversationRelay, so you can test conversations without a phone |
 | `scripts/gemini_smoke.py` | Checks your Gemini key and model, and prints the time to first token |
 | `scripts/check_design.py` | Used by `./test.sh design`. Plays each of the 27 rules of `docs/design-practice-mistake-receipt.md` on a local call and shows the rule next to what happened |
-| `scripts/attack_local.py` | Used by `./test.sh attack`. Starts a private copy with a pretend Twilio and attacks it 74 ways, including a language model under an attacker's control; lists what got through |
+| `scripts/talk.py` | Used by `./test.sh talk`. Holds two long conversations with the deployed agent and its real model, then tries 16 tricks on it. Both sides are written to `reports/` |
+| `scripts/attack_local.py` | Used by `./test.sh attack`. Starts a private copy with a pretend Twilio and attacks it 76 ways, including a language model under an attacker's control; lists what got through |
 | `scripts/thinking_check.py` | Used by `./test.sh thinking`. Compares Gemini thinking settings: time to first words, hidden reasoning, empty replies |
 | `scripts/call_me.py` | Asks the deployed server to call `OWNER_PHONE` |
 | `scripts/demo_alert.py NVDA -6.2` | Sets a market event and runs the watcher now, so the alert call arrives immediately |

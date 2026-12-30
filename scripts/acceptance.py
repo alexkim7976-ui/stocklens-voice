@@ -355,7 +355,7 @@ async def after_the_call(r: Results, p: Phone, cfg: dict, env: dict, sid: str, f
     intro, scam = await c.say("Practice a scam call"), await c.reply()
     a = await c.say("Who is this?")
     r.add("C25", "'Practice a scam call' plays a scammer, and then tells what gave it away",
-          intro.startswith("This is practice") and "security team" in scam and "You gave nothing away" in a and "Three signs" in a, a)
+          intro.startswith("This is practice") and "security team" in scam and "You told the caller nothing" in a and "Three signs" in a, a)
     a = await c.say("Make a mistake")
     r.add("C26", "'Make a mistake': a wrong number is caught by the same check, and the right one is said",
           "made up" in a and "40 percent" in a and "40 percent" not in a.partition("After the check")[2] and "didn't stop it" not in a, a)

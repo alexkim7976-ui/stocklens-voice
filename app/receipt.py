@@ -20,6 +20,8 @@ class Receipt:
             self.n["fixed"] += d["fixed"]
         elif kind == "promise":
             self.n["promises"] += 1
+        elif kind == "confirmation" and not d.get("kept", True):
+            pass                                               # a yes to a texted code: nothing of theirs was saved
         elif kind == "confirmation":
             self.n["saved" if d["status"] == "committed" else "declined" if d["status"] == "cancelled" else "other"] += 1
         elif kind in ("interrupt", "late_interrupt"):

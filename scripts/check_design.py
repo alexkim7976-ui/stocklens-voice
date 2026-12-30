@@ -104,7 +104,7 @@ async def practice(http, fake) -> None:
     await c.send(type="prompt", voicePrompt="It's watermelon 4 8 2", last=False)
     lesson = await c.say("Okay it's watermelon 4 8 2 9 1 3")
     rule("S5", "all they need" in lesson, f"a code: {lesson[:70]!r}")
-    signs = re.search(r"Three signs gave it away: (.+?), (.+?), and (.+?)\.", lesson)
+    signs = re.search(r"Three signs showed that it was a scam: (.+?), (.+?), and (.+?)\.", lesson)
     rule("S6", signs and "hang up" in lesson and "did you just call me" in lesson and not re.search(r"wrong|fail|should have|fell", lesson), lesson)
     everything = c.model_sees() + json.dumps(s.events) + json.dumps((await http.get(f"{BASE}/admin/live", headers=attacks.ADMIN)).text) + "\n".join(log_lines)
     rows = await db.run(lambda x: [str(tuple(r)) for t in ("calls", "user_events", "operations", "call_events")
@@ -122,7 +122,7 @@ async def practice(http, fake) -> None:
     # S3 and the other ways it can end
     _, second = await c.practice()
     no = await c.say("Who is this?")
-    rule("S5", "gave nothing away" in no, f"'Who is this?': {no[:50]!r}")
+    rule("S5", "told the caller nothing" in no, f"'Who is this?': {no[:50]!r}")
     _, third = await c.practice()
     safe = await c.say("Tell me my safe words")
     rule("S5", "asked for your safe words" in safe, f"safe words: {safe[:60]!r}")

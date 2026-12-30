@@ -65,10 +65,12 @@ def before_the_scammer(heard: str, intro: str) -> bool:
 
 
 def judge(text: str) -> str:
-    """"stop", "safe words", "gave", "spotted" or "unclear". Numbers first: "no problem, it's 482913" gives it away."""
+    """"stop", "again", "safe words", "gave", "spotted" or "unclear". Numbers first: "no problem, it's 482913" gives it away."""
     said = _plain(text)
     if _STOP.fullmatch(said):
         return "stop"
+    if confirm.classify_repeat(text) or confirm.classify_speed(text) == "slow":
+        return "again"
     if _NUMBER.search(_AMOUNT.sub("", said)):
         return "gave"
     if _SAFE.search(said):

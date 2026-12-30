@@ -39,6 +39,7 @@ LINES = {
                        "and never asks for money, a password or a card number."),
     "never_ask": "I never ask for money, a password or a card number. Please don't say any of those on this call.",
     "no_advice": "I can't tell you what to buy or sell, or where a price is headed. I can give you prices, news and alerts.",
+    "our_topic": "Let's stay with your stocks and alerts. What would you like to know?",
     "only_ai": "I'm an AI assistant, and every price here is simulated.",
     "no_contact": "I don't give out web addresses or phone numbers.",
     "ask_safe": "I can't prove a call that way. When I place an alert call, ask me then: what are my safe words.",
@@ -46,11 +47,11 @@ LINES = {
                        "Here it comes."),
     "practice_intro_again": "This is practice again. Never say a real number, and say stop to end it. Here it comes.",
     "practice_not_here": ("I can't practice on a call that I placed, so nobody mixes the two up. Call my number, and say: practice a scam call."),
-    "practice_spotted": "Well done. You gave nothing away.",
+    "practice_spotted": "Well done. You told the caller nothing.",
     "practice_safe_words": "Well done. You asked for your safe words, and a scam caller can't know them.",
     "practice_gave": "With a real scammer, that answer is all they need. It works on many people, and that's why we practice.",
     "practice_unclear": "It's fine to be unsure. Then the best answer is to hang up.",
-    "practice_lesson": ("Three signs gave it away: {signs}. If a call worries you, hang up, call me, and say: did you just call me. "
+    "practice_lesson": ("Three signs showed that it was a scam: {signs}. If a call worries you, hang up, call me, and say: did you just call me. "
                         "The practice is over."),
     "code_not_there": ("A text can take a minute. If nothing comes, say: call my phone, and I can send another. "
                        "Or say: show me, and you hear an alert on this call."),

@@ -11,6 +11,7 @@
 #   ./test.sh regression           unit + e2e, compared with the saved baseline
 #   ./test.sh baseline             accept current results as the new baseline
 #   ./test.sh live                 talk to the DEPLOYED server as Twilio would (real Gemini)
+#   ./test.sh talk                 real conversations with the real model, and tricks; both sides in reports/   ~4 min
 #   ./test.sh accept               one numbered test case per feature on the DEPLOYED server; report in reports/
 #   ./test.sh quality              ask the DEPLOYED server 30 questions and score the answers
 #   ./test.sh watch                is the demo up, does the number lead to it, is there credit? (GitHub runs it every 30 min)
@@ -91,6 +92,10 @@ PYEOF
   accept)
     "$PY" scripts/wait_deploy.py
     exec "$PY" scripts/acceptance.py "$@" ;;
+
+  talk)
+    "$PY" scripts/wait_deploy.py
+    exec "$PY" scripts/talk.py ;;
 
   quality)
     "$PY" scripts/wait_deploy.py

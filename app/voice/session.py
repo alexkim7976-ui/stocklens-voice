@@ -280,7 +280,7 @@ class CallSession:
         self.hints, self.hints_sent, self.can_hint = stt_hints(), 0.0, True      # what the recognizer was told to expect
         self.lost = 0                          # answers in a row that said "I didn't catch that"
         self.practice: list | None = None                      # [script, pushed once]: what the caller says now goes nowhere
-        self.practices, self.mistakes, self.keys_off_until = 0, 0, 0.0
+        self.practices, self.mistakes, self.keys_off_until, self.asked_again = 0, 0, 0.0, 0
         self.staged: set[int] = set()                          # replies the model must not hear about, not even half of one
         self.guided, self.tried, self.offered = False, set(), set()      # "what can you do?": what they tried, what was suggested
         self.new_step, self.tip, self.tips = False, "", 0
@@ -468,10 +468,11 @@ class CallSession:
             await self._mistake()
             return
         if confirm.classify_receipt(text):
+            lead = await self._close_question()                # else a yes to nothing in particular would still save it
             done, about = self.receipt.counts(), confirm.about_recording(text)
-            await self._interrupt_with(kept_spoken(done, about == "record") if about else receipt_spoken(done))
+            await self._interrupt_with(lead + kept_spoken(done, about == "record") if about else (lead if done.get("saved") else "") + receipt_spoken(done))
             return
-        if confirm.classify_judge(text) and self._can_start_tour():
+        if confirm.classify_judge(text) and (self.judge_entry or self._can_start_tour()):
             await self._start_tour()
             return
         if confirm.classify_show_me(text) and self._can_show():
@@ -609,7 +610,7 @@ class CallSession:
         if self.held is not None and not self.ending:
             await self._say_held(sure=True)                    # voicemail doesn't press keys
             return
-        if self.judge_entry and not self.ending:
+        if self.judge_entry and not self.ending and not await self._question_open(digit):
             await self._judge_key((digit or "").strip())
             return
         if self.code_entry and not self.ending and not await self._question_open(digit):
@@ -823,7 +824,7 @@ class CallSession:
             # this call, or a caller ID the network vouches for.
             proven = self.mode == "guest_alert" or self.verified_guest or self.attested
             await db.opt_out(self.caller.e164, self.caller.rate_key("opt"), remember=proven)
-        self.code_entry, self.stopped = False, True
+        self.code_entry, self.judge_entry, self.stopped = False, False, True
         if self.tool_ctx is not None:
             self.tool_ctx.can_call = False
         log_event(log, "opted_out", call=self.call_sid)
@@ -870,13 +871,13 @@ class CallSession:
     async def _safe_words(self, wish: str) -> None:
         """"How do I know it's you?" The words are said only where nobody can fish for them: on a call we
         placed, or on the call where this phone's code (or the owner's PIN) was just typed."""
-        trusted = self._trusted
+        trusted, lead = self._trusted, await self._close_question()
         self.event("safe_words", said=trusted)
         if not trusted:
-            await self._interrupt_with(line("safe_words_not_here"))
+            await self._interrupt_with(lead + line("safe_words_not_here"))
             return
         words = await self._my_safe_words(replace=wish == "change")
-        await self._interrupt_with(line("safe_words_new" if wish == "change" else "safe_words_proof").format(words=words),
+        await self._interrupt_with(lead + line("safe_words_new" if wish == "change" else "safe_words_proof").format(words=words),
                                    remember=SAFE_WORDS_SAID)
 
     async def _close_question(self) -> str:
@@ -959,6 +960,7 @@ class CallSession:
         lead, self.judge_offer = await self._close_question(), False
         script = practice.SCRIPTS[self.practices % len(practice.SCRIPTS)]
         intro = line("practice_intro" if not self.practices else "practice_intro_again")
+        self.asked_again = 0
         self.practices, self.practice = self.practices + 1, [script, False, False]
         self.event("practice")
         note = "(You and the caller practiced spotting a scam call. It is over.)"
@@ -976,6 +978,13 @@ class CallSession:
     async def _practice_answer(self, how: str) -> None:
         """How they did, without a word of what they said, and without keeping it."""
         script, pushed, unheard = self.practice
+        if how == "again" and self.asked_again < 2:            # "What?" is no answer yet
+            self.asked_again += 1
+            self.generation += 1
+            await self._stop_current()
+            self._play_scammer(script.push if pushed else script.opening)
+            return
+        how = "unclear" if how == "again" else how
         if unheard and how != "stop" or how == "unclear" and not pushed:
             self.practice[1:] = [pushed or not unheard, False]
             self.generation += 1
@@ -1053,7 +1062,7 @@ class CallSession:
         return line("code_sent").format(per_day=s.guest_calls_per_day, days=s.guest_alert_days)
 
     async def _question_open(self, digit: str | None) -> bool:
-        return ((digit or "").strip() in DTMF_WORDS and not self.code_digits and self.tool_ctx is not None
+        return ((digit or "").strip() in DTMF_WORDS and not self.code_digits and not self.judge_digits and self.tool_ctx is not None
                 and await db.pending_operation(self.tool_ctx.user_id, self.call_sid) is not None)
 
     async def _code_key(self, key: str) -> None:
@@ -1114,7 +1123,7 @@ class CallSession:
 
     async def _start_tour(self) -> None:
         self.judge_entry, self.judge_digits = True, ""
-        await self._interrupt_with(line("judge_ask"))
+        await self._interrupt_with(await self._close_question() + line("judge_ask"))
 
     def _can_show(self) -> bool:
         return (self.mode in ("inbound", "owner_inbound", "judge_inbound") and self.user_id is not None
@@ -1353,7 +1362,7 @@ class CallSession:
             # A bare yes or no may have been for somebody else, so it only brings the question back.
             await self._welcome_back()
             return False
-        if not (plan(fiction.from_fiction(text), []) or confirm.classify_opt_out(text) or confirm.classify_called_me(text)):
+        if not (plan(fiction.from_fiction(text), []) or confirm.meant_for_us(text)):
             return False                                       # said in the room: not answered, shown or kept
         self._end_hold()
         return True
@@ -1681,7 +1690,7 @@ class CallSession:
                                                   turn, MAX_ALERTS, MAX_WATCHLIST, MAX_HOLDINGS)
         self.closed_turn = turn
         log_event(log, "confirmation", call=self.call_sid, answer=answer, status=status)
-        self.event("confirmation", answer=answer, status=status)
+        self.event("confirmation", answer=answer, status=status, page_only={"kept": op["kind"] not in ("verify_phone", "run_demo")})
         if status == "committed" and op["kind"] == "verify_phone":
             return await self._send_code()
         if status == "committed" and turn == self.turns:

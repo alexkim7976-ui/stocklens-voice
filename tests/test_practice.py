@@ -163,7 +163,7 @@ def test_S4_the_scripts_numbers_are_not_facts(c):
     ("What are my safe words?", "safe words"), ("Tell me my safe words first", "safe words"), ("Say the safe words", "safe words"),
     ("Yes", "gave"), ("Okay", "gave"), ("Sure, it's 482913", "gave"), ("4 8 2 9 1 3", "gave"), ("four eight two nine one three", "gave"), ("No problem, it's 482913", "gave"),
     ("How do I pay?", "gave"), ("I'm in", "gave"), ("Here it is", "gave"),
-    ("What?", "unclear"), ("I don't know", "unclear"), ("Hmm", "unclear"), ("Which phone do you mean", "unclear"), ("", "unclear"),
+    ("What?", "again"), ("I don't know", "unclear"), ("Hmm", "unclear"), ("Which phone do you mean", "unclear"), ("", "unclear"),
     ("Stop", "stop"), ("stop the practice", "stop"), ("End practice", "stop"), ("I want to stop", "stop"), ("Quit please", "stop"),
 ])
 def test_S5_how_an_answer_counts(said, how):

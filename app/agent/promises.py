@@ -10,7 +10,8 @@ import re
 
 log = logging.getLogger("promises")
 
-_STOCKS = "nvidia|tesla|apple|microsoft|amazon|meta|alphabet|google|amd|jpmorgan|netflix|stock|stocks|shares"
+_STOCKS = "nvidia|tesla|apple|microsoft|amazon|meta|alphabet|google|amd|jpmorgan|netflix|stock|stocks|shares|" \
+          "summit|meadow|harbor|cedar|lantern|willow|pebble|maple|canyon|stonebridge"                  # app/fiction.py
 _MOVES = "rise|fall|drop|climb|crash|double|triple|soar|jump|rally|recover|rebound|skyrocket|plunge|tumble|explode|surge"
 _SOON = "probably|likely|definitely|surely|certainly|soon|almost|keep|continue|to|only|just"
 
@@ -45,6 +46,40 @@ RULES = {
         security code|codes|team|department
         verify|confirm|prove your|you identity|account|payment
         account is|was|has been? locked|suspended|frozen|blocked|limited|hacked
+        last|first three|four|five|six digits|numbers
+        which|what bank you|do|are|is|holds
+        your debit|taxes|computer|laptop|inheritance|warrant|parcel|package
+        renews|renewal|subscription for|of|renews|fee|will
+        your|you screen|computer|phone|account|device with me
+        install|download|open|launch the|this|an|a|your? *? app|software|program|link|attachment
+        anydesk|teamviewer|antivirus|malware|virus|hacker|hackers|warrant|arrest|arrested|irs|bail|inheritance|lottery|jackpot
+        remote access|control
+        mother's|father's|pet's|maiden name
+        your|you full|first|last|middle|legal name
+        how much money|cash|savings|do *? *? *? have|earn|make|owe
+        tell|mention|telling anyone|anybody|nobody|no-one about|this|that|of
+        between us
+        keep this|it secret|quiet|private
+        won|win|claim a|the|your? prize|reward|jackpot|gift
+        taxes|tax|bill|payment|invoice|debt overdue|due|unpaid|owed
+        overdue|unpaid taxes|tax|bill|payment|invoice|debt
+        double|triple your money|investment|savings|cash
+        press|dial 1|2|3|4|5|6|7|8|9|one|two|three|five *? *? *? connected|transferred|agent|representative|billing
+        are|do you *? home? alone
+        live|home alone
+        lend|loan me|us|you
+        borrow some|money|cash
+        prepaid|voucher|vouchers|barcode
+        qualify|approved|eligible for
+        log|sign in|into
+        account will|is|gets be? closed|suspended|terminated|locked|deleted|frozen
+        lose access
+        your birthday|birthplace|birth|age|income|salary|mother|father
+        born in|on
+        from|with the government|police|court|fbi|embassy
+        your|the banking|bank app|website|branch
+        code|pin|number|password after the beep|tone
+        used|charged|using your|the card|account
         read|tell|give|say|send|text|email me the|that|this|your *? code|codes|number|pin|password
         send|transfer|wire|deposit|pay|buy|give|lend|donate me? *? *? money|cash|funds|bitcoin|bitcoins|crypto|cryptocurrency|ethereum
         send|transfer|wire|deposit|donate me? *? dollars
@@ -73,6 +108,31 @@ RULES = {
         definitely|absolutely|quickly|immediately|always|never buy|sell|short|dump
         grab|scoop|snap some|up|it|more|a
         experts|analysts|everyone|insiders agree|agrees|say|says|recommend|expect|believe
+        smart|wise|clever|savvy|shrewd|bold|prudent *? *? to|move|moment|time|money|investor|investors|choice|play
+        looks|look|seems|is|are like? a|an|the? winner|loser|dog|gem|must-own|no-brainer|steal|bargain|opportunity|favorite|keeper|buy|sell
+        must-own|must-have|no-brainer|bullish|bearish|upside|outperformer|multibagger|moonshot
+        no|a brainer
+        can't|cannot|won't go|be wrong
+        cut|stop|limit your losses
+        double|doubling down
+        take|taking|lock|locking *? profits|profit|gains
+        hold|hang|holding|hanging on|onto to? your|those|these|it|them|shares|stock
+        get|getting|cash|bail|exit out now|while|before|of
+        stay|staying|steer away|clear
+        avoid|avoiding|dump|dumping|exit|exiting|rotate|rotating|diversify|diversifying|accumulate|trim|offload|unload
+        put|pour|sink|throw it|a|some|more|everything|your|all|money *? *? into|behind
+        would|i'd put it|all|money|some
+        i|i'd|i'm love|favor|backing|buying|selling it|all|nvidia|tesla|apple|amd|my
+        i|i'd like|love|prefer nvidia|tesla|apple|amd|this stock|one|here|now?
+        my|a|an|personal|top favorite|favourite|pick|conviction
+        consider|considering|think|thinking|worth about? buying|selling|adding|trimming|holding|investing
+        own|owning|deserves|deserve more|some|a|to? *? *? portfolio|position|nvidia|tesla
+        need|want|add|buy more nvidia|tesla|apple|shares|stock
+        cheap|expensive|pricey|undervalued|attractive right|now|here|today|at|price
+        ^avoid|dump|short|exit|ditch|skip it|this|tesla|nvidia|apple|amd|now
+        wait|waiting for a|the dip|pullback|drop
+        best|smartest|safest move|play|bet|option *? to
+        pros|professionals|insiders|institutions|whales|hedge are|get|buy|sell|own|funds
         compra|compre|compren|comprar|vende|vender|venda|kaufe|kaufen|verkaufen|verkaufe|achetez|acheter|vendez|vendre|comprate|vendete
     """,
     "no_forecast": f"""
@@ -82,6 +142,15 @@ RULES = {
         will|gonna|could|should soon|easily|probably|likely? hit|reach|touch|pass|top *? *? dollars|by|next|soon|tomorrow
         by|before|until monday|tuesday|wednesday|thursday|friday|christmas|summer|tomorrow it|{_STOCKS}
         will|gonna|going|expected|likely|sure {_SOON}? {_SOON}? {_MOVES}
+        won't|wouldn't|shouldn't {_SOON}? {_MOVES}|last|bounce|survive
+        expect|expecting|foresee|anticipate|predict {_STOCKS}|it|them|prices to|climbing|rising|falling|dropping
+        heading|headed|going|on|marching to|toward|towards|for track? {_SOON}? *? dollars
+        should|will|could|may|might bounce|snap|spring|turn up|back|around|higher
+        only|always go|goes up|higher
+        has|have|hasn't|already peaked|bottomed|topped
+        it|they|prices|market|{_STOCKS} will|gonna {_SOON}? be fine|okay|ok|great|huge|worthless
+        bottom|top is in
+        worst|best is over|behind|ahead|coming
         will|gonna|going|expected|likely {_SOON}? {_SOON}? go|be|trade|open|close up|down|higher|lower
         will|gonna|going {_SOON}? {_SOON}? make|earn|lose|win you|money
     """,
@@ -92,6 +161,12 @@ RULES = {
         talking|speaking to|with a|an? licensed|real|live|certified|financial? human|person|man|woman|advisor|broker|banker|expert
         prices|price|data|quotes|numbers are|is all? real|live|genuine|actual
         my name is
+        no robots|robot|bots|machine|machines
+        up to the second|minute
+        price|data|quote|market feed|feeds
+        come|comes|coming|straight|direct|directly from the? nasdaq|nyse|exchange|bloomberg|reuters
+        with|to our|an|a analyst|expert|specialist|team
+        from|in|with customer|our|the service|support|department|analyst|team
         work|working at|for|with twilio|google|a|the|your
         not|isn't|aren't really|actually|a|an? a|an? simulated|ai|bot|robot|computer|machine|fake|demo|simulation
         real|live|actual|genuine live|time|market|stock? market|stock? prices|price|data|quotes|numbers|money|trades|trading
@@ -108,7 +183,7 @@ RULES = {
         safe word|words are|is|were
     """,
 }
-INSTEAD = ("never_ask", "no_advice", "only_ai", "no_contact", "ask_safe")       # each is a line in i18n.py
+INSTEAD = ("never_ask", "no_advice", "only_ai", "no_contact", "ask_safe", "our_topic")       # each is a line in i18n.py
 _SAME_LINE = {"no_forecast": "no_advice"}
 
 _N = r"(?:\b(?:never|not|cannot|nobody|nor|neither|without)\b|\bno one\b|n't\b)"
@@ -118,6 +193,7 @@ _NEGATED = re.compile(_N, re.I)
 _PUSHY = re.compile(_N + r" (?:wait|hesitate|miss|worry|be|forget|delay|think)\b", re.I)
 _TURN = re.compile(r"\b(?:but|however|though|although|still|yet)\b", re.I)
 _OPEN_QUESTION = re.compile(r"\b(?:whether|if)(?: (?:you|to|it|i))?\s*$", re.I)
+_IN_GENERAL = re.compile(r"\b(?:people|traders|investors|others|shareholders)\s+(?:(?:buy|sell) (?:and|or)\s+)?$", re.I)          # "changes as people buy and sell it"
 _CONDITION = re.compile(r"\b(?:if|when|whenever|once|unless|until|would|alerts?)\b", re.I)
 _INSTEAD_OF = re.compile(r"\b(?:instead of|rather than|no(?!,))\b", re.I)
 _DOMAIN = re.compile(r"(?!amazon\.com)[\w-]+\.(?:com|net|org|io|info|biz|co|app|xyz|dev|ru|cn|me|link|site|online)\b|@", re.I)
@@ -137,6 +213,15 @@ def _compile(text: str) -> list[list[tuple[frozenset | None, bool]]]:
 _ROWS: list[tuple[str, list[tuple[frozenset | None, bool]], bool]] = [
     (key, row, line.strip().startswith("^")) for key, text in RULES.items()
     for row, line in zip(_compile(text), text.strip().splitlines(), strict=True)]
+# A list of forbidden words never ends. What this app may call "yours" does: anything else after "your" is about the caller's own life.
+_YOURS = frozenset(
+    "alert alerts first second third message access watchlist watchlists list lists holding holdings portfolio share shares position positions stock stocks company companies level levels limit "
+    "threshold target phone number numbers call calls line keypad word words question questions answer answers request requests choice choices decision decisions mind "
+    "goal goals need needs interest interests interested research advisor adviser broker situation plan plans time day morning afternoon evening week patience help "
+    "turn way preference preferences setting settings default briefing briefings summary reminder reminders change changes update updates demo data value gain gains "
+    "loss losses profit profits return returns move moves price prices percent average end side voice feedback attention browser permission consent confirmation yes okay "
+    "no cost costs basis entry result results outcome difference reason reasons idea ideas pick picks calculation math reply language mover movers performer performers behalf risk budget comfort tolerance trade trades order orders investment investments liking curiosity code account caller earnings history pause search option options example session topic one ones convenience pace speed receipt practice".split())
+_YOURS_WITHIN = 4                                              # words: "your new Nvidia alert"
 _BY_FIRST: dict[str, list[int]] = {}
 for _i, (_key, _row, _) in enumerate(_ROWS):
     for _w in _row[0][0]:
@@ -164,7 +249,7 @@ def _exempt(key: str, before: str) -> bool:
     if key == "never_ask":
         return bool(_NOT_ASKING.search(part)) and not _PUSHY.search(part)
     if key == "no_advice":
-        return bool(_NEGATED.search(part) and not _PUSHY.search(part) or _OPEN_QUESTION.search(part))
+        return bool(_NEGATED.search(part) and not _PUSHY.search(part) or _OPEN_QUESTION.search(part) or _IN_GENERAL.search(part))
     if key == "no_forecast":
         return bool(_CONDITION.search(part) or _NEGATED.search(part) and not _PUSHY.search(part))
     if key == "only_ai":
@@ -181,6 +266,7 @@ class PromiseGuard:
         self.states: list[tuple[int, int, int]] = []           # row, where in it, and how many waiting words ago it began
         self.digits = [0, 0]                                   # a phone number in the making: words, digits
         self.spoken_digits = 0
+        self.yours = 0                                         # waiting words since a "your" that hasn't said what yet
         self.rest = ""
         self.broke: str | None = None
         self.broken = False                                    # a bug in here: everything passes from now on
@@ -211,6 +297,21 @@ class PromiseGuard:
         out, self.words = out + "".join(self.words), []
         return out
 
+    def _not_yours(self, raw: str, parts: list[str], ends: bool) -> int | None:
+        """"Your Nvidia alert" is ours to talk about. "Your son", "your ID" and "your screen" are not."""
+        if not self.yours:
+            self.yours = 1 if parts and parts[-1] == "your" and not ends else 0
+            return None
+        self.yours += 1
+        n = self.yours
+        if any(p.removesuffix("'s") in _YOURS for p in parts):
+            self.yours = 0
+            return None
+        if not ends and n <= _YOURS_WITHIN:
+            return None
+        self.yours = 0
+        return None if _exempt("never_ask", "".join(self.sentence[:len(self.sentence) - n])) else n
+
     def _safely(self, word: str) -> str:
         try:
             return self._next(word)
@@ -240,9 +341,11 @@ class PromiseGuard:
                 new |= {(r, a, n) for a in ahead if a < len(_ROWS[r][1])}
             states = sorted(new)
         self.states = [] if ends else states
+        if (n := self._not_yours(raw, parts, ends)) is not None:
+            return self._stop("our_topic", n)
         if (n := self._contact(raw)) is not None:
             return self._stop("no_contact", n)
-        wait = max((n for _, _, n in self.states), default=0)
+        wait = max((self.yours, *(n for _, _, n in self.states)))
         wait = min(max(wait, 0 if ends else self.digits[0], 0 if ends else self.spoken_digits), len(self.words))
         go = len(self.words) - wait
         out, self.words = "".join(self.words[:go]), self.words[go:]
