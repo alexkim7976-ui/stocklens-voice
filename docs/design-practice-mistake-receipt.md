@@ -56,11 +56,12 @@ For anyone who gets calls like that, and for the people who worry about them.
 ## 4. What the comparison changed
 
 After the code was written, every rule was played on a local call and compared with this page (`./test.sh design`). All rules worked as
-written, but five things went against what they are for, so they were fixed, each with a test:
+written, but some things went against what they are for, so they were fixed, each with a test:
 
 - "Okay", said over the introduction, counted as giving the code to a scammer who hadn't spoken yet. Now the scammer starts then.
 - "I'm calling 911" and "I don't have 500 dollars" counted as reading out a code. Amounts and emergency numbers don't count as one now.
 - Of 121 sentences written without looking at the rules, 47 were first taken wrongly or not understood. All of them are tests now. A
   sentence that still isn't understood only makes the scammer push once more.
+- The lesson named a threat even to somebody who had given in before it was made. It names only what was heard now.
 - A call that ran out of time during the practice ended without saying that the scammer was us. The goodbye says so now.
 - "What do you keep about me?" was answered with what isn't kept. Now it also names what is: the call's time, its length and counts.

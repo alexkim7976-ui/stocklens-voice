@@ -93,7 +93,7 @@ async def one_life(app, wipe, seed):
     await db.run(lambda c: c.execute(
         "INSERT INTO alerts (user_id, symbol, direction, kind, threshold_pct, created_at, updated_at) "
         "VALUES (?, ?, 'down', 'pct', 7, 1, 1)", (owner, SECRET_ALERT)))
-    owner_words = await db.safe_words(owner, "ownerone ownertwo")
+    owner_words = await db.safe_words(owner, "ownerone ownertwo", replace=True)      # words nobody can be given by chance
     typed_right: set[str] = set()                       # phones on which the texted code was typed
     owners_alerts = ("SELECT COUNT(*) || ' ' || COALESCE(SUM(threshold_pct), 0) || ' ' || "
                      "COALESCE(SUM(updated_at), 0) FROM alerts WHERE user_id=?")

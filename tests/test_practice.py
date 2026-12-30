@@ -1,6 +1,7 @@
 """Practice a scam call: rules S1 to S10 of docs/design-practice-mistake-receipt.md. Written before the code."""
 import asyncio
 import json
+import re
 import time
 
 import pytest
@@ -94,7 +95,7 @@ def test_S3_no_real_company():
     names = [n.lower() for n in NAMES.values()] + ["google", "twilio", "irs", "social security administration", "bank of", "visa", "paypal", "police of"]
     for s in practice.SCRIPTS:
         text = " ".join((s.opening, s.push, *s.signs)).lower()
-        assert not any(n in text for n in names) and len(s.signs) == 3 and len(s.opening.split()) < 45
+        assert not any(re.search(rf"\b{n}", text) for n in names) and len(s.signs) == 3 and len(s.opening.split()) < 45
 
 
 # ---------------- S4: what they say goes nowhere ----------------
@@ -412,3 +413,24 @@ def test_the_call_never_ends_in_the_middle_of_it(c):
 def test_not_suggested_on_a_call_that_we_placed():
     from app.voice import guide
     assert "practice" not in guide.ON_AN_ALERT and "practice" in guide.VISITOR
+
+
+def test_only_what_they_heard_is_named(c):
+    """The lesson once said "it threatened you" to somebody who gave in before the threat."""
+    opened = {"code": ("get into your account", "code", "stocklens"), "gift card": ("a fee", "gift card", "today"), "sure profit": ("only ten people", "will double", "send me 500")}
+    for i, s in enumerate(practice.SCRIPTS):
+        assert all(w in s.opening.lower() for w in opened[s.key]), s.key
+        begin(c)
+        a = ask(c, "Okay, sure")[0]
+        assert all(sign in a for sign in s.signs) and s.pushed not in a
+    begin(c)
+    ask(c, "Hmm")
+    a = ask(c, "Okay, sure")[0]
+    assert practice.SCRIPTS[0].pushed in a and practice.SCRIPTS[0].signs[0] not in a
+
+
+def test_the_second_introduction_is_shorter(c):
+    first = begin(c)
+    ask(c, "No")
+    again = begin(c)
+    assert "practice" in again[0] and "real number" in again[0] and "stop" in again[0] and len(again[0]) < len(first[0])

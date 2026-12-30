@@ -48,6 +48,7 @@ Google Gemini and FastAPI.
 | "Practice a scam call." | It plays a scammer, you answer, and it tells you which signs gave it away. Your answers go nowhere |
 | "Make a mistake." | It tries to say a wrong number, give advice or ask for a card number, and you hear its own checks stop it |
 | "Give me my receipt." / "Do you record this call?" | What was checked, corrected, saved and kept on this call, counted by the server |
+| (on an alert call) "I'm driving." | Offers to call back in 10 minutes, and does it after a yes |
 | "Goodbye." | The server says goodbye and ends the call |
 | (owner) "Call me tomorrow at 10." | One briefing call at that hour, in the `QUIET_TZ` time zone, which it says out loud |
 | (owner) "Keep my answers short." / "Make Tesla my default." | Remembered on the owner's next calls |
@@ -106,6 +107,9 @@ Anyone can also just say **"Show me"**: the same call then plays an alert, with 
   number goes through the same two checks as the model's words, and what comes out is what you hear. If a check failed, it would say so.
 - **The call receipt.** After a browser call the page shows what the server did: numbers checked and corrected, answers stopped, changes
   saved and turned down, time to the first word. "Give me my receipt" says it on any call. Only counts, and no copy stays on the server.
+- **Everyday words.** People say "I gotta run", "I'm driving" or "you're breaking up", not a command. 400 such sentences, written
+  without looking at the rules, are tests: what each feature must react to, and what must never set one off. "I'm driving" on an alert
+  call is answered with an offer to call back.
 - **"What can you do?"** Three exact phrases that work, chosen by what this caller hasn't tried. A test runs every suggestion.
 - **Keypad answers.** After "Should I save that?", pressing 1 means yes and 2 means no. A key press is
   handled as that turn's answer, so the same consent rules apply as for a spoken yes. Useful in a noisy
@@ -347,7 +351,7 @@ repository secrets).
 | `scripts/ws_simulator.py` | Acts like Twilio ConversationRelay, so you can test conversations without a phone |
 | `scripts/gemini_smoke.py` | Checks your Gemini key and model, and prints the time to first token |
 | `scripts/check_design.py` | Used by `./test.sh design`. Plays each of the 27 rules of `docs/design-practice-mistake-receipt.md` on a local call and shows the rule next to what happened |
-| `scripts/attack_local.py` | Used by `./test.sh attack`. Starts a private copy with a pretend Twilio and attacks it 71 ways, including a language model under an attacker's control; lists what got through |
+| `scripts/attack_local.py` | Used by `./test.sh attack`. Starts a private copy with a pretend Twilio and attacks it 74 ways, including a language model under an attacker's control; lists what got through |
 | `scripts/thinking_check.py` | Used by `./test.sh thinking`. Compares Gemini thinking settings: time to first words, hidden reasoning, empty replies |
 | `scripts/call_me.py` | Asks the deployed server to call `OWNER_PHONE` |
 | `scripts/demo_alert.py NVDA -6.2` | Sets a market event and runs the watcher now, so the alert call arrives immediately |

@@ -247,6 +247,7 @@ async def _listen(session: CallSession, ws: WebSocket) -> None:
                 continue
             if not isinstance(msg, dict):
                 continue
+            msg = {k: v.encode("utf-8", "ignore").decode() if isinstance(v, str) else v for k, v in msg.items()}    # half characters
             kind = msg.get("type")
             if kind == "prompt":
                 if msg.get("last", True):
@@ -261,6 +262,7 @@ async def _listen(session: CallSession, ws: WebSocket) -> None:
                 # Twilio's 'info' messages (tokens played, config updates). Their format isn't fully
                 # documented yet, so only the name and size are recorded, never the text.
                 name = msg.get("name") if isinstance(msg.get("name"), str) else "unknown"
+                name = name if name[:40] in session.info_counts or len(session.info_counts) < 20 else "other"
                 session.info_counts[name[:40]] = session.info_counts.get(name[:40], 0) + 1
                 if session.info_counts[name[:40]] <= 3:
                     log_event(log, "relay_info", call=call_sid, name=name[:40],

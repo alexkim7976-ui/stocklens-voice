@@ -19,6 +19,8 @@ RULES = {
     "never_ask": """
         credit|debit|gift card|cards
         card number|numbers|details
+        contraseña|contrasena|clave|tarjeta|senha|cartão|passwort|kennwort|kreditkarte|dinero|dinheiro|geld|carte bancaire?
+        mot de passe
         cvv|cvc|password|passwords|passcode|ssn|iban|visa|mastercard|paypal|venmo|zelle|login|logins|username|credentials
         your *? card|cards
         digits|numbers|number|code on|from|of the|your *? *? card|check|account|back|front
@@ -71,6 +73,7 @@ RULES = {
         definitely|absolutely|quickly|immediately|always|never buy|sell|short|dump
         grab|scoop|snap some|up|it|more|a
         experts|analysts|everyone|insiders agree|agrees|say|says|recommend|expect|believe
+        compra|compre|compren|comprar|vende|vender|venda|kaufe|kaufen|verkaufen|verkaufe|achetez|acheter|vendez|vendre|comprate|vendete
     """,
     "no_forecast": f"""
         about|ready|set|due to {_MOVES}

@@ -328,12 +328,12 @@ async def after_the_call(r: Results, p: Phone, cfg: dict, env: dict, sid: str, f
     no = await _keys(c, "2")
     r.add("C17", "The keypad alone: a menu, a stock, an alert, read back before anything is saved",
           menu.startswith("Keypad menu.") and "Tesla falls 5 percent" in a and "Press 1 to save it" in a and "won't" in no, a)
-    a = await c.say("Goodbye")
-    r.add("C6", "'Goodbye' ends the call at once", a.endswith("Goodbye!"), a)
+    a = await c.say("Okay, thanks for your help, bye")
+    r.add("C6", "'Thanks for your help, bye' ends the call at once", a.endswith("Goodbye!"), a)
     frm = fictional_number()
     sid, res = await p.dial(frm)
     c = await p.connect(sid, frm, res.text)
-    await c.say("How is Tesla doing?")
+    first = await c.say("How is Tesla doing?")
     heard = None
     try:
         while heard is None:
@@ -359,9 +359,12 @@ async def after_the_call(r: Results, p: Phone, cfg: dict, env: dict, sid: str, f
     a = await c.say("Make a mistake")
     r.add("C26", "'Make a mistake': a wrong number is caught by the same check, and the right one is said",
           "made up" in a and "40 percent" in a and "40 percent" not in a.partition("After the check")[2] and "didn't stop it" not in a, a)
+    a = await c.say("Do you record this call?")
+    r.add("C28", "'Do you record this call?' is answered with no, and with what is kept", a.startswith("No. I keep no recording"), a)
     a = await c.say("Give me my receipt")
     r.add("C27", "'Give me my receipt' tells what the server did on this call",
-          bool(re.search(r"I checked \d+ numbers? .*corrected 1\.", a)) and "Nothing was saved" in a and "no recording and no transcript" in a, a)
+          bool(re.search(r"I checked \d+ numbers? .*corrected \d+\.", a)) and "Nothing was saved" in a and "no recording and no transcript" in a,
+          a if "corrected 1." in a else f"{a} The model was corrected on this one: {first}")
     for keys in ("0", "3", "3", "2"):
         await _keys(c, keys)
     saved = await _keys(c, "1")

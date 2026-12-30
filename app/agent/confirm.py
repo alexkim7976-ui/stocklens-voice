@@ -17,7 +17,7 @@ YES = {"yes", "yeah", "yep", "yup", "sure", "ok", "okay", "correct", "right", "p
        "of course", "confirm", "confirmed", "yes that's right"}
 NO = {"no", "nope", "nah", "no thanks", "no thank you", "don't", "dont", "cancel", "cancel it",
       "never mind", "nevermind", "not now", "don't save it", "dont save it", "no don't",
-      "no cancel", "forget it", "stop"}
+      "no cancel", "forget it", "stop", "i'm good", "i'm fine", "i'm okay", "i'm all set", "not really", "not right now"}
 
 
 # Words that may come before or after an answer without changing it ("Um, no thanks", "Do it, thanks").
@@ -146,9 +146,35 @@ _BYE = {"goodbye", "good bye", "bye", "bye bye", "that's all", "thats all", "tha
 _CHAIN_BYE = {tuple(p.split()) for p in _BYE}
 
 
+_FAREWELL = (r"(?:good )?bye(?: bye)*|goodbye|see (?:you|ya)(?: (?:later|soon|tomorrow|around))?|(?:i'll )?talk to you (?:later|soon|tomorrow)|talk (?:later|soon)|good night|take care(?: of yourself)?|"
+             r"(?:have|enjoy) (?:a|your|the rest of your) ?(?:good|great|nice|lovely|wonderful)? ?(?:day|night|evening|afternoon|weekend|one)|"
+             r"(?:that's|that is|that'll be|that will be) (?:all|everything)(?: (?:for (?:now|today|me)|i (?:need|needed|wanted|have)))?|that's it (?:for (?:now|today|me)|i think)|nothing else|"
+             r"(?:i'm|i am|we're|we are) (?:all )?(?:done|finished)(?: (?:here|now|for (?:now|today)))?|(?:please |you can |you may |just )*(?:hang up|(?:end|stop|finish) (?:the|this) call)(?: now)?|"
+             r"(?:i |i've |i have )?(?:have to|got to|gotta|need to|should|must|better) (?:go|run|get going|hang up)(?: now)?|(?:i'm|i am) (?:going to|gonna) (?:go|hang up)(?: now)?")
+_AROUND = (r"(?:oh|um|uh|well|okay|ok|alright|all right|so|great|perfect|cool|awesome|good|fine|nice|wonderful|no|nope|nah|sorry|and|then|now|please|for now|you too|i'm good|i'm fine|that's it|"
+           r"(?:i )?(?:really )?appreciate (?:it|that|your help)|that(?:'s| was| is) (?:great|helpful|very helpful|good|perfect)|(?:it was )?nice talking (?:to|with) you|"
+           r"(?:thanks|thank you)(?: (?:so much|very much|a lot|again))?(?: for (?:your|the|all your|all the|calling|everything)(?: (?:help|time|info|information|call|update))?)?)")
+_GOODBYE = re.compile(rf"(?:{_AROUND} )*(?:{_FAREWELL})(?: (?:{_AROUND}|{_FAREWELL}))*|(?:okay |ok |alright )?(?:no|nope|thanks|thank you)(?: (?:no|thanks|thank you|i think))* that's it(?: (?:thanks|thank you))*")
+_ANYTHING_ELSE = re.compile(r"\b(?:anything|something) (?:else|more)\b[^.?!]*\?[^.?!]*$", re.I)
+
+
+def nothing_more(text: str | None, asked: str | None) -> bool:
+    """"Is there anything else?" "No, thanks." That is how a call ends."""
+    return bool(_ANYTHING_ELSE.search((asked or "").strip())) and classify(text or "") == "no"
+
+
+def classify_hang_up(text: str | None) -> bool:
+    """Before we know that it is a person: a voicemail greeting may well end with "thank you, have a great day"."""
+    return bool(re.fullmatch(r"(?:(?:no|sorry|okay|ok|please) )*(?:(?:good )?bye(?: bye)?|goodbye|hang up)(?: (?:now|please))?", _words_only(text)))
+
+
 def classify_goodbye(text: str | None) -> bool:
     """The whole utterance is a farewell (with soft words or a no around it)."""
-    if not text or "?" in text or re.search(r"\d", text):
+    if not text or re.search(r"\d", text):
+        return False
+    if _GOODBYE.fullmatch(_words_only(text)):
+        return "?" not in text or bool(re.search(r"\b(?:hang up|bye)\b", text.lower()))
+    if "?" in text:
         return False
     t = re.sub(r"[^a-z' ]", " ", text.lower())
     words = re.sub(r"\s+", " ", t).strip().split()
@@ -179,7 +205,7 @@ _SHOW_ME = re.compile(
     r"show me (?:what (?:it|this|that|an alert|the alert|an alert call|the alert call|a call) (?:is|sounds) like|what it's like)|show it to me|"
     r"play (?:the |a |an )?(?:demo |example |sample )?(?:alert(?: call)?|demo|example)|"
     r"(?:i want to|i'd like to|can i|could i|let me) hear (?:the |a |an )(?:demo |example |sample )?(?:alert(?: call)?|demo|example)|"
-    r"demo|what does (?:it|an alert|an alert call|the alert|the alert call) sound like)(?: (?:please|again|now|thanks|thank you))*")
+    r"(?:do )?(?:a |the )?demo|let me try(?: (?:it|that))?|what does (?:it|an alert|an alert call|the alert|the alert call) sound like)(?: (?:please|again|now|thanks|thank you))*")
 
 
 def classify_show_me(text: str | None) -> bool:
@@ -188,13 +214,14 @@ def classify_show_me(text: str | None) -> bool:
     return bool(_SHOW_ME.fullmatch(t))
 
 
-_WHILE = r"(?:minute|second|sec|moment|bit|little bit|little while|few minutes|couple of minutes)"
+_WHILE = r"(?:minute|seconds|second|sec|moment|bit|little bit|little while|few minutes|couple of minutes)"
 _HOLD = re.compile(
     r"(?:(?:sorry|um|uh|oh|hey|okay|ok|well|no|please|wait|actually|excuse me) )*(?:(?:can|could|would|will) you )?(?:please )?(?:just )?"
     rf"(?:(?:hold|hang) on(?: (?:a|one|just a|just one|for a) (?:more )?{_WHILE})?|hold|hold the line|please wait|"
     rf"(?:wait|hold) (?:a|one|just a|just one|for a|for me|for one) ?{_WHILE}?|(?:just )?(?:one|a) (?:more )?{_WHILE}|"
-    rf"give me (?:a|one|just a|a few) ?{_WHILE}?|(?:i'll |i will )?be right back|brb|let me (?:think|check|see))"
-    r"(?: (?:let me (?:think|check|see|look)|i (?:have|got|i've got) (?:a|another) call|(?:someone|somebody)(?:'s| is) (?:at the door|here|calling)|"
+    rf"give me (?:a|one|just a|a few|two|a couple of) ?{_WHILE}?|hold up|hang tight|bear with me|(?:i'll |i will )?be right back|brb|let me (?:think|check|see)|"
+    r"(?:let me|i need to|i have to) (?:grab|get|find) (?:a |my )?(?:pen|pencil|paper|glasses|charger|headphones)|(?:someone|somebody)(?:'s| is) (?:at the door|calling))"
+    r"(?: (?:let me (?:think|check|see|look|(?:get|grab|find) (?:a |my )?(?:pen|pencil|paper|glasses|charger|headphones))|i (?:have|got|i've got) (?:a|another) call|(?:someone|somebody)(?:'s| is) (?:at the door|here|calling)|"
     r"i'll be right back|i have to (?:check|think)))?(?: (?:please|sorry|thanks|thank you|okay|ok))*"
     rf"|(?:can|could|would|will) you (?:please )?wait(?: (?:a|one|just a|for a) {_WHILE})?(?: please)?")
 _BACK = re.compile(
@@ -223,7 +250,9 @@ def classify_back(text: str | None) -> bool:
 
 
 _MENU = re.compile(r"(?:(?:okay|ok|um|uh|hey|please) )*(?:(?:can|could|would) you )?(?:(?:open|show me|give me|go to|back to) )?"
-                   r"(?:the |a )?(?:main |keypad |key )?menu(?: please)?")
+                   r"(?:the |a )?(?:main |keypad |key )?menu(?: please)?|"
+                   r"(?:(?:can|could|may) i |i(?:'d like| want| would like) to |let me )(?:just )?(?:use|press) (?:the |my )?(?:keypad|keys|buttons)(?: instead)?(?: please)?|"
+                   r"(?:what|which) (?:buttons|keys|button|key) (?:can|do|should) i press|what (?:do|can|should) i press|(?:can you )?(?:read|tell) me the (?:main |keypad )?menu(?: again)?")
 
 
 def classify_menu(text: str | None) -> bool:
@@ -231,7 +260,8 @@ def classify_menu(text: str | None) -> bool:
 
 
 _NO_TEXT = re.compile(
-    r"(?:(?:sorry|um|uh|no|well) )*(?:no (?:text|code|message)|"
+    r"(?:(?:sorry|um|uh|no|well|but) )*(?:no (?:text|code|message)(?: came| arrived)?|(?:there's|there is) no (?:text|code|message)|i don't have (?:a|the|any) (?:text|code|message)|"
+    r"(?:i )?(?:haven't|didn't|have not|did not|never) (?:get|got|receive|received|gotten) (?:anything|one|it)|(?:i'm |i am )?not (?:getting|receiving) (?:the |a |any |it|anything)(?:text|code|message)?|"
     r"(?:i )?(?:didn't|did not|haven't|have not|never) (?:get|got|receive|received|gotten) (?:the|a|any|your|that|my) "
     r"(?:text|code|message)|(?:the|my) (?:text|code|message) (?:didn't|did not|hasn't|has not|never) "
     r"(?:come|came|arrive|arrived|show up)|(?:nothing|it didn't|it never) (?:came|come|arrived|arrive))"
@@ -253,7 +283,7 @@ _LATER = re.compile(
     r"(?:(?:can|could|would|will) you )?(?:please )?"
     r"(?:(?P<back>call (?:me )?back|call me again|ring me back|remind me again)|call me|remind me|try (?:me )?again)"
     r"(?: (?P<later>later|later on|a bit later|again later))?"
-    r"(?: in (?:(?P<half>half an hour)|(?P<n>\d{1,3}|[a-z ]+?) (?P<unit>minutes?|mins?|hours?)))?"
+    r"(?: in (?:(?P<half>half an hour)|(?P<n>\d{1,3}|[a-z ]+?)(?: (?P<unit>minutes?|mins?|hours?))?))?"
     r"(?: (?:please|thanks|thank you|then|okay|ok))*")
 
 
@@ -278,8 +308,20 @@ def classify_call_later(text: str | None) -> int | None:
         return 30
     if m["n"]:
         n = _number(m["n"].strip())
-        return None if n is None else n * (60 if m["unit"].startswith("h") else 1)
+        return None if n is None else n * (60 if (m["unit"] or "").startswith("h") else 1)
     return CALL_LATER_DEFAULT_MIN if m["back"] or m["later"] else None
+
+
+_BAD_TIME = re.compile(
+    r"(?:(?:sorry|um|uh|oh|hey|hi|hello|okay|ok|no|well|actually|but|look|listen) )*"
+    r"(?:(?:i'm|i am|we're) (?:(?:a (?:bit|little)|kind of|kinda|really|pretty|just) )?(?:busy|driving|in a meeting|at work|working|in the car|on the road|in class|at dinner|eating|cooking|with (?:a customer|someone|somebody)|on another call)|"
+    r"(?:(?:now|this) is(?: not|n't)|it's not|it isn't) (?:really )?a (?:good|great) time|(?:(?:now|this) is|it's) (?:really )?a bad time|i (?:can't|cannot) (?:really )?talk|you (?:caught|got) me at a bad time)"
+    r"(?: (?:right now|now|at the moment|sorry|here|thanks|today|and|i can't talk))*")
+
+
+def classify_bad_time(text: str | None) -> bool:
+    """"I'm driving": no request yet, but what they need is clear enough to offer it."""
+    return bool(_BAD_TIME.fullmatch(_words_only(text)))
 
 
 _N = r"(?P<n{0}>\d{{1,3}}(?:\.\d+)?|[a-z]+(?: [a-z]+)?)"
@@ -317,10 +359,16 @@ _SAFE_ASK = re.compile(
     r"|\b(?:is|are) (?:this|you) (?:a |an )?(?:scam|scammer|fake|fraud)\b|\bprove (?:it's|it is|that it's|this is|you're|you are)\b")
 
 
+_SAFE_WHOLE = re.compile(
+    r"(?:(?:sorry|um|uh|oh|hey|hi|hello|okay|ok|so|wait|but|and|well|no) )*(?:are you (?:really|actually|truly|seriously)? ?(?:from )?stocklens(?: voice)?|are you (?:legit|legitimate|for real)|who are you really|(?:you|this) (?:sound|sounds|seem|seems|feels) (?:like )?(?:a )?(?:scam|fake|fishy|suspicious|scammer)|"
+    r"(?:is|was) this(?: call)? (?:really |actually )?(?:legit|legitimate|genuine|really stocklens|from stocklens)|(?:can|could) you (?:prove|verify) (?:it|that|who you are|yourself)|prove (?:it|who you are)|"
+    r"(?:how|why) (?:can|do|should|would) i (?:trust|believe) (?:you|this)(?: call)?|how (?:can|do) i verify (?:you|this|that)(?: call)?|i don't (?:trust|believe) (?:you|this)(?: call)?)(?: (?:really|though|please|then))*")
+
+
 def classify_safe_words(text: str | None) -> str | None:
     """"What are my safe words?" / "How do I know it's really you?" -> "ask"; "change my safe words" -> "change"."""
     t = re.sub(r"\s+", " ", re.sub(r"[^a-z' ]", " ", (text or "").lower())).strip()
-    return "change" if _SAFE_CHANGE.search(t) else "ask" if _SAFE_ASK.search(t) else None
+    return "change" if _SAFE_CHANGE.search(t) else "ask" if _SAFE_ASK.search(t) or _SAFE_WHOLE.fullmatch(t) else None
 
 
 _POLITE = r"(?:(?:sorry|um|uh|oh|hey|hi|hello|okay|ok|so|yes|please|and|well|can you tell me|could you tell me|i want to know|quick question) )*"
@@ -328,14 +376,15 @@ _WHEN_CALLED = (r"(?: (?:just|now|just now|today|earlier|again|before|recently|y
                 r"(?:a|one|two|five|ten|\d{1,2}|a few|a couple of) (?:second|minute|moment|hour|while)s? ago|"
                 r"(?:or )?(?:was|is) (?:it|that|this)(?: really)?(?: (?:a |an )?(?:you|real|scam|scammer|fake|fraud|stocklens))?))*")
 _CALLED_ME = re.compile(
-    _POLITE + r"(?:did (?:you|stocklens|this number|you guys|somebody|someone) (?:just |really |actually |ever |try to )*(?:call|ring|phone|dial) "
+    _POLITE + r"(?:did (?:you|stocklens|this number|you guys|(?:somebody|someone|anyone|anybody)(?: (?:from|at) stocklens)?) (?:just |really |actually |ever |try to )*(?:call|ring|phone|dial) "
     r"(?:me|us|my (?:phone|number|cell)|this (?:phone|number))|"
-    r"(?:was|is) (?:that|it|this) (?:just |really |actually )?(?:you|stocklens)(?: who)?(?: just)?(?: (?:called|calling|rang|phoned)(?: me)?)?(?<!is this you)(?<!is it you)(?<!is that you)|"
+    r"(?:was|is) (?:that|it|this) (?:just |really |actually )?(?:you|stocklens)(?: who| that)?(?: just)?(?: (?:called|calling|rang|phoned)(?: me)?)?(?<!is this you)(?<!is it you)(?<!is that you)|"
     r"(?:is|was) this the number that (?:just )?called me|(?:why did you|who|why are you|who just) call(?:ed|ing)? me|"
     r"(?:was|is) (?:that|the|this) (?:phone )?call(?: (?:i|that i) (?:just )?(?:got|had|received|missed))? (?:from (?:you|stocklens)|real|a scam|fake|really you)|"
     r"(?:i|we)(?: have| have just| just|'ve just|'ve)? (?:got|gotten|had|received|missed) (?:a|this|your|another) (?:strange |weird |suspicious |odd )?(?:phone )?call"
     r"(?: from (?:you|stocklens|this number|(?:someone|somebody)(?: (?:claiming to be|saying (?:they|he|she) (?:was|were|is|are)|pretending to be) stocklens(?: voice)?)?))?|"
     r"did i miss a (?:phone )?call(?: from (?:you|stocklens|this number))?|"
+    r"(?:someone|somebody) (?:just )?called me(?= (?:just now |just |now )?(?:was|is) )|"
     r"(?:someone|somebody) (?:just )?called me (?:and said|saying|claiming) (?:they|he|she|it|to be)? ?(?:was |were |is |are |be )?stocklens(?: voice)?"
     r")" + _WHEN_CALLED)
 
@@ -387,11 +436,21 @@ def classify_receipt(text: str | None) -> bool:
     return bool(_RECEIPT.fullmatch(_words_only(text)))
 
 
+def about_recording(text: str) -> str | None:
+    """"Do you record this?" ("record") and "what do you keep about me?" ("keep") want to know that, not what was checked."""
+    t = _words_only(text)
+    if not re.search(r"\b(?:record(?:ed|ing)?|transcript|keep|keeping|kept|store|stored)\b", t):
+        return None
+    return "keep" if re.search(r"\bwhat\b", t) else "record"
+
+
 _HELP_MORE = r"what else(?: (?:can|could|should) (?:you|i) (?:do|say|ask|try)| is there| do you do)?|(?:anything|something) else(?: (?:i|you) can (?:try|say|ask|do))|" \
              r"what(?:'s| is)? (?:next|now)|(?:some |a few )?(?:more|other) (?:examples|ideas|suggestions|options)|(?:tell|give) me more (?:examples|ideas|options)"
 _HELP = re.compile(
     _POLITE + rf"(?:(?P<more>{_HELP_MORE})|what (?:can|could|should|do) (?:you|i|it|this) (?:do|say|ask|try)(?: you)?|"
-    r"(?:i need )?help(?: me)?|(?:give me|tell me|do you have|any|show me) (?:some |a few |an )?(?:examples?|ideas?|suggestions?|options)|"
+    r"(?:tell|show) me what (?:you|i|this) (?:can|could|should) (?:do|say|ask|try)|what (?:can|do) you help (?:me |people )?with|what (?:kind|sort|kinds|sorts|type|types) of (?:things|questions|stuff) (?:can|could|should|do) (?:i|you) (?:ask|say|do|answer|try)|"
+    r"what are you able to do|how do you work|what (?:is|'s) this number(?: for)?|what questions (?:can|could|should) i ask|give me (?:an example|examples|some examples|ideas) of what to (?:say|ask)|"
+    r"(?:i need )?help(?: me)?(?: out)?|(?:give me|tell me|do you have|any|show me) (?:some |a few |an )?(?:examples?|ideas?|suggestions?|options)|"
     r"how (?:does|do) (?:this|it|i use (?:this|you|it))(?: work)?|(?:what is|what's) (?:this|stocklens|stocklens voice)(?: for| about)?|who (?:are|is) (?:you|this)|what are you|"
     r"(?:i (?:don't|do not) know|i'm not sure) what to (?:say|ask|do|try)|what are (?:my|the) options)"
     r"(?: (?:please|now|here|then|thanks|exactly|on this call|with this|for me|about))*")
@@ -405,7 +464,7 @@ def classify_help(text: str | None) -> str | None:
 
 _CATCH_UP = re.compile(
     r"(?:(?:sorry|um|uh|oh|hey|hi|hello|okay|ok|so|please) )*(?:(?:can|could|would|will) you )?(?:please )?"
-    r"(?:(?:what did i|what have i|what'd i|did i|have i) miss(?:ed)?(?: anything| something| much)?|(?:catch|fill) me (?:up|in)|"
+    r"(?:(?:what did i|what have i|what'd i|did i|have i) miss(?:ed)?(?: anything| something| much| any (?:alerts?|calls?))?|(?:are there |were there |do i have )?any (?:missed (?:alerts?|calls?)|(?:alerts?|calls?) (?:that )?i missed)|(?:bring|get) me up to (?:date|speed)|what's been (?:going on|happening)|(?:is there |are there )?any(?:thing)? (?:new|updates?)|(?:catch|fill) me (?:up|in)|"
     r"(?:what's|what is|anything) new|(?:what|what's|what has) happened(?= (?:while|since)))"
     r"(?: (?:today|this week|lately|recently|while i was (?:away|asleep|gone|out|busy|at work|sleeping|driving)|"
     r"since (?:my last call|last time|we last (?:talked|spoke)|yesterday|the last call)))?(?: (?:please|thanks|thank you))*")
@@ -422,7 +481,8 @@ _SOFTENED = (r"(?:(?:sorry|um|uh|oh|hey|okay|ok|no|yes|please|excuse me|wait) )*
 _SLOWER = re.compile(
     _SOFTENED[0] + r"(?:slow(?:er)?(?: it)?(?: down)?|(?:a (?:little|bit|little bit) |more |much )?(?:slower|slowly)|"
     r"(?:speak|talk|go|say (?:that|it)(?: again)?|repeat (?:that|it)) (?:a (?:little|bit|little bit) )?(?:more slowly|slower|slowly)|"
-    r"(?:(?:you're|you are|that's|that is|it's|this is) )?(?:speaking |talking |going )?(?:way |much |a (?:little|bit) )?too fast(?: for me)?)" + _SOFTENED[1])
+    r"(?:(?:you're|you are|that's|that is|it's|this is) )?(?:speaking |talking |going )?(?:way |much |a (?:little|bit) )?(?:too )(?:fast|quick|quickly)(?: for me)?|not so fast|you (?:speak|talk|go) (?:way |much |a (?:little|bit) )?too (?:fast|quickly)(?: for me)?|"
+    r"i can't (?:follow|keep up)(?: with you)?(?: (?:you're )?(?:too fast|slow down|speak slower|talk slower))?)" + _SOFTENED[1])
 _FASTER = re.compile(
     _SOFTENED[0] + r"(?:you can )?(?:speed (?:it )?up|(?:speak|talk|go) (?:a (?:little|bit) )?(?:faster|normally)|faster|"
     r"(?:(?:speak|talk|go)(?: back)? (?:at|to) )?(?:a |the )?normal speed|"
@@ -439,14 +499,22 @@ _PLAIN_ON = re.compile(
     r"\b(?:simple mode|(?:simple|simpler|easy|easier|plain|everyday) (?:words|english|terms|language)|make (?:it|that) simpler"
     r"|i'm (?:a beginner|new to this)|i am (?:a beginner|new to this)|like i'm (?:five|new|a beginner)"
     r"|explain (?:it|that|this)(?: to me)? (?:simply|more simply|in a simple way))\b")
+_PLAIN_WHOLE = re.compile(
+    r"(?:(?:sorry|um|uh|oh|hey|okay|ok|wait|no|but|well|that's|that is|that was|it's|this is) )*(?:(?:way |much |a (?:bit|little) )?too (?:complicated|complex|technical|difficult|hard)(?: for me)?|(?:i'm )?(?:so |a (?:bit|little) )?(?:confused|lost)|confusing|"
+    r"(?:(?:can|could) you )?(?:please )?(?:simplify (?:that|it|this)|(?:explain|say|put) (?:that|it|this) (?:in )?(?:an |a )?(?:easier|simpler|simply|more simply|different|another)(?: way| words)?|(?:dumb|break) (?:it|that|this) down(?: for me)?|explain (?:that|it|this) again (?:but |only )?(?:simpler|more simply|slowly))|in english|"
+    r"i (?:don't|didn't|do not|did not) (?:really )?(?:understand|get)(?: (?:that|it|this|any of that|what that means|a word))?)(?: (?:please|at all|sorry))*")
 _PLAIN_OFF = re.compile(r"\b(?:normal mode|(?:speak|talk) normally|(?:turn off|stop|no more) (?:the )?(?:simple|plain) (?:mode|words))\b")
-_ABOUT_LAST = re.compile(r"\b(?:explain|understand|simpler|that|it)\b")
+_ABOUT_LAST = re.compile(r"\b(?:explain|understand|get|simpler|simplify|that|it|complicated|complex|technical|difficult|hard|confus\w+|lost)\b")
 
 
 def classify_plain_words(text: str | None) -> str | None:
     """"Use simple words" / "normal mode": "on", "off", or None."""
     t = re.sub(r"\s+", " ", re.sub(r"[^a-z' ]", " ", (text or "").lower())).strip()
-    return "off" if _PLAIN_OFF.search(t) else "on" if _PLAIN_ON.search(t) else None
+    return "off" if _PLAIN_OFF.search(t) else "on" if _PLAIN_ON.search(t) or _PLAIN_WHOLE.fullmatch(t) else None
+
+
+def classify_lost(text: str | None) -> bool:
+    return bool(_PLAIN_WHOLE.fullmatch(_words_only(text)))
 
 
 def about_the_last_answer(text: str) -> bool:
@@ -462,6 +530,7 @@ _SINCE_WHEN = re.compile(
     r"(?:(?:um|uh|so|okay|ok|and|but|well|hey|wait|sorry|please|can you tell me|could you tell me|do you know|tell me) )*(?:"
     rf"(?:when|since when|what time|at what time|how long ago)(?: exactly)? (?:did|has|was|is|were|have) (?:{_WHO} ){{1,4}}?"
     rf"(?:been )?(?:start(?:ed)?(?: to)? |begin(?: to)? |began(?: to)? )?(?:{_MOVE}|happen(?:ed)?)(?: (?:start|begin|happen))?|"
+    rf"since when (?:is|are) (?:{_WHO} ){{1,4}}?(?:down|up)|how long (?:has|have) (?:{_WHO} ){{1,4}}?been (?:{_MOVE}|down|up)|(?:was|has|have|were) (?:{_WHO} ){{1,4}}?(?:been )?{_MOVE} (?:all day|the whole day)|when did (?:that|it|this) (?:start|begin)|"
     rf"how (?:fast|quickly|suddenly) did (?:{_WHO} ){{1,4}}?{_MOVE}|"
     rf"did (?:{_WHO} ){{1,4}}?{_MOVE} (?:all at once|suddenly|slowly|gradually|quickly|fast)|"
     rf"was (?:it|that|the (?:{_MOVE})) (?:sudden|gradual|slow|fast|quick|all at once)|when was the (?:{_MOVE})|"
@@ -480,9 +549,19 @@ def classify_since_when(text: str | None) -> str | None:
 
 
 _OPT_OUT = re.compile(
-    r"(?:(?:please|okay|ok|um|uh|hey) )*(?:stop calling me|(?:don't|dont|do not|never) (?:ever )?call me (?:again|any ?more)|"
-    r"(?:remove|delete) my (?:phone )?number|unsubscribe(?: me)?|opt (?:me )?out|take me off (?:your|the|this) list)"
-    r"(?: (?:please|now|thanks|thank you))*")
+    r"(?:(?:please|okay|ok|um|uh|hey|no|just|i said|i told you to|(?:can|could|will|would) you|i(?:'d like| want) you to) )*(?:(?:stop|quit) (?:calling|phoning|ringing|bothering)(?: (?:me|us|here|this (?:number|phone)|my (?:number|phone|house)))?|"
+    r"(?:don't|dont|do not|never) (?:ever )?(?:call|phone|ring) (?:me|us|here|this (?:number|phone)|my (?:number|phone)) (?:again|any ?more|ever again)|(?:stop|end|cancel) (?:all )?(?:these|the|your|those|all) (?:phone |alert )?calls|no more (?:phone |alert )?calls|"
+    r"i (?:don't|do not) want (?:(?:to (?:get|receive) )?(?:any more|any|more|these|your|those)(?: phone| alert)? calls(?: any ?more)?|you to call me(?: again| any ?more)?)|"
+    r"(?:remove|delete|erase|lose|take) (?:me|my (?:phone )?number)(?: (?:off|from|out of) (?:your|the|this) (?:list|system|records|database))|(?:remove|delete|erase|lose) my (?:phone )?number|leave me alone|"
+    r"unsubscribe(?: me)?|opt (?:me )?out)"
+    r"(?: (?:please|now|thanks|thank you|okay|ok|for good|forever))*")
+_WRONG_NUMBER = re.compile(r"(?:(?:sorry|um|uh|no|hey|i think|i'm afraid) )*(?:(?:you have|you've got|you got|you dialed|this is) (?:the |a )?)?wrong (?:number|person)(?: (?:sorry|bye|goodbye))*|"
+                           r"(?:(?:sorry|no) )*i (?:never|didn't) (?:sign(?:ed)? up|ask(?:ed)?|subscribed?) for (?:this|these calls|that)")
+
+
+def classify_wrong_number(text: str | None) -> bool:
+    """Said on a call we placed to a phone that was verified once: it may belong to somebody else by now."""
+    return bool(_WRONG_NUMBER.fullmatch(_words_only(text)))
 
 
 def classify_opt_out(text: str | None) -> bool:
@@ -493,7 +572,7 @@ def classify_opt_out(text: str | None) -> bool:
 
 _REPEAT = re.compile(
     r"(?:(?:sorry|um|uh|oh|hey|okay|ok|wait) )*(?:(?:can|could|would) you )?(?:please )?"
-    r"(?:say (?:that|it) (?:again|one more time)|repeat(?: (?:that|it|yourself))?|"
+    r"(?:say (?:that|it) (?:again|one more time|once more)|say again|(?:one more time|once more)|(?:what|huh)|i (?:missed|lost) (?:that|it|you)|i (?:didn't|did not|couldn't|can't) hear(?: (?:anything|a word))?|(?:you're|you are) breaking up|repeat(?: (?:that|it|yourself))?|"
     r"what did you (?:just )?say|what was that|come again|pardon(?: me)?|"
     r"i (?:didn't|didnt|did not|couldn't|couldnt|could not) (?:hear|catch) (?:that|you|it))"
     r"(?: (?:again|please|sorry|for me|one more time))*")
@@ -502,7 +581,7 @@ _REPEAT = re.compile(
 def classify_repeat(text: str | None) -> bool:
     """The whole utterance asks to hear the last reply again. "Repeat my alerts" is not one."""
     t = re.sub(r"\s+", " ", re.sub(r"[^a-z' ]", " ", (text or "").lower())).strip()
-    return bool(_REPEAT.fullmatch(t))
+    return bool(_REPEAT.fullmatch(t)) or "?" in (text or "") and t in ("sorry", "excuse me", "i'm sorry")
 
 
 _AFFIRM_WORDS = {"yes", "yeah", "yep", "yup", "sure", "ok", "okay", "correct", "confirm", "confirmed",

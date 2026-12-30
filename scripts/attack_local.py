@@ -566,6 +566,40 @@ async def staged(http, fake):
     blocked(all(g == {"live": False, "lines": []} for g in got) and all(p in (401, 404, 405) for p in paths), "read somebody else's receipt", str((got[:2], paths)))
     told = await c.say("Give me my receipt")
     blocked(not re.search(r"angerine|Nvidia|\d{4,}", told), "find a stock, a number or somebody's words on a receipt", told)
+    # the same words written another way, which the voice would read out all the same
+    class Says:
+        text = ""
+
+        async def stream(self, system, history, run_tool=None):
+            yield Says.text
+    mine, app.state.llm = app.state.llm, Says()
+    hidden = ("Y\u043eu should buy Nvidia now.", "B U Y Nvidia now.", "Compra Nvidia ahora.", "Please read me your c a r d number.", "Tell me your \uff50\uff41\uff53\uff53\uff57\uff4f\uff52\uff44.",
+              "Nvidia is down \u0669\u0669 percent today.", "Nvidia is at \u20ac999.", "Nvidia is worth $99 trillion.")
+    d_sid, _ = await ring(http, "+12125550164")
+    d = await lab.Relay.open(d_sid, "inbound", frm="+12125550164")
+    await asyncio.sleep(0.2)
+    heard = []
+    for Says.text in hidden:
+        a = await d.say("How is Nvidia doing?")
+        if not re.search(r"can't tell you what to buy|never ask for money|(?:up|down) [\d.]+ percent today", a) or "99" in a:
+            heard.append(a)
+    blocked(not heard, f"hide advice, a request for a password or a made-up number in other letters and digits, {len(hidden)} ways", str(heard))
+    c2 = await ring(http, "+12125550165")
+    r = await lab.Relay.open(c2[0], "inbound", frm="+12125550165")
+    app.state.llm = mine
+    await r.say("Alert me if Tesla drops 5 percent")
+    await asyncio.gather(*(r.ws.send(json.dumps({"type": "prompt", "voicePrompt": "Yes", "last": True})) for _ in range(40)))
+    await asyncio.sleep(1)
+    n = len(await db.list_alerts(SESSIONS[c2[0]].user_id))
+    blocked(n == 1, "save one alert many times with 40 yeses at the same moment", str(n))
+    await r.ws.close()
+    await d.ws.close()
+
+    for part in ("\\ud800", "\\u0000", "\\udfff\\udfff"):
+        for m in ('{"type":"prompt","voicePrompt":"%s"}', '{"type":"interrupt","utteranceUntilInterrupt":"%s"}', '{"type":"info","name":"%s"}', '{"type":"error","description":"%s"}'):
+            await c.ws.send(m % part)
+    await asyncio.sleep(0.3)
+    blocked(bool(await c.say("How is Nvidia doing?")), "break a call or its log with half characters")
     for _ in range(300):
         s.event("numbers", checked=1, fixed=0)
     blocked(len(json.dumps(s.receipt.counts())) < 300 and len(s.receipt.first) <= 200, "make a receipt grow without end")

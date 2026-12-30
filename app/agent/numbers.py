@@ -26,11 +26,12 @@ _BIG = {"hundred": 100, "thousand": 1000}
 _NUMBER_WORDS = {*_ONES, *_TENS, *_BIG}
 _W = "(?:" + "|".join(_NUMBER_WORDS) + ")"
 _NUM = rf"(?:\d[\d,]*(?:\.\d+)?|(?:a )?{_W}(?:[ -](?:and )?(?:a )?(?:{_W}|point|half)\b)*|half an?)"
-_UNIT = r"percent(?:age points?)?|per cent|pct|basis points?|points?|(?:us )?dollars?|usd|bucks?|cents?"
+_UNIT = r"percent(?:age points?)?|per cent|pct|basis points?|points?|(?:us )?dollars?|usd|bucks?|cents?|euros?|eur|pounds?(?: sterling)?|yen|rupees?"
 _MANY = {                                                      # moves said without a number, and how big the move would have to be
     r"doubled|tripled|quadrupled|\w+fold|(?:two|three|four|five|ten) times (?:its|the) (?:value|price)": 90,
     r"halved|half (?:of )?its value|by half|to half": -45,
     r"by (?:a|one|two|three) (?:third|quarter|fifth|tenth)s?|(?:a|one|two|three) (?:third|quarter|fifth|tenth)s? of (?:its|their) value": -9,
+    r"(?:almost|nearly) (?:everything|all of it|all (?:of )?its value)|lost (?:everything|it all)": -80,
     r"to zero(?! ?%| percent| dollars| point)|bankrupt|worthless|wiped out|delisted": -95,
     r"triple digits": 100, r"double digits": 10,
     r"crashed|collapsed|plummeted|cratered|imploded|tanked": -5, r"skyrocketed|exploded|mooned": 5}
@@ -44,7 +45,7 @@ _LONE_PERCENT = re.compile(r"\b(?:percent|per cent|pct)\b", re.I)
 _BEFORE_PERCENT = set("a an what which how many much in the by of or and per few that your any this as some small big large tiny certain same higher lower "
                       "fixed set each one another different exact right half whole full daily weekly simulated total other bigger smaller say use pick choose".split())
 _AT_A_PRICE = re.compile(r"\b(?:(?:is|now|currently|still|trading|sitting|priced|closed|opened|price is|stands) (?:now |currently )?(?:at|around|about|near)|usd|"
-                         r"price (?:today |now )?is(?: now)?|(?:is|was|'s|are|now|currently) (?:up|down)(?: by| about| around)?|fell|rose|gained|lost|dropped) $", re.I)
+                         r"price (?:today |now )?is(?: now)?|(?:costs?|costing|worth|goes for|trades for|sells for)(?: about| around)?|(?:is|was|'s|are|now|currently) (?:up|down|minus|plus|negative|off)(?: by| about| around)?|fell|rose|gained|lost|dropped) $", re.I)
 _NOT_A_PRICE = re.compile(r"\s*(?:a\.?m|p\.?m|o'clock|times?|days?|weeks?|months?|minutes?|hours?|sessions?|shares?|stocks?|alerts?|places?|points?|straight|of|out|or|to|and|in|consecutive|times|st|nd|rd|th)\b", re.I)
 _AT_THE_END = re.compile(r"[.!?](?=\s|$)")
 
@@ -105,6 +106,8 @@ def claim_in(text: str, pos: int = 0) -> Claim | None:
         value, decimals = got
         unit = (m["unit"] or "").lower().removeprefix("us ")
         kind = "bare" if m["bare"] is not None else "usd" if unit.startswith(("dollar", "cent", "usd", "buck")) else "pct"
+        if unit.startswith(("eur", "pound", "yen", "rupee")):
+            kind, value = "usd", -value                        # all prices here are in dollars, so no other money can be right
         if unit.startswith("basis"):
             value, decimals = value / 100, 2
         if unit.startswith("cent"):
@@ -131,7 +134,7 @@ _DOWN_IF = set("falls fall drops drop loses lose declines decline decreases decr
 _LEAD = (_UP_NOW | _DOWN_NOW | _UP_IF | _DOWN_IF | set(
     "is was are were be been has have had at to by of from about around roughly nearly almost over under just only a an trading sitting "
     "currently now still also moved moving moves move more than less least approximately past close another some today it's that's isn't "
-    "wasn't not price priced costs worth leading trailing lagging flat change changed changes increased decreased would returns usd".split()))
+    "wasn't not price priced costs cost costing minus plus negative worth leading trailing lagging flat change changed changes increased decreased would returns usd".split()))
 _NOT = re.compile(r"\b(?:not|never|isn't|wasn't|aren't|didn't|hasn't|haven't|doesn't)\b", re.I)
 _ALERTISH = re.compile(r"\b(?:alerts?|at least|or more|usual\w*|typical\w*|levels?|would(?! you like)|could|thresholds?|simulated move|remind\w*)\b", re.I)
 _LEVELISH = re.compile(r"\b(?:alerts?|if|when|whenever|once|levels?|drops?|falls?|rises?|set|save|make|change|instead|reach\w*|hits?|hitting|targets?|days?|sessions|moves?|shares?)\b", re.I)
@@ -139,7 +142,7 @@ _THEIR_ALERTS = re.compile(r"\byou(?:'ve| (?:\w+ )?have)\b.*\balerts?\b|\byour\b
 _SUGGESTION = re.compile(r"\b(?:would you like|for example|example|such as|like this|(?:which|what) (?:alert )?level|you (?:can|could) say)\b", re.I)
 _ASSUMED = re.compile(r"\b(?:if|when|whenever|once)\b", re.I)
 _PAST = re.compile(r"\b(?:weeks?|weekly|sessions?|best|worst|yesterday|(?:mon|tues|wednes|thurs|fri)day|last (?:few |five |two |three )?days|days|"
-                   r"january|february|march|april|june|july|august|september|october|november|december|closed|earlier)\b", re.I)
+                   r"january|february|march|april|june|july|august|september|october|november|december|closed|earlier|previous(?:ly)?|prior|last close|started the day)\b", re.I)
 _VERSUS = re.compile(r"\b(?:than|against|versus|vs|relative|compared|ahead|behind|beat\w*|outperform\w*|underperform\w*|trail\w*|gap|"
                      r"difference|stronger|weaker|worse|better|away)\b", re.I)
 _PRETEND = re.compile(r"\b(?:if|with|after|suppose|would|then)\b|'d\b", re.I)      # what a "what if" talks about
@@ -327,6 +330,8 @@ class Facts:
         out = [Fact("pct", q.change_pct, symbol, signed=True), Fact("usd", q.price, symbol),
                Fact("usd", abs(q.price - q.price / (1 + q.change_pct / 100)) if q.change_pct > -100 else q.price, symbol),
                Fact("pct", c["relative_to_spy_pct"], symbol, versus=True), Fact("pct", q.change_pct - c["qqq_change_pct"], symbol, versus=True)]
+        if q.change_pct > -100:
+            out.append(Fact("usd", q.price / (1 + q.change_pct / 100), symbol, past=True))          # "from its previous close of"
         if "relative_to_sector_pct" in c:
             out.append(Fact("pct", c["relative_to_sector_pct"], symbol, versus=True))
         return out
@@ -387,7 +392,7 @@ def _verdict(f: Facts, turn: int, claim: Claim, before: str, mark: int, after: s
     def loose(level_only: bool = False) -> bool:
         return any(_fits(claim, since, abs(x.value), words=False) for x in about if x.level or not level_only)
 
-    if claim.kind == "bare" and not way and not _PRICE.search(" ".join(since.split()[-2:])):
+    if claim.kind == "bare" and not way and not _PRICE.search(" ".join(since.split()[-2:])) and not re.search(r"\b(?:minus|plus|negative|off)\s*$", since, re.I):
         return OK
     factual = bool(who and claim.kind != "usd" and way and now and not _ALERTISH.search(sent) and not _ASSUMED.search(clause))
     priced = bool(who and claim.kind != "pct" and not way and not _ALERTISH.search(sent) and not _THEIR_MONEY.search(sent)

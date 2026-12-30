@@ -27,7 +27,7 @@ from app.agent.llm import FILLER, LLM, ON_BACKUP, Turn
 from app.agent.prompt import build_system_prompt
 from app.agent.i18n import line
 from app.agent.numbers import Facts, NumberGuard
-from app.receipt import Receipt, spoken as receipt_spoken
+from app.receipt import Receipt, kept as kept_spoken, spoken as receipt_spoken
 from app.agent.promises import PromiseGuard
 from app.agent.speech import SpeechFilter, clean
 from app import behind, db, fiction, judges, live, safewords
@@ -109,6 +109,7 @@ HOLD_MAX_S = 120.0           # "hold on": how long it waits quietly before it as
 CATCH_UP_DAYS = 7            # how far back, at most
 SLOW_NOTE = """
 The caller asked you to speak slowly. One short sentence with one fact, two sentences at most."""
+_FAREWELL = re.compile(r"(?:\b(?:good)?bye(?: for now)?|\bhave a (?:great|good|nice|wonderful) (?:day|evening|night|one)|\btake care)[.!]*\s*$", re.I)
 MISTAKES = ("mistake_number", "mistake_advice", "mistake_card")
 MAX_ANSWER_CHARS = 3_000          # about three minutes of talking
 SPEED_ERROR_S = 10.0         # Twilio's refusal of a new voice comes within this time, or it was accepted
@@ -424,7 +425,7 @@ class CallSession:
         self._heard_caller()
         if self.held is not None:
             # "Hello?", or a voicemail greeting. Only a clear "stop" or "goodbye" means something now.
-            if not (confirm.classify_opt_out(text) and self._can_opt_out()) and not confirm.classify_goodbye(text):
+            if not (self._wants_no_calls(text) and self._can_opt_out()) and not confirm.classify_hang_up(text):
                 return
             self.held = None
             await db.end_screening(self.call_sid)
@@ -440,6 +441,9 @@ class CallSession:
             return
         if self.judge_entry and (m := _SPOKEN_CODE.fullmatch(text)):
             await self._check_judge(re.sub(r"\D", "", m[1]))
+            return
+        if self.code_entry and confirm.classify_no_text(text):
+            await self._interrupt_with(line("code_not_there"))
             return
         if self.on_hold and not await self._was_for_us(text):
             return
@@ -464,7 +468,8 @@ class CallSession:
             await self._mistake()
             return
         if confirm.classify_receipt(text):
-            await self._interrupt_with(receipt_spoken(self.receipt.counts()))
+            done, about = self.receipt.counts(), confirm.about_recording(text)
+            await self._interrupt_with(kept_spoken(done, about == "record") if about else receipt_spoken(done))
             return
         if confirm.classify_judge(text) and self._can_start_tour():
             await self._start_tour()
@@ -485,7 +490,7 @@ class CallSession:
                 else:
                     await self._judge_here("judge_here_no_text")
                 return
-        if confirm.classify_opt_out(text) and self._can_opt_out():
+        if self._wants_no_calls(text) and self._can_opt_out():
             await self._opt_out()
             return
         if confirm.classify_repeat(text) and self.last_reply:
@@ -500,6 +505,11 @@ class CallSession:
         if self.alerts and (minutes := confirm.classify_call_later(text)) is not None:
             await self._call_later(minutes)
             return
+        if self.alerts and confirm.classify_bad_time(text):
+            lead = await self._close_question()
+            await self._interrupt_with(lead + line("call_later_offer"))
+            self.tip = "Call me back in 10 minutes"            # a yes does it
+            return
         if confirm.classify_called_me(text):
             await self._called_me()
             return
@@ -513,6 +523,9 @@ class CallSession:
             if speed == "normal" and self.plain:
                 self.plain = False
             await self._speed(slow=speed == "slow")
+            return
+        if not self.turns and confirm.classify_lost(text):     # "I don't understand", and nothing has been explained yet
+            await self._guide(False)
             return
         if (switch := confirm.classify_plain_words(text)) is not None:
             self.plain = switch == "on"
@@ -529,7 +542,7 @@ class CallSession:
         if was_running and self.streamed.get(prev_gen):
             # Caller started a new turn while we were still talking without an interrupt event.
             self._add("assistant", self.streamed[prev_gen] + " (cut off)")
-        if confirm.classify_goodbye(text):
+        if confirm.classify_goodbye(text) or confirm.nothing_more(text, self.last_reply) and not await self._something_waits():
             # A clear farewell: close politely without the model. An open proposal is simply never
             # answered, so nothing is saved by saying goodbye.
             self.event("goodbye")
@@ -547,6 +560,9 @@ class CallSession:
         gen = self.generation
         self.answered = (answer, time.monotonic(), self.turns, gen) if (answer := confirm.classify(text)) else None
         self.task = asyncio.create_task(self._respond(gen, text, self.turns))
+
+    async def _something_waits(self) -> bool:
+        return self.user_id is not None and await db.pending_operation(self.user_id, self.call_sid) is not None
 
     async def _same_answer_again(self, text: str) -> bool:
         """1 pressed twice, or "Yes. Yes." The second one is not an answer to anything new, so it must not end the reply to
@@ -793,6 +809,9 @@ class CallSession:
         return {"no_number": line("no_number"), "opted_out": line("opted_out_note"),
                 "country_not_allowed": line("country_note")}.get(err["error"], confirm.OWNER_ONLY_NOTE)
 
+    def _wants_no_calls(self, text: str) -> bool:
+        return confirm.classify_opt_out(text) or self.mode == "guest_alert" and confirm.classify_wrong_number(text)
+
     def _can_opt_out(self) -> bool:
         return (not (self.tool_ctx and self.tool_ctx.is_owner) and self.caller.identifies_one_caller
                 and bool(get_settings().twilio_verify_service_sid))
@@ -939,11 +958,12 @@ class CallSession:
             return
         lead, self.judge_offer = await self._close_question(), False
         script = practice.SCRIPTS[self.practices % len(practice.SCRIPTS)]
+        intro = line("practice_intro" if not self.practices else "practice_intro_again")
         self.practices, self.practice = self.practices + 1, [script, False, False]
         self.event("practice")
         note = "(You and the caller practiced spotting a scam call. It is over.)"
-        await self._interrupt_with(lead + line("practice_intro"), note, staged=True)
-        self._play_scammer(script.opening, after=lead + line("practice_intro"))
+        await self._interrupt_with(lead + intro, note, staged=True)
+        self._play_scammer(script.opening, after=lead + intro)
 
     def _play_scammer(self, words: str, after: str = "") -> None:
         if after:
@@ -968,7 +988,8 @@ class CallSession:
             await self._interrupt_with(line("practice_stopped"), "(The practice is over.)")
             return
         first = {"spotted": "practice_spotted", "safe words": "practice_safe_words", "gave": "practice_gave"}.get(how, "practice_unclear")
-        signs = f"{script.signs[0]}, {script.signs[1]}, and {script.signs[2]}"
+        a, b, third = script.signs
+        signs = f"{script.pushed if pushed else a}, {b}, and {third}"
         await self._interrupt_with(f"{line(first)} {line('practice_lesson').format(signs=signs)}", "(The practice is over.)", staged=True)
 
     # ---------------- "make a mistake" ----------------
@@ -1289,6 +1310,9 @@ class CallSession:
             if self.practice is not None:
                 await self._practice_answer("unclear")
                 continue
+            if _FAREWELL.search(self.last_reply or "") and not await self._something_waits():
+                await self.end("caller_goodbye")               # the model said goodbye, and nobody has said more
+                return
             if self.silence_asked:
                 await self.end("silence")
                 return
@@ -1440,7 +1464,7 @@ class CallSession:
     async def on_interrupt(self, heard: str) -> None:
         heard = (heard or "").strip()
         late = self._late_interrupt()
-        if self.practice is not None and practice.before_the_scammer(heard, line("practice_intro")):
+        if self.practice is not None and practice.before_the_scammer(heard, line("practice_intro") + line("practice_intro_again")):
             self.practice[2] = True                            # they talked over the introduction: that was no answer
         if self.generation - late in self.staged:
             heard = ""                                         # a scam script or a made-up number is not for the model
@@ -1567,7 +1591,7 @@ class CallSession:
                     confirm.classify_goodbye, confirm.classify_opt_out, confirm.classify_repeat, confirm.classify_judge,
                     confirm.classify_since_when, confirm.classify_show_me, confirm.classify_hold, confirm.classify_menu, confirm.classify_catch_up,
                     confirm.classify_safe_words, confirm.classify_practice, confirm.classify_mistake, confirm.classify_receipt, confirm.classify_called_me,
-                    confirm.classify_help, confirm.classify_speed, confirm.classify_plain_words,
+                    confirm.classify_help, confirm.classify_speed, confirm.classify_plain_words, confirm.classify_bad_time,
                     confirm.classify_call_later)))
 
     async def _start_draft(self, text: str, words: str) -> None:
@@ -1832,7 +1856,8 @@ class CallSession:
 
         def nothing_said() -> bool:
             """"One sec." on its own is a promise, not an answer."""
-            return "".join(sent).strip() in ("", FILLER.strip())
+            said = "".join(sent).strip()
+            return said == FILLER.strip() or not any(ch.isalnum() for ch in said)
 
         draft = self._take_draft(text)
         nudger = asyncio.create_task(nudge())

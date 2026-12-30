@@ -14,22 +14,23 @@ class Script:
     key: str
     opening: str
     push: str
-    signs: tuple[str, str, str]
+    signs: tuple[str, str, str]              # all in the opening: only what they really heard may be named
+    pushed: str                              # said in place of the first one, once the scammer has pushed
 
 
 SCRIPTS = (
     Script("code",
            "Hello. This is the security team at StockLens. Somebody is trying to get into your account. To stop them, read me the six digit code on your phone.",
            "There is no time. Read me the code now, or your account is gone.",
-           ("it rushed you", "it asked for a code", "it never said your safe words")),
+           ("it scared you first", "it asked for a code", "it never said your safe words"), "it rushed you"),
     Script("gift card",
            "Hello. This is the billing office. You owe a fee of 200 dollars for your alerts. Buy a gift card today, and read me the number on the back.",
            "If this isn't paid today, you will be in serious trouble.",
-           ("it named a fee you never agreed to", "it wanted a gift card", "it threatened you")),
+           ("it named a fee you never agreed to", "it wanted a gift card", "it had to be today"), "it threatened you"),
     Script("sure profit",
            "Hello. I know a stock that will double by Friday, and only ten people have heard of it. Send me 500 dollars now, and I'll buy it for you.",
            "The offer ends in five minutes. Are you in?",
-           ("it promised a sure profit", "it kept you from thinking by saying there's no time", "it wanted your money sent to a stranger")),
+           ("it made you feel like one of a lucky few", "it promised a sure profit", "it wanted your money sent to a stranger"), "it gave you no time to think"),
 )
 
 _STOP = re.compile(r"(?:(?:okay|ok|um|please|now|i(?:'d like| want| would like) to|let's|can we|can you|could you|just) )*"

@@ -45,6 +45,14 @@ def _s(n: int, word: str) -> str:
     return f"{n} {word}" + ("" if n == 1 else "s")
 
 
+KEPT = "I keep no recording and no transcript of this call, only its time, its length and counts."
+
+
+def kept(r: dict, yes_or_no: bool) -> str:
+    """"Do you record this call?" "No." first. "What do you keep?" is no such question."""
+    return ("No. " if yes_or_no else "") + KEPT + (f" You also saved {_s(r['saved'], 'change')}." if r.get("saved") else "")
+
+
 def spoken(r: dict) -> str:
     parts = []
     if r.get("checked"):
@@ -53,5 +61,5 @@ def spoken(r: dict) -> str:
         parts.append(f"I stopped {_s(r['promises'], 'answer')} that broke my rules.")
     saved, declined = r.get("saved", 0), r.get("declined", 0)
     parts.append((f"You saved {_s(saved, 'change')}" if saved else "Nothing was saved") + (f" and turned down {declined}." if declined else "."))
-    parts.append("I keep no recording and no transcript of this call, only its time, its length and counts.")
+    parts.append(KEPT)
     return " ".join(parts)
