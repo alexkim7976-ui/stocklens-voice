@@ -444,6 +444,7 @@ def test_the_call_is_written_down_even_if_its_handler_is_stopped(client, app):
     wait_for(c.ended)
 
 
+@pytest.mark.breaks
 @pytest.mark.parametrize("part", ["_attach", "_start"])
 def test_trouble_while_connecting_never_leaves_a_call_open_forever(client, app, monkeypatch, part):
     """Found by running the whole suite again and again: a call whose connection broke once more in the

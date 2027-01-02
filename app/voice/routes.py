@@ -1,27 +1,71 @@
 """Twilio webhooks (all signature-verified), outbound calls and admin demo controls."""
+import asyncio
 import logging
 import re
 import time
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.routing import APIRoute
+from starlette.exceptions import HTTPException as Refusal       # FastAPI's own, and what an unreadable form raises
 
 from app import db, judges, live
 from app.agent.i18n import line
 from app.agent.tools import normalize_symbol
 from app.config import get_settings
-from app.logutil import log_event
+from app.logutil import log_event, survived
 from app.privacy import PhoneNumber
 from app.market.mock import BASE, STOCKS
 from app.security import require_admin, require_twilio_form
 from app.voice.outbound import OutboundError, place_call
 from app.voice.ws import call_is_over
 from app.voice.session import GREETINGS, OPENINGS, SESSIONS, judge_greeting, resume_greeting
-from app.voice.twiml import NOT_CONNECTED, ask_for_code, hangup, relay_twiml, remember, say_and_hangup
+from app.voice.twiml import NOT_CONNECTED, RETRIED, ask_for_code, hangup, relay_twiml, remember, say_and_hangup, wait_and_retry
 from app.worker import briefing
 from app.worker.alert_watcher import alert_greeting, check_once
 
-router = APIRouter()
 log = logging.getLogger("voice")
+ANSWER_WITHIN_S = 10                    # Twilio waits 15 seconds, then reads out an error message of its own
+NOT_TOLD: set[str] = set()              # calls we placed that ended before we could say why
+
+
+class SpokenErrors(APIRoute):
+    """If a webhook of Twilio's breaks, whoever is on the phone hears a sentence of ours instead of Twilio's "an
+    application error has occurred". Nothing of the error is in it. A refusal (403) stays a refusal."""
+
+    def get_route_handler(self):
+        handler = super().get_route_handler()
+
+        async def guarded(request: Request) -> Response:
+            path = request.url.path
+            if not path.startswith("/voice/"):
+                return await handler(request)
+            try:
+                # These two only tell us something; nobody is waiting on the phone for the answer.
+                async with asyncio.timeout(None if path in ("/voice/status", "/voice/answered-by") else ANSWER_WITHIN_S):
+                    return await handler(request)
+            except (Refusal, RequestValidationError):
+                raise
+            except Exception as e:  # noqa: BLE001
+                log.warning("webhook failed path=%s err=%s", path, survived(e))
+                return await spoken_error(path, request)
+        return guarded
+
+
+async def spoken_error(path: str, request: Request) -> Response:
+    if path == "/voice/incoming" and "again" not in request.query_params:
+        return xml(wait_and_retry(line("trouble_wait"), "/voice/incoming?again=1"))        # most hiccups are over by then
+    if path in ("/voice/incoming", "/voice/judge-gate"):
+        return xml(say_and_hangup(line("trouble_end")))
+    if path == "/voice/outbound-answer":
+        NOT_TOLD.add((await request.form()).get("CallSid", ""))        # so the alert doesn't count as heard
+        return xml(say_and_hangup(line("trouble_called")))
+    if path == "/voice/ended":
+        return xml(hangup())
+    return Response(status_code=503)
+
+
+router = APIRouter(route_class=SpokenErrors)
 DAY = 86_400
 FINAL = {"completed", "busy", "failed", "no-answer", "canceled"}
 GATE_PER_PHONE_PER_DAY = 5      # so one phone can't use up the judges' door
@@ -187,7 +231,9 @@ async def status(job: str = "", form: dict = Depends(require_twilio_form)):
         answered = info["state"] == "answered"      # a person picked up (not voicemail, not no-answer)
         if answered and info["call_sid"]:
             call = await db.get_call(info["call_sid"])
-            answered = call is None or call["screening"] != 1      # hung up before hearing why we called
+            # Not if they hung up before hearing why we called, or we broke down before we could say it.
+            answered = (call is None or call["screening"] != 1) and info["call_sid"] not in NOT_TOLD
+        NOT_TOLD.discard(info["call_sid"])
         if info["state"] == "queued":               # never answered: busy / no-answer / failed
             await db.set_job_state(job, "failed")
         elif answered and final == "completed":
@@ -289,9 +335,14 @@ async def ended(form: dict = Depends(require_twilio_form)):
     await call_is_over(call_sid)
     never_connected = NOT_CONNECTED.pop(call_sid, None)
     if form.get("SessionStatus") != "failed":
+        RETRIED.discard(call_sid)
         return xml(hangup())
     log.warning("conversation failed call=%s connected=%s code=%s", call_sid, never_connected is None,
                 re.sub(r"\D", "", form.get("ErrorCode", ""))[:6])
     if never_connected is not None:
+        RETRIED.add(call_sid)
         return xml(relay_twiml(*never_connected, basic=True))       # once: it is not remembered again
+    if call_sid in RETRIED:                                        # twice, and not a word was said
+        RETRIED.discard(call_sid)
+        NOT_TOLD.add(call_sid)
     return xml(say_and_hangup(line("lost")))

@@ -35,12 +35,12 @@ from app.agent import confirm
 from app.agent import router as router_mod
 from app.agent.router import find_symbols, plan, prefetch
 from app.market.mock import NAMES, STOCKS, MockMarket
-from app.agent.tools import (DEMO_EVENT_S, MAX_ALERTS, MAX_HOLDINGS, MAX_WATCHLIST, WRITE_TOOLS, ToolContext, alert_condition,
+from app.agent.tools import (DEMO_EVENT_S, TOOL_TIMEOUT_S, MAX_ALERTS, MAX_HOLDINGS, MAX_WATCHLIST, WRITE_TOOLS, ToolContext, alert_condition,
                              day_story, run_tool)
 from app.config import get_settings
-from app.logutil import log_event
+from app.logutil import brief, log_event, survived
 from app.privacy import CallerWords, PhoneNumber
-from app.voice import guide, hints, practice
+from app.voice import guide, hints, optouts, practice
 from app.voice.draft import Draft, same_words
 from app.voice.twiml import stt_hints
 from app.worker.alert_watcher import alert_greeting, missed_summary, quiet_for_phone
@@ -48,6 +48,8 @@ from app.worker.alert_watcher import alert_greeting, missed_summary, quiet_for_p
 log = logging.getLogger("session")
 
 HISTORY_TURNS = 12
+_INDEX = {"SPY": "the S and P 500", "QQQ": "the Nasdaq 100"}
+TROUBLES_MAX = 3        # errors in a row, with nothing that worked in between
 TURN_TIMEOUT_S = 15.0  # allows a few tool rounds
 CANCEL_WAIT_S = 0.5
 FALLBACK = "Sorry, I'm having trouble right now. Could you say that again?"
@@ -143,7 +145,7 @@ async def phone_blocker(caller: PhoneNumber, twilio) -> dict | None:
         return {"error": "no_number", "message": "This only works when calling from a real phone that shows its number."}
     if not caller.may_be_called(s.allowed_countries):
         return {"error": "country_not_allowed", "message": "Alert calls aren't available in this phone's country yet."}
-    if await db.opted_out(caller.opt_keys, time.time() - OPT_OUT_DAYS * DAY):
+    if optouts.stopped(caller) or await db.opted_out(caller.opt_keys, time.time() - OPT_OUT_DAYS * DAY):
         return OPTED_OUT
     return None
 
@@ -250,6 +252,9 @@ class CallSession:
         self.facts = Facts(lambda: self.tool_ctx.scenario if self.tool_ctx else {})      # what the model's numbers are checked against
         self.proposal: tuple[int, str] | None = None               # the turn that proposed a change, and the change in words
         self.answered: tuple[str, float, int, int] | None = None   # the last yes or no: when, in which turn, answered by which reply
+        self.unanswered = -1                                       # the last turn whose answer was lost to an error of ours
+        self.troubles = 0                                          # errors in a row
+        self.speechless = 0                                        # answers in a row the model couldn't give
         self.closed_turn = 0                                       # the last turn that saved or dropped a change
         self.told: tuple[int, str] = (0, "")                       # the last answered turn, and what was really said in it
         self.info_counts: dict[str, int] = {}
@@ -366,6 +371,8 @@ class CallSession:
             if gen is None or gen == self.generation:
                 try:
                     await self.ws.send_json(payload)
+                except (TypeError, ValueError) as e:           # this one message can't be sent: the line is fine
+                    log.warning("message dropped call=%s err=%s", self.call_sid, brief(e))
                 except Exception as e:  # noqa: BLE001 - the receiving side learns why, and decides
                     log.info("send failed call=%s err=%s", self.call_sid, type(e).__name__)
                     return
@@ -411,7 +418,7 @@ class CallSession:
     async def _stop_current(self) -> bool:
         """Cancel the running reply (if any). Returns True if it was still running."""
         task, self.task = self.task, None
-        if not task or task.done():
+        if not task or task.done() or task is asyncio.current_task():      # a reply that failed doesn't wait for itself
             return False
         task.cancel()
         with contextlib.suppress(asyncio.CancelledError, asyncio.TimeoutError, Exception):
@@ -428,7 +435,7 @@ class CallSession:
             if not (self._wants_no_calls(text) and self._can_opt_out()) and not confirm.classify_hang_up(text):
                 return
             self.held = None
-            await db.end_screening(self.call_sid)
+            await self._best_effort(db.end_screening(self.call_sid))
         if self.practice is not None:
             live.caller(self.call_sid, practice.NOT_SHOWN)
             await self._practice_answer(practice.judge(text))
@@ -560,7 +567,7 @@ class CallSession:
         self.event("caller_spoke", words=len(text.split()), turn=self.turns)
         gen = self.generation
         self.answered = (answer, time.monotonic(), self.turns, gen) if (answer := confirm.classify(text)) else None
-        self.task = asyncio.create_task(self._respond(gen, text, self.turns))
+        self.task = asyncio.create_task(self._reply(gen, text, self.turns))
 
     async def _something_waits(self) -> bool:
         return self.user_id is not None and await db.pending_operation(self.user_id, self.call_sid) is not None
@@ -604,7 +611,7 @@ class CallSession:
         if self.mode == "guest_alert" and (digit or "").strip() == "9" and not self.ending:
             if self.held is not None:
                 self.held = None
-                await db.end_screening(self.call_sid)
+                await self._best_effort(db.end_screening(self.call_sid))
             await self._opt_out()
             return
         if self.held is not None and not self.ending:
@@ -698,11 +705,7 @@ class CallSession:
         if chosen is None or self.tool_ctx is None:
             return None
         if chosen[0] == "alerts":
-            alerts = await db.list_alerts(self.tool_ctx.user_id)
-            if not alerts:
-                return line("keys_no_alerts")
-            n = "1 alert" if len(alerts) == 1 else f"{len(alerts)} alerts"
-            return f"You have {n}. " + " ".join(f"One goes off when {_alert_words(a)}." for a in alerts)
+            return await self._alerts_in_words()
         _, _, symbol, direction, pct = chosen
         self.recent_symbols = [symbol]
         self.discussed.append(symbol)
@@ -749,14 +752,14 @@ class CallSession:
             return
         if hmac.compare_digest(typed.encode(), s.owner_pin.encode()):
             await db.rate_refund(key)
+            uid = await db.owner_user(s.owner_phone)           # first: half an owner is worse than none
             self.verified_owner = True
-            uid = await db.owner_user(s.owner_phone)
             self._become_owner(uid)
             live.start(self.call_sid, self.mode, "")
             log_event(log, "pin_ok", call=self.call_sid)
             self.event("pin", result="ok")
-            text = await self._with_missed(uid)
-            if await self.apply_prefs(uid):
+            text = await self._best_effort(self._with_missed(uid), line("pin_ok"))
+            if await self._best_effort(self.apply_prefs(uid)):
                 text = text.replace("PIN accepted.", "PIN accepted. Welcome back.", 1)
             await self._say(text)
             return
@@ -804,7 +807,11 @@ class CallSession:
 
     async def _call_note(self) -> str:
         """What a caller whose alerts don't ring should know, true for this caller."""
-        err = await self._phone_blocker()
+        try:
+            err = await self._phone_blocker()
+        except Exception as e:  # noqa: BLE001 - what was just saved is saved, whatever this says
+            log.warning("no note call=%s err=%s", self.call_sid, brief(e))
+            return confirm.OWNER_ONLY_NOTE
         if err is None:
             return line("how_to_be_called")
         return {"no_number": line("no_number"), "opted_out": line("opted_out_note"),
@@ -818,18 +825,20 @@ class CallSession:
                 and bool(get_settings().twilio_verify_service_sid))
 
     async def _opt_out(self) -> None:
+        # First what needs nobody else: whatever fails next, this call is over for calling them.
+        self.code_entry, self.judge_entry, self.stopped = False, False, True
+        if self.tool_ctx is not None:
+            self.tool_ctx.can_call = False
+        written = True
         if self.caller:
             # Stopping is always safe, so anyone may. Remembering it for 30 days would let a faked
             # caller ID shut the real person out, so that takes a call we placed, a code typed on
             # this call, or a caller ID the network vouches for.
             proven = self.mode == "guest_alert" or self.verified_guest or self.attested
-            await db.opt_out(self.caller.e164, self.caller.rate_key("opt"), remember=proven)
-        self.code_entry, self.judge_entry, self.stopped = False, False, True
-        if self.tool_ctx is not None:
-            self.tool_ctx.can_call = False
-        log_event(log, "opted_out", call=self.call_sid)
+            written = await optouts.stop(self.caller, remember=proven)
+        log_event(log, "opted_out", call=self.call_sid, written=written)
         self.event("opted_out")
-        await self._interrupt_with(line("opted_out"))
+        await self._interrupt_with(line("opted_out" if written else "opted_out_unsaved"))
 
     async def _call_later(self, minutes: int) -> None:
         """"Call me back in 10 minutes", on a call we placed. The caller's own clear words are the request,
@@ -882,9 +891,16 @@ class CallSession:
 
     async def _close_question(self) -> str:
         """Before an answer to something else: a yes after it must not mean the change that was waiting."""
-        if self.user_id is None or await db.pending_operation(self.user_id, self.call_sid) is None:
+        if self.user_id is None:
             return ""
-        await db.cancel_open_operations(self.call_sid)
+        try:
+            if await db.pending_operation(self.user_id, self.call_sid) is None:
+                return ""
+            await db.cancel_open_operations(self.call_sid)
+        except Exception as e:  # noqa: BLE001 - then the next turn cancels it, or reads it out again (_answer_pending)
+            log.warning("question not closed call=%s err=%s", self.call_sid, brief(e))
+            self.interrupted_turns.add(self.turns)
+            return ""
         return line("keys_unsaved")
 
     async def _called_me(self) -> None:
@@ -915,7 +931,7 @@ class CallSession:
         if self.tool_ctx is not None and self.tool_ctx.is_owner:
             return [s for s in guide.OWNER if s != "practice" or self.mode not in (*OPENINGS, "outbound_test")]
         no = set() if self._can_show() and not self.verified_guest else {"show"}
-        if self.verified_guest or await self._phone_blocker() is not None:
+        if self.verified_guest or await self._best_effort(self._phone_blocker(), OPTED_OUT) is not None:
             no.add("phone")
         return [s for s in guide.VISITOR if s not in no]
 
@@ -1010,7 +1026,7 @@ class CallSession:
         kind, stock = MISTAKES[self.mistakes % len(MISTAKES)], self._topic() or "NVDA"
         self.mistakes += 1
         if self.tool_ctx is not None:
-            self.tool_ctx.scenario = await db.active_overrides(self.tool_ctx.user_id)
+            self.tool_ctx.scenario = await self._best_effort(db.active_overrides(self.tool_ctx.user_id), self.tool_ctx.scenario)
         name, wrong = NAMES[stock], ""
         if kind == "mistake_number":
             moved = MockMarket().quote(stock, self.facts.scenario()).change_pct
@@ -1093,8 +1109,9 @@ class CallSession:
             await self._interrupt_with(line("code_wrong" if self.code_entry else "code_closed"))
             return
         now = time.time()
-        n = await db.verify_phone(self.user_id, self.caller.e164, self.caller.rate_key("opt"), now,
-                                  now + s.guest_alert_days * DAY)
+        # A code works once, so a hiccup here would cost them a second text.
+        n = await db.patiently(lambda: db.verify_phone(self.user_id, self.caller.e164, self.caller.rate_key("opt"), now,
+                                                       now + s.guest_alert_days * DAY))
         self.code_entry, self.verified_guest, self.silence_s = False, True, float(s.silence_seconds)
         self.tool_ctx.can_call = True
         self.system += "\nThe caller verified this phone: alerts they save now will call it."
@@ -1104,8 +1121,9 @@ class CallSession:
         await self._stop_current()
         self._chime(always=True)
         if self.slow:
-            await db.save_slow(self.user_id, True)
-        learn = line("safe_words_learn").format(words=await self._my_safe_words())
+            await self._best_effort(db.save_slow(self.user_id, True))
+        words = await self._best_effort(self._my_safe_words())
+        learn = line("safe_words_learn").format(words=words) if words else ""
         if self.judge:
             await db.arm_judge_demo(self.user_id, *JUDGE_DEMO, now + JUDGE_DEMO_S)
             await self._interrupt_with(f"{learn} {line('judge_ready')}",
@@ -1206,6 +1224,7 @@ class CallSession:
         """A fixed line from the server (not the model). `remember`: what the model is told instead of the
         exact words, for things it has no need to know. `staged`: a part we play, so nothing in it is a fact."""
         gen, spoken = self.generation, clean(text)
+        self.troubles = 0
         self._emit(gen, spoken, False)
         self._emit(gen, self._keys_hint(spoken) if hint else "", True)
         self._add("assistant", remember or spoken)
@@ -1256,7 +1275,7 @@ class CallSession:
         if cut < len(text):
             self.out.put_nowait((None, {"type": "text", "token": text[cut:], "last": True}))
         self._spoke(text)
-        await db.end_screening(self.call_sid)      # last: nothing said meanwhile may be answered first
+        await self._best_effort(db.end_screening(self.call_sid))      # last: nothing said meanwhile may be answered first
 
     async def screen_watch(self) -> None:
         await asyncio.sleep(SCREEN_MAX_S)
@@ -1334,10 +1353,14 @@ class CallSession:
         and say so."""
         key = "still_there_keys" if self.uses_keys or not self.turns else "still_there"
         if self.tool_ctx is not None:
-            op = await db.pending_operation(self.tool_ctx.user_id, self.call_sid)
-            if op is not None:
-                await db.cancel_operation(op["id"], self.tool_ctx.user_id, self.call_sid)
-                key = "still_there_unsaved"
+            try:
+                op = await db.pending_operation(self.tool_ctx.user_id, self.call_sid)
+                if op is not None:
+                    await db.cancel_operation(op["id"], self.tool_ctx.user_id, self.call_sid)
+                    key = "still_there_unsaved"
+            except Exception as e:  # noqa: BLE001 - then nothing is asked that a yes could answer
+                log.warning("question not closed call=%s err=%s", self.call_sid, brief(e))
+                key = "still_here"
         repeatable = self.last_reply
         await self._say(line(key))
         self.last_reply = repeatable                           # "what did you say?" means the real reply
@@ -1407,7 +1430,7 @@ class CallSession:
         self.slow = slow
         self.event("slower", on=slow)
         if self._trusted and self.user_id is not None:
-            await db.save_slow(self.user_id, slow)
+            await self._best_effort(db.save_slow(self.user_id, slow))
         s = get_settings()
         self.speed_sent = time.monotonic()
         change = {"type": "config", "language": {"ttsProvider": "ElevenLabs", "voice": s.voice_slow if slow else s.voice_normal}}
@@ -1437,7 +1460,7 @@ class CallSession:
             return
         self.slow, self.can_slow = False, False                # not tried again on this call
         if self._trusted and self.user_id is not None:
-            await db.save_slow(self.user_id, False)
+            await self._best_effort(db.save_slow(self.user_id, False))
         self.event("slower", on=False)
         await self._interrupt_with(line("slower_cannot"))
 
@@ -1529,7 +1552,7 @@ class CallSession:
         self.generation += 1
         await self._stop_current()
         gen = self.generation
-        self.task = asyncio.create_task(self._respond(gen, self.last_user_text.text, self.turns))
+        self.task = asyncio.create_task(self._reply(gen, self.last_user_text.text, self.turns))
 
     # ---------------- partial prompts ----------------
 
@@ -1662,6 +1685,11 @@ class CallSession:
         """If a change is waiting and the caller gave a clear yes/no, apply it here."""
         if self.tool_ctx is None:
             return None
+        if self.unanswered == turn - 1 and self.proposal is not None and self.proposal[0] == turn - 2 and confirm.classify(text) is not None \
+                and (op := await db.pending_operation(self.tool_ctx.user_id, self.call_sid)) is not None:
+            # Their answer was lost because something broke here. It is asked again, whole: a yes this late is not enough.
+            await db.cancel_operation(op["id"], self.tool_ctx.user_id, self.call_sid)
+            return await self._in_full(confirm.classify(text), op, turn)
         # A proposal is answerable only on the very next turn; drop older ones first, so a
         # later "yes" (to "want the news?") can't be taken as consent to it.
         await db.cancel_stale_operations(self.tool_ctx.user_id, self.call_sid, turn)
@@ -1783,7 +1811,7 @@ class CallSession:
     async def _save_symbols(self) -> None:
         if self.recent_symbols[:4] != self.saved_symbols:
             self.saved_symbols = self.recent_symbols[:4]
-            await db.save_live_symbols(self.call_sid, self.saved_symbols)
+            await self._best_effort(db.save_live_symbols(self.call_sid, self.saved_symbols))
 
     async def _another_alert(self, gen: int, text: str, turn: int) -> str | None:
         """"Call me again if it drops another 2 percent": a price alert worked out from the price now, read
@@ -1813,6 +1841,70 @@ class CallSession:
             what="I can call you again" if self.tool_ctx.can_call else "I can save an alert for", stock=symbol,
             verb="rises" if direction == "up" else "falls", pct=f"{pct:g}%", price=f"${target:.2f}",
             side="more" if direction == "up" else "less")
+
+    async def _without_model(self, gen: int, text: str, turn: int, half: bool = False) -> str:
+        """The model gave no answer, or broke off in the middle of one. What the server knows itself it says itself."""
+        known = None
+        try:
+            async with asyncio.timeout(TOOL_TIMEOUT_S):
+                known = await self._known(gen, text, turn)
+        except Exception as e:  # noqa: BLE001 - then there is only the apology
+            log.warning("no answer of our own call=%s err=%s", self.call_sid, brief(e))
+        if gen != self.generation:
+            return ""
+        gap = " " if self.streamed.get(gen, "").strip() and not self.streamed[gen].endswith(" ") else ""
+        if known is not None:
+            self.speechless = 0
+            self.event("without_model", turn=turn)
+            return gap + (f"{line('no_model_again')} " if half else "") + clean(known)
+        self.speechless += 1
+        return gap + line("no_model" if self.speechless > 1 else "no_model_half" if half else "fallback")
+
+    async def _known(self, gen: int, text: str, turn: int) -> str | None:
+        if self.tool_ctx is None:
+            return None
+        if self.proposal is not None and self.proposal[0] == turn and await db.pending_operation(self.tool_ctx.user_id, self.call_sid) is not None:
+            return line("no_model_alert").format(summary=self.proposal[1])      # prepared before it failed
+        ctx = self._turn_ctx(turn, text)
+        if (wish := confirm.classify_alert(text)) is not None:
+            symbols = find_symbols(wish[2]) if wish[2] else self.recent_symbols
+            if len(symbols) != 1:
+                return None
+            self.recent_symbols = symbols
+            result = await self._guarded_tool(ctx, gen, "propose_alert", {"symbol": symbols[0], "direction": wish[0], "threshold_pct": wish[1]})
+            if result.get("error") == "alert_limit_reached":
+                return line("alert_limit_reached")
+            return line("no_model_alert").format(summary=result["summary"]) if result.get("status") == "awaiting_caller_confirmation" else None
+        calls = plan(text, self.recent_symbols)
+        asked = {n for n, _ in calls}
+        if asked == {"list_alerts"}:
+            return await self._alerts_in_words()
+        symbols = ["SPY", "QQQ"] if "get_market_overview" in asked else [
+            s for n, a in calls if n in ("get_quote", "compare_stocks") for k, s in a.items() if k.startswith("symbol")]
+        if not symbols:
+            return None
+        ctx.scenario = await db.active_overrides(self.tool_ctx.user_id)
+        quotes = [MockMarket().quote(s, ctx.scenario) for s in dict.fromkeys(symbols)]
+        moves = ", and ".join(f"{_INDEX.get(q.symbol, q.name)} is {'down' if q.change_pct < 0 else 'up'} {abs(q.change_pct):.1f}% today"
+                              + ("" if q.symbol in _INDEX else f", at ${q.price:.2f}") for q in quotes)
+        return line("no_model_quote").format(moves=moves) + ("" if asked <= {"get_quote", "get_market_overview"} else " " + line("no_model_that_is_all"))
+
+    async def _alerts_in_words(self) -> str:
+        alerts = await db.list_alerts(self.tool_ctx.user_id)
+        if not alerts:
+            return line("keys_no_alerts")
+        n = "1 alert" if len(alerts) == 1 else f"{len(alerts)} alerts"
+        return f"You have {n}. " + " ".join(f"One goes off when {_alert_words(a)}." for a in alerts)
+
+    async def _reply(self, gen: int, text: str, turn: int) -> None:
+        """_respond has words for what usually goes wrong. This is for the rest: silence is never the answer."""
+        try:
+            await self._respond(gen, text, turn)
+        except Exception as e:  # noqa: BLE001
+            if gen == self.generation:
+                if self.closed_turn != turn:
+                    self.unanswered = turn
+                await self.trouble(e)
 
     async def _respond(self, gen: int, text: str = "", turn: int | None = None) -> None:
         turn = self.turns if turn is None else turn
@@ -1860,9 +1952,6 @@ class CallSession:
             self.facts.heard(spoken)
             self._spoke(spoken)
 
-        def apologize() -> None:
-            emit(line("fallback"), measured=False)
-
         def nothing_said() -> bool:
             """"One sec." on its own is a promise, not an answer."""
             said = "".join(sent).strip()
@@ -1877,7 +1966,7 @@ class CallSession:
                 or await self._catch_up(text)
             if direct is not None:
                 spoken = clean(direct)
-                more = await self._next_try(spoken, turn)
+                more = await self._best_effort(self._next_try(spoken, turn), "")
                 if gen != self.generation:
                     return
                 finish(spoken, more)
@@ -2000,7 +2089,7 @@ class CallSession:
                     self.event("numbers", checked=guard.checked, fixed=guard.fixed, turn=turn)
             failed = nothing_said()
             if failed:
-                apologize()
+                emit(await self._without_model(gen, text, turn), measured=False)
             elif self.tool_gen != gen and not_understood("".join(sent).strip()):
                 self.lost += 1
                 self.event("not_understood", turn=turn)
@@ -2009,29 +2098,38 @@ class CallSession:
                     emit(" " + offer)
             else:
                 self.lost = 0
-            more = "" if failed else await self._next_try("".join(sent), turn)
+            more = "" if failed else await self._best_effort(self._next_try("".join(sent), turn), "")
             if gen != self.generation:
                 return
             self._emit(gen, self._keys_hint("".join(sent)) + more, True)
             self.reply_turn[gen] = self._add("assistant", "".join(sent).strip())
             self._spoke("".join(sent).strip())
-            if failed:
+            if not failed:
+                self.speechless = 0
+            elif self.speechless:
                 self.last_reply = None            # "say that again" should mean the question, not the apology
             self.told = (turn, self.streamed.get(gen, ""))
+            self.troubles = 0
             self.event("reply_done", turn=turn)
         except asyncio.CancelledError:
             raise
         except Exception as e:  # timeout or model error: say something, keep the call alive
-            log.warning("reply failed call=%s gen=%s err=%s %s", self.call_sid, gen, type(e).__name__, str(e)[:200])
+            log.warning("reply failed call=%s gen=%s err=%s", self.call_sid, gen, brief(e))
             if gen == self.generation:
-                if nothing_said():
-                    apologize()
+                self.event("trouble", turn=turn)
+                if self.closed_turn != turn:
+                    self.unanswered = turn            # a yes or a no that did nothing may be said again
+                if nothing_said() or not "".join(sent).rstrip().endswith((".", "!", "?")):
+                    emit(await self._without_model(gen, text, turn, half=not nothing_said()), measured=False)
+                if gen != self.generation:
+                    return
                 self._emit(gen, "", True)
                 said = "".join(sent).strip()
                 self.told = (turn, said)
                 self.reply_turn[gen] = self._add("assistant", said)
                 self._spoke(said)                 # the wait for the model was not the caller's silence
-                self.last_reply = None
+                if self.speechless:
+                    self.last_reply = None
         finally:
             nudger.cancel()
             if draft is not None:
@@ -2056,10 +2154,40 @@ class CallSession:
         self.generation += 1
         await self._stop_current()
         over, self.practice = line("practice_over") if self.practice is not None else "", None
-        recap = await self._recap() if reason in ("caller_goodbye", "time_limit", "turn_limit") else ""
-        self._emit(None, over + recap + (words or line({"caller_goodbye": "goodbye_caller", "silence": "goodbye_silence",
-                               "voicemail": "goodbye_voicemail"}.get(reason, "goodbye"))), True)
-        self.out.put_nowait((None, {"type": "end", "handoffData": json.dumps({"reason": reason})}))
+        try:
+            recap = await self._recap() if reason in ("caller_goodbye", "time_limit", "turn_limit") else ""
+            self._emit(None, over + recap + (words or line({"caller_goodbye": "goodbye_caller", "silence": "goodbye_silence",
+                                   "voicemail": "goodbye_voicemail"}.get(reason, "goodbye"))), True)
+        finally:                                               # whatever happens to the words, the line is not left open
+            self.out.put_nowait((None, {"type": "end", "handoffData": json.dumps({"reason": reason})}))
+
+    async def _best_effort(self, work, otherwise=None):
+        """Something nice to have: if it fails, the call goes on without it."""
+        try:
+            return await work
+        except Exception as e:  # noqa: BLE001
+            log.warning("went on without it call=%s err=%s", self.call_sid, brief(e))
+            return otherwise
+
+    async def trouble(self, e: BaseException, speak: bool = True) -> None:
+        """Something here broke while the caller was being served. They hear so and can say it again; only when it
+        keeps breaking does the call end, with words. What was in the error is never said, shown or logged."""
+        log.warning("trouble call=%s err=%s", self.call_sid, survived(e))
+        with contextlib.suppress(Exception):
+            self.event("trouble", turn=self.turns)
+        if self.ending or not speak or self.held is not None:          # what is held is told by screen_watch
+            return
+        self.practice = None                                   # a real "sorry" ends the play
+        self.interrupted_turns.add(self.turns)                 # "try that again" - "yes" must not answer an older question
+        self.troubles += 1
+        if self.troubles >= TROUBLES_MAX:
+            await self.end("trouble", line("trouble_end"))
+            return
+        self.generation += 1
+        await self._stop_current()
+        self._emit(self.generation, line("trouble"), True)
+        self.last_reply = None
+        self.quiet_since, self.silence_asked = time.monotonic() + speech_seconds(line("trouble")), False
 
     async def _recap(self) -> str:
         """One line before the goodbye: what this call saved and what is still saved now. Never a reason not to say goodbye."""

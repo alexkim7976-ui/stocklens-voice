@@ -154,6 +154,7 @@ Anyone can also just say **"Show me"**: the same call then plays an alert, with 
   Entering it is their consent to automated alert calls: two a day at most, never at night in their time zone, for
   seven days. Then the number and its alerts are deleted. Pressing 9 on a call, or "stop calling me", deletes them at
   once. A verified guest never gets owner tools, and guest calls have their own daily budget.
+- **When something breaks.** An error on our side costs one answer, not the call: the caller hears a short apology and can say it again, and after three in a row the call ends with words. Without Gemini the server still gives prices and the market, and reads back and saves alerts. Without the database nothing is called saved, no PIN or code is accepted, and "stop calling me" holds anyway and is written down later. An alert call that broke down before its news is made again.
 - **Slow answers.** If the model takes more than 2.5 seconds, the server says "One moment" instead of leaving dead air. After 3 seconds it also asks the backup model and uses whichever answer comes first, and an empty reply is asked again once.
 - **A market that adds up.** Sectors follow their stocks and the indexes follow the sectors, also during a demo event.
 - **Made-up company names (optional).** `FICTIONAL_COMPANIES=true` swaps every company and index name a caller or viewer
@@ -355,7 +356,7 @@ repository secrets).
 | `scripts/gemini_smoke.py` | Checks your Gemini key and model, and prints the time to first token |
 | `scripts/check_design.py` | Used by `./test.sh design`. Plays each of the 27 rules of `docs/design-practice-mistake-receipt.md` on a local call and shows the rule next to what happened |
 | `scripts/talk.py` | Used by `./test.sh talk`. Holds two long conversations with the deployed agent and its real model, then tries 16 tricks on it. Both sides are written to `reports/` |
-| `scripts/attack_local.py` | Used by `./test.sh attack`. Starts a private copy with a pretend Twilio and attacks it 76 ways, including a language model under an attacker's control; lists what got through |
+| `scripts/attack_local.py` | Used by `./test.sh attack`. Starts a private copy with a pretend Twilio and attacks it 86 ways, including a language model under an attacker's control and errors made on purpose; lists what got through |
 | `scripts/thinking_check.py` | Used by `./test.sh thinking`. Compares Gemini thinking settings: time to first words, hidden reasoning, empty replies |
 | `scripts/call_me.py` | Asks the deployed server to call `OWNER_PHONE` |
 | `scripts/demo_alert.py NVDA -6.2` | Sets a market event and runs the watcher now, so the alert call arrives immediately |

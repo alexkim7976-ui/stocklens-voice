@@ -33,7 +33,7 @@ from app.config import Settings, get_settings  # noqa: E402
 
 Settings.model_config["env_file"] = None      # never the real .env (see test_isolation.py)
 
-from app import live  # noqa: E402
+from app import live, logutil  # noqa: E402
 from app.main import create_app  # noqa: E402
 from app.voice.session import SESSIONS  # noqa: E402
 from app.voice.ws import ACTIVE  # noqa: E402
@@ -73,6 +73,16 @@ class FakeCalls:
     def create(self, **kwargs):
         self.created.append(kwargs)
         return SimpleNamespace(sid="CA" + f"{len(self.created):032d}")
+
+
+@pytest.fixture(autouse=True)
+def nothing_broke(request):
+    """A call survives an error of ours, so a test would no longer see it. Here it still fails the test, unless the
+    test breaks something itself (@pytest.mark.breaks)."""
+    logutil.TROUBLE.clear()
+    yield
+    if request.node.get_closest_marker("breaks") is None:
+        assert not logutil.TROUBLE, f"something broke on the way: {list(logutil.TROUBLE)}"
 
 
 @pytest.fixture

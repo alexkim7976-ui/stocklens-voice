@@ -18,6 +18,7 @@ from app import db
 from app.config import get_settings
 from app.logutil import log_event
 from app.privacy import PhoneNumber
+from app.voice import optouts
 
 log = logging.getLogger("outbound")
 DAY = 86_400
@@ -53,6 +54,8 @@ async def place_call(client, to: str, mode: str, context: dict | None = None,
     s = get_settings()
     if guest:
         to_num = callable_number(to, verified=await db.is_verified(to, time.time()))
+        if optouts.stopped(to_num):                            # they said stop, and it isn't even written down yet
+            raise OutboundError(403, "opted out")
         per_phone, total = (("judge:out", 5), ("outbound:judges", s.judge_calls_per_day)) if judge else \
             (("guest:out", s.guest_calls_per_day), ("outbound:guests", s.guest_outbound_per_day))
         if not (await db.rate_allow(to_num.rate_key(per_phone[0]), per_phone[1], DAY)

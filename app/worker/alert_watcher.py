@@ -25,7 +25,7 @@ from phonenumbers import timezone as phone_timezone
 from app import db
 from app.agent.speech import clean
 from app.config import get_settings
-from app.logutil import log_event
+from app.logutil import brief, log_event
 from app.market.mock import MockMarket
 from app.privacy import PhoneNumber
 from app.voice.outbound import OutboundError, place_call
@@ -342,7 +342,7 @@ async def run_forever(app) -> None:
             await check_once(app.state.twilio)
         except asyncio.CancelledError:
             raise
-        except Exception:
-            log.exception("watcher pass failed")   # keep watching; one bad pass must not stop it
+        except Exception as e:  # noqa: BLE001
+            log.error("watcher pass failed err=%s", brief(e))   # keep watching; one bad pass must not stop it
         await asyncio.sleep(s.watch_interval_s)
 

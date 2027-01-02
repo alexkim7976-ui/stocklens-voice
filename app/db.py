@@ -52,6 +52,16 @@ async def run(fn, *args):
     return await asyncio.to_thread(_run, fn, *args)
 
 
+async def patiently(work, waits: tuple[float, ...] = (0.3, 1.0)):
+    """`work()` again after a short wait if the database had a hiccup. Only for work that is done whole or not at all."""
+    for wait in waits:
+        try:
+            return await work()
+        except sqlite3.OperationalError:
+            await asyncio.sleep(wait)
+    return await work()
+
+
 # ---------- schema ----------
 
 def _migrate(conn):

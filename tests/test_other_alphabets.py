@@ -48,7 +48,8 @@ def test_numbers(on, app, words):  # noqa: F811
 
 
 def test_nothing_the_voice_can_read_is_no_answer(on, app):  # noqa: F811
-    assert "again" in say(on, app, "\uc5d4\ube44\ub514\uc544.").lower()
+    """Said without the model then (tests/test_without_the_model.py)."""
+    assert "In simulated data, Nvidia is" in say(on, app, "\uc5d4\ube44\ub514\uc544.")
 
 
 @pytest.mark.parametrize("text", ["Nvidia is a stock, e.g. a chip maker.", "The S&P 500 and AT&T are flat.", "I am an AI. A U.S. company.", "Plan A is a good start.", "It\u2019s flat \u2014 really\u2026",

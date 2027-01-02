@@ -24,6 +24,9 @@ def stt_hints() -> str:
 NOT_CONNECTED: OrderedDict[str, tuple] = OrderedDict()   # call_sid -> how its conversation was asked for
 
 
+RETRIED: set[str] = set()                                # asked for a second time by /voice/ended
+
+
 def remember(call_sid: str, greeting: str, params: dict[str, str], greeting_interruptible: str, slow: bool = False) -> None:
     """Until the conversation connects (then ws.py forgets it): if Twilio can't start it, /voice/ended
     asks once more without the newest settings, so a setting Twilio refuses never costs a call."""
@@ -90,6 +93,15 @@ def say_and_hangup(text: str) -> str:
     vr = VoiceResponse()
     vr.say(text)
     vr.hangup()
+    return str(vr)
+
+
+def wait_and_retry(text: str, path: str) -> str:
+    """Once more, a moment later, with the caller still on the line."""
+    vr = VoiceResponse()
+    vr.say(text)
+    vr.pause(length=2)
+    vr.redirect(f"{get_settings().public_base_url}{path}", method="POST")
     return str(vr)
 
 

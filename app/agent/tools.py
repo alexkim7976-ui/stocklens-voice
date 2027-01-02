@@ -26,6 +26,7 @@ from app.agent.confirm import has_consent
 from app.agent.numbers import Facts
 from app.config import get_settings
 from app.fiction import to_fiction
+from app.logutil import brief
 from app.market.day import story
 from app.market.mock import BASE, NAMES, STOCKS, MockMarket
 
@@ -807,8 +808,8 @@ async def run_tool(ctx: ToolContext, name: str, args: dict) -> dict:
         return {"error": "invalid_input", "message": msg}
     except asyncio.TimeoutError:
         return {"error": "timeout"}
-    except Exception:
-        log.exception("tool %s failed", name)
+    except Exception as e:  # noqa: BLE001 - the model is told that it failed
+        log.warning("tool %s failed err=%s", name, brief(e))
         return {"error": "tool_failed"}
 
 

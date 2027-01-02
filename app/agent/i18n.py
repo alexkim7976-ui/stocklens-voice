@@ -64,6 +64,21 @@ LINES = {
     "guide_intro": "This is StockLens Voice, an AI assistant that follows stocks for you, with simulated data. ",
     "cut_off": "Sorry, we got cut off for a moment. What would you like to know?",
     "cut_off_stock": "Sorry, we got cut off for a moment. We were talking about {stocks}. What would you like to know?",
+    # The model can't answer (see CallSession._without_model).
+    "no_model": "Sorry, I still can't answer everything right now. You can ask how a stock is doing, set an alert, or press 0 for the menu.",
+    "no_model_half": "Sorry, I lost the rest of that. Could you ask that again?",
+    "no_model_again": "Sorry, let me start again.",
+    "no_model_quote": "In simulated data, {moves}.",
+    "no_model_that_is_all": "That's all I can tell you right now.",
+    "no_model_alert": "{summary}. Should I do that?",
+    # Something broke on our side (see CallSession.trouble and SpokenErrors in routes.py).
+    "trouble": "Sorry, something went wrong on my side. Please try that again.",
+    "trouble_end": "I'm sorry, something on my side still isn't working, so I have to end this call. Please try again in a few minutes. Goodbye.",
+    "trouble_wait": "One moment, please.",
+    "trouble_called": "Hello, this is StockLens Voice. Something went wrong on my side, so I have to end this call. Goodbye.",
+    "still_here": "I'm still here. Ask me anything when you're ready.",
+    "opted_out_unsaved": ("Okay. I won't call you. My records are not reachable right now, so I'll keep trying to save that. "
+                          "If a call still comes, say: stop calling me."),
     "lost": "Sorry, the connection was lost, so I have to end this call. Please try again in a minute. Goodbye.",
     "another_ask": "{what} when {stock} {verb} another {pct}, to {price} or {side}. Should I save that?",
     "another_range": "I can do anything between 1 and 50 percent. How far should it move?",

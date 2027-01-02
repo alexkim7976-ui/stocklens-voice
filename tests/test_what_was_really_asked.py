@@ -117,9 +117,10 @@ def test_a_reply_that_broke_off_before_the_question(on, app):  # noqa: F811
             yield "About something else."
     app.state.llm = Broken()
     c = Call(on)
-    ask(c, "Alert me if Nvidia drops 5 percent")
+    said, _ = ask(c, "Alert me if Nvidia drops 5 percent")
+    assert "Nvidia falls 5 percent or more in a day. Should I do that?" in said and saved(c) == []       # we ask it ourselves
     ask(c, "Yes")
-    assert saved(c) == []
+    assert len(saved(c)) == 1
 
 
 def test_a_no_ends_it(c):

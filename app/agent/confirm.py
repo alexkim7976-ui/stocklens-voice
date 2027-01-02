@@ -337,6 +337,25 @@ _UPWARD = ("rise", "goes up", "is up", "climb", "gain", "jump")
 _THE_STOCK = {"it", "that", "this", "that one", "this one", "that stock", "this stock", "the stock", "the price", "the share price"}
 
 
+_PLAIN = re.compile(
+    r"(?:(?:sorry|um|uh|oh|hey|okay|ok|yes|yeah|well|and|please|then) )*(?:(?:can|could|would|will) you )?(?:please )?(?:just )?"
+    r"(?:(?:call|ring|phone|tell|alert|warn|notify) me|let me know|(?:set|make|create|add)(?: up)? an alert(?: for)?)"
+    r" (?:if|when) (?P<what>[a-z0-9 ]{1,30}?) (?P<verb>drops?|falls?|goes down|is down|loses?|declines?|rises?|goes up|is up|climbs?|gains?|jumps?)(?: by)? "
+    + _N.format(1) + r" percent(?: or more)?(?: (?:today|in a day|in one day|please|thanks|thank you))*")
+
+
+def classify_alert(text: str | None) -> tuple[str, float, str | None] | None:
+    """"Alert me if Nvidia drops 5 percent", for when the model can't answer: the direction, the percent, the stock's name."""
+    t = (text or "").lower().replace("%", " percent").replace("’", "'")
+    t = re.sub(r"(?<!\d)\.|\.(?!\d)|[^a-z0-9.' ]", " ", t)
+    m = _PLAIN.fullmatch(re.sub(r"\s+", " ", t).strip())
+    n = None if m is None else float(m["n1"]) if m["n1"][0].isdigit() else _number(m["n1"])
+    if n is None:
+        return None
+    what = m["what"].strip()
+    return "up" if m["verb"].startswith(_UPWARD) else "down", float(n), None if what in _THE_STOCK else what
+
+
 def classify_another(text: str | None) -> tuple[str, float, str | None] | None:
     """"Call me again if it drops another 2 percent": the direction, the percent, and the stock's name if one
     was said. An alert without "another" or "more" is an ordinary one, and the model's job."""

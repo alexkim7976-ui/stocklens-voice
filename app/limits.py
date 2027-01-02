@@ -4,14 +4,18 @@
   anything reads it. FastAPI parses a body before it checks a token or a signature; without this,
   a stranger could fill the server's memory or disk without signing in.
 - A body that trickles in is cut off, so slow senders can't hold connections open.
+- A request that breaks gets a short answer without the reason.
 - Every response gets the headers that belong on all of them.
 """
 import asyncio
+import logging
 
 from starlette.responses import JSONResponse
 
 from app.config import get_settings
+from app.logutil import survived
 
+log = logging.getLogger("requests")
 MAX_BODY_BYTES = 64 * 1024
 BODY_TIMEOUT_S = 10.0
 
@@ -68,4 +72,17 @@ class RequestGuard:
                 replayed = True
                 return {"type": "http.request", "body": body, "more_body": False}
             return await receive()
-        await self.app(scope, replay, send_with_headers)
+
+        started = False
+
+        async def noting(message):
+            nonlocal started
+            started = started or message["type"] == "http.response.start"
+            await send_with_headers(message)
+        try:
+            await self.app(scope, replay, noting)
+        except Exception as e:  # noqa: BLE001 - the page learns that it failed, and nobody learns why
+            log.warning("request failed path=%s err=%s", scope["path"][:60], survived(e))
+            if started:
+                raise
+            await refuse(503, "not available right now; please try again in a minute")
